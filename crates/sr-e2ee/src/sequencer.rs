@@ -123,6 +123,14 @@ impl CallSequencer {
         self.done()
     }
 
+    /// The timer for `epoch` ran out: execute it if it is still the one waiting. The caller measured the time.
+    pub fn expire(&mut self, epoch: u64) -> Option<u64> {
+        if self.pending() == Some(epoch) {
+            return self.transition.take().map(|t| t.epoch);
+        }
+        None
+    }
+
     /// Execute a transition whose deadline has passed.
     pub fn tick(&mut self, now_ms: u64) -> Option<u64> {
         if self
@@ -204,5 +212,15 @@ mod tests {
         assert_eq!(s.ready(2, 1), None);
         assert_eq!(s.ready(1, 2), None);
         assert_eq!(s.ready(3, 2), Some(2));
+    }
+
+    #[test]
+    fn an_expired_timer_only_finishes_the_epoch_it_was_set_for() {
+        let mut s = CallSequencer::new();
+        s.commit(0, 1, [1, 2], 0);
+        s.commit(1, 1, [1, 2], 0);
+        assert_eq!(s.expire(1), None);
+        assert_eq!(s.expire(2), Some(2));
+        assert_eq!(s.expire(2), None);
     }
 }

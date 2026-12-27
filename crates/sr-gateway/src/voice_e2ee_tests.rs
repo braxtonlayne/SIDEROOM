@@ -158,6 +158,23 @@ async fn a_rejoin_by_a_new_session_starts_over_alone_and_is_not_proposed_for_rem
     assert!(seen.iter().all(|d| d["type"] != "proposal"), "{seen:?}");
 }
 
+/// P2VOICE-6: a member who never says `ready` delays the keys by 5 seconds, not until the next 15 s sweep.
+#[tokio::test(start_paused = true)]
+async fn a_silent_member_delays_the_keys_by_five_seconds() {
+    let e = env();
+    let mut a = join(&e, MEMBER, LOBBY).await;
+    let _silent = join(&e, FRIEND, LOBBY).await;
+    a.drain().await;
+    let sent = tokio::time::Instant::now();
+    a.send(mls("commit", json!({ "epoch": 0, "data": "QUJD" })))
+        .await;
+    assert_eq!(a.event("E2EE_MLS").await["type"], "commit");
+    let exec = a.event("E2EE_MLS").await;
+    assert_eq!(exec["type"], "execute");
+    assert_eq!(exec["epoch"], 1);
+    assert!(sent.elapsed() < std::time::Duration::from_secs(6));
+}
+
 #[tokio::test]
 async fn a_lone_committer_executes_at_once_and_leaving_unblocks_a_transition() {
     let e = env();

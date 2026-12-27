@@ -50,7 +50,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sr_core::{ChannelId, UserId};
 use sr_e2ee::mls::ExternalSenderKey;
-use sr_e2ee::sequencer::{CallSequencer, CommitDecision};
+use sr_e2ee::sequencer::{CallSequencer, CommitDecision, TRANSITION_TIMEOUT_MS};
 
 use crate::hub::Gateway;
 use crate::session::Session;
@@ -175,6 +175,28 @@ impl Gateway {
         self.e2ee_send(members, |_| true, &d);
     }
 
+    /// A member who never says `ready` holds the switch back by [`TRANSITION_TIMEOUT_MS`], not until the next
+    /// voice sweep (P2VOICE-6). The sweep stays as the backstop.
+    fn e2ee_expire_later(&self, ch: ChannelId, epoch: u64) {
+        let group = self.st().vx.e2ee.get(&ch).map(|c| c.group_id.clone());
+        let gw = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(TRANSITION_TIMEOUT_MS)).await;
+            // The same group only: a restarted one counts its epochs from 0 again.
+            let done = gw
+                .st()
+                .vx
+                .e2ee
+                .get_mut(&ch)
+                .filter(|c| Some(&c.group_id) == group.as_ref())
+                .and_then(|c| c.seq.expire(epoch));
+            if let Some(epoch) = done {
+                let members = gw.voice_occupants(ch);
+                gw.e2ee_execute(ch, &members, epoch);
+            }
+        });
+    }
+
     /// The `call` message for `user`, deciding whether they create the group.
     fn e2ee_call_msg(&self, channel: ChannelId, user: UserId) -> Value {
         let ds = self.e2ee_ds();
@@ -271,6 +293,8 @@ impl Gateway {
                         }
                         if execute_now {
                             self.e2ee_execute(ch, &members, epoch);
+                        } else {
+                            self.e2ee_expire_later(ch, epoch);
                         }
                     }
                 }
