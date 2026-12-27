@@ -1,5 +1,5 @@
 import { follow, planJoin, type RoomTrack, type RoomUpdate } from './cursor';
-import { setListening } from './store';
+import { setListening, useListeningRooms } from './store';
 
 /** The slice of the player this feature drives; the real one is `player/store` (loaded on demand). */
 export interface RoomPlayer {
@@ -10,7 +10,7 @@ export interface RoomPlayer {
   seek(sec: number): void;
   stop(): void;
   /** What the player is on now. */
-  current(): { trackId: string | null; positionSec: number };
+  current(): { trackId: string | null; positionSec: number; paused?: boolean };
 }
 
 export interface JoinDeps {
@@ -40,23 +40,34 @@ async function resolved(t: RoomTrack, presign: JoinDeps['presign']) {
 export async function joinRoom(
   u: RoomUpdate,
   deps: JoinDeps,
+  stillWanted: () => boolean = () => true,
 ): Promise<'playing' | 'idle' | 'stream' | 'wait'> {
   const plan = planJoin(u, deps.now());
   if (plan.kind !== 'play') return plan.kind;
   const queue = await Promise.all(plan.tracks.map((t) => resolved(t, deps.presign)));
+  // The member may have closed or paused the player while the URLs were being made.
+  if (!stillWanted()) return 'idle';
   deps.player.playTracks(queue, plan.seekSec);
   setListening(u.channel_id);
   return 'playing';
 }
 
-/** Keep a joined listener on the cursor when an update arrives. */
+/** Keep a joined listener on the cursor when an update arrives. A paused player is left paused. */
 export async function followRoom(u: RoomUpdate, deps: JoinDeps): Promise<void> {
   const cur = deps.player.current();
   const action = follow(u, deps.now(), cur.trackId, cur.positionSec);
-  if (action.kind === 'seek') deps.player.seek(action.seekSec);
-  else if (action.kind === 'rejoin') {
-    if (action.plan.kind === 'play') await joinRoom(u, deps);
-    else if (action.plan.kind === 'stream' || action.plan.kind === 'idle') leaveRoom(deps);
+  if (action.kind === 'seek') {
+    if (!cur.paused) deps.player.seek(action.seekSec);
+  } else if (action.kind === 'rejoin') {
+    if (action.plan.kind === 'play') {
+      if (cur.paused) return;
+      await joinRoom(
+        u,
+        deps,
+        () =>
+          useListeningRooms.getState().listening === u.channel_id && !deps.player.current().paused,
+      );
+    } else if (action.plan.kind === 'stream' || action.plan.kind === 'idle') leaveRoom(deps);
   }
 }
 

@@ -1,81 +1,51 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button } from '@sideroom/ui';
-import { apiPost } from '../../api/client';
+import { ApiError, apiFetch } from '../../api/client';
 import { useT } from '../../i18n';
 import { useStore } from '../../store';
 import { onDispatch } from '../../store/events';
 import { memberKey } from '../../store/reducer';
+import { useVoiceMembers } from '../data';
 import type { RoomUpdate } from './cursor';
-import { followRoom, joinRoom, leaveRoom, type JoinDeps, type RoomPlayer } from './join';
+import { followJoinedRoom, realDeps, ROOM_EVENT } from './feed';
+import { joinRoom, leaveRoom } from './join';
 import { ingestRoomClosed, ingestRoomUpdate, useListeningRooms } from './store';
 import './rooms.css';
 
-export const ROOM_EVENT = 'LISTENING_ROOM_UPDATE';
+/** The voice channels already asked about on this page; after that the gateway keeps them current. */
+const asked = new Set<string>();
 
 /**
- * The real player behind `RoomPlayer`. The player store is imported on first use, never with the lounge: it is
- * app code that must not weigh on (or be reachable from) anything but a signed-in page.
+ * A room that publishes only at changes (a DJ's set, D-514) would otherwise show no card until the next one, so
+ * the card reads it once, and only for a channel with somebody in it (a live DJ is in the call), so that a quiet
+ * channel list asks nothing. 403 and 404 mean there is nothing to show.
  */
-export async function realPlayer(): Promise<RoomPlayer> {
-  const p = await import('../../player/store');
-  return {
-    playTracks: (tracks, startSec) => {
-      p.play(
-        tracks.map((t) => ({
-          id: t.id,
-          title: t.title,
-          artist: t.artist,
-          src: t.src,
-          durationSec: t.durationSec,
-        })),
-        0,
-      );
-      if (startSec > 0) p.seek(startSec);
-    },
-    seek: p.seek,
-    stop: p.stopAndForget,
-    current: () => {
-      const s = p.usePlayerStore.getState();
-      return { trackId: s.queue[s.index]?.id ?? null, positionSec: s.position };
-    },
-  };
+function loadRoom(channelId: string): void {
+  if (asked.has(channelId) || useListeningRooms.getState().rooms[channelId]) return;
+  asked.add(channelId);
+  void apiFetch<unknown>(`/channels/${encodeURIComponent(channelId)}/listening-room`, {
+    retries: 0,
+  })
+    .then((raw) => void ingestRoomUpdate(raw))
+    .catch((e: unknown) => {
+      if (!(e instanceof ApiError && (e.status === 403 || e.status === 404)))
+        asked.delete(channelId);
+    });
 }
 
-const presign = (trackId: string) =>
-  apiPost<{ url: string }>(`/music/tracks/${encodeURIComponent(trackId)}/presign`, {}).then(
-    (r) => r.url,
-  );
-
-async function realDeps(): Promise<JoinDeps> {
-  return { player: await realPlayer(), presign, now: () => Date.now() };
-}
-
-/** Keeps the store current from the gateway while mounted, and keeps a joined listener on the cursor. */
-function useRoomFeed(channelId: string, onFollowFailed: () => void) {
+/** Keeps the shown rooms current from the gateway while mounted, and reads this one once it has people. */
+function useRoomFeed(channelId: string, occupied: boolean) {
   useEffect(
     () =>
       onDispatch((event, data) => {
         if (event !== ROOM_EVENT) return;
-        const closed = ingestRoomClosed(data);
-        if (closed !== null) {
-          // The room was switched off: the card goes, and a listener stops playing it.
-          if (closed === channelId && useListeningRooms.getState().listening === channelId)
-            void realDeps().then((d) => leaveRoom(d));
-          return;
-        }
-        const u = ingestRoomUpdate(data);
-        if (!u || u.channel_id !== channelId) return;
-        if (useListeningRooms.getState().listening !== channelId) return;
-        // A failed move to the next track stops playback and says so instead of claiming "listening" (SEC-AUD-036).
-        void realDeps().then((d) =>
-          followRoom(u, d).catch(() => {
-            leaveRoom(d);
-            onFollowFailed();
-          }),
-        );
+        if (ingestRoomClosed(data) === null) ingestRoomUpdate(data);
       }),
-    [channelId, onFollowFailed],
+    [],
   );
+  useEffect(() => {
+    if (occupied) loadRoom(channelId);
+  }, [channelId, occupied]);
 }
 
 /** Pure view of one cursor. */
@@ -157,7 +127,8 @@ export function RoomCardView({
 export function ListeningRoomCard({ channelId }: { channelId: string }) {
   const room = useListeningRooms((s) => s.rooms[channelId]);
   const listening = useListeningRooms((s) => s.listening === channelId);
-  const [failed, setFailed] = useState(false);
+  const [joinFailed, setJoinFailed] = useState(false);
+  const followFailed = useListeningRooms((s) => s.failed === channelId);
   const guildId = room?.guild_id;
   const djId = room?.djId ?? null;
   const djName = useStore((s) =>
@@ -167,20 +138,22 @@ export function ListeningRoomCard({ channelId }: { channelId: string }) {
         null)
       : null,
   );
-  const onFollowFailed = useCallback(() => setFailed(true), []);
-  useRoomFeed(channelId, onFollowFailed);
+  const occupied = useVoiceMembers(channelId).length > 0;
+  useRoomFeed(channelId, occupied);
   if (!room) return null;
   return (
     <RoomCardView
       room={room}
       listening={listening}
-      failed={failed}
+      failed={joinFailed || followFailed}
       djName={djName}
       onJoin={() => {
-        setFailed(false);
+        setJoinFailed(false);
+        useListeningRooms.setState({ failed: null });
+        followJoinedRoom();
         void realDeps()
           .then((d) => joinRoom(room, d))
-          .catch(() => setFailed(true));
+          .catch(() => setJoinFailed(true));
       }}
       onLeave={() => void realDeps().then((d) => leaveRoom(d))}
     />
