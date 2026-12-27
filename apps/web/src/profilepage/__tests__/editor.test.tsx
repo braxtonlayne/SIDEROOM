@@ -246,10 +246,50 @@ describe('profile editor (EXT-PRF-005)', () => {
     expect(rig.deleted).toEqual(['21']);
     await user.click(await screen.findByRole('button', { name: 'Remove the background picture' }));
     expect(rig.deleted).toEqual(['21', '11']);
+    // The server took both out of the saved page when it deleted them, so there is nothing to save or revert.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save page' })).toBeDisabled());
+    expect(screen.getByRole('button', { name: 'Revert' })).toBeDisabled();
+    // Any later change is saved without them.
+    await user.click(screen.getByRole('button', { name: 'Add block' }));
     await user.click(screen.getByRole('button', { name: 'Save page' }));
     await waitFor(() => expect(rig.saved).toHaveLength(1));
     expect(rig.saved[0]!.style.background).toEqual({ kind: 'pattern', pattern: 'none' });
     expect(rig.saved[0]!.blocks[0]!.config).toEqual({ items: [] });
+  });
+
+  it('takes links and gallery addresses typed key by key', async () => {
+    const rig = open({
+      ...emptyDoc(),
+      blocks: [
+        { id: 'l', type: 'linktree', x: 0, y: 0, w: 6, h: 3, config: {} },
+        { id: 'g', type: 'gallery', x: 6, y: 0, w: 6, h: 3, config: {} },
+      ],
+    });
+    const user = userEvent.setup();
+    const canvas = await screen.findByRole('group', { name: 'Profile page grid' });
+    await user.click(await within(canvas).findByRole('button', { name: /Links block/ }));
+    const links = screen.getByRole('textbox', { name: 'Links' });
+    await user.type(links, 'My site | https://a.example{Enter}Blog | https://b.example');
+    expect(links).toHaveValue('My site | https://a.example\nBlog | https://b.example');
+    await user.click(within(canvas).getByRole('button', { name: /Gallery block/ }));
+    const gallery = screen.getByRole('textbox', { name: 'Pictures' });
+    await user.type(gallery, 'https://a.example/1.png A cat{Enter}https://a.example/2.png');
+    expect(gallery).toHaveValue('https://a.example/1.png A cat\nhttps://a.example/2.png');
+
+    await user.click(screen.getByRole('button', { name: 'Save page' }));
+    await waitFor(() => expect(rig.saved).toHaveLength(1));
+    expect(rig.saved[0]!.blocks[0]!.config).toEqual({
+      links: [
+        { label: 'My site', url: 'https://a.example' },
+        { label: 'Blog', url: 'https://b.example' },
+      ],
+    });
+    expect(rig.saved[0]!.blocks[1]!.config).toEqual({
+      items: [
+        { url: 'https://a.example/1.png', caption: 'A cat' },
+        { url: 'https://a.example/2.png' },
+      ],
+    });
   });
 
   it('has no accessibility violations', async () => {

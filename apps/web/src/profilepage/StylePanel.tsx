@@ -35,6 +35,16 @@ export function contrast(a: string, b: string): number | null {
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 }
 
+/** The style with a new background; the older `pattern` / `banner_background` pair stays in step. */
+function withBackground(style: Style, b: Background): Style {
+  return {
+    ...style,
+    background: b,
+    pattern: b.pattern ?? 'none',
+    banner_background: b.kind === 'banner',
+  };
+}
+
 /** The palette entries whose text contrast is too low, for the warning under the colours. */
 export function lowContrast(p: Palette): ('background' | 'panel')[] {
   return (['background', 'panel'] as const).filter((k) => {
@@ -96,7 +106,8 @@ export function StylePanel({
   uploading = false,
 }: {
   style: Style;
-  onChange: (s: Style) => void;
+  /** A function is applied to the style as it is by then (an upload finishes after later edits). */
+  onChange: (s: Style | ((current: Style) => Style)) => void;
   /** The person's uploaded pictures (K-17). */
   media?: ProfileMedia[];
   /** Upload a background picture; resolves to the stored picture, or null when it failed. */
@@ -111,9 +122,7 @@ export function StylePanel({
   const bg = effectiveBackground(style);
   const picture = media.find((m) => m.kind === 'background' && m.id === bg.image_id);
   const uploaded = media.find((m) => m.kind === 'background');
-  /** Set the background and keep the older `pattern` / `banner_background` pair in step for older readers. */
-  const setBackground = (b: Background) =>
-    set({ background: b, pattern: b.pattern ?? 'none', banner_background: b.kind === 'banner' });
+  const setBackground = (b: Background) => onChange(withBackground(style, b));
   const setColor = (key: keyof Palette, value: string) =>
     set({ palette: { ...style.palette, [key]: value } });
   const low = lowContrast(style.palette);
@@ -199,7 +208,13 @@ export function StylePanel({
               if (!f) return;
               void onUploadBackground(f).then((m) => {
                 if (m)
-                  setBackground({ kind: 'image', pattern: bg.pattern ?? 'none', image_id: m.id });
+                  onChange((current) =>
+                    withBackground(current, {
+                      kind: 'image',
+                      pattern: effectiveBackground(current).pattern ?? 'none',
+                      image_id: m.id,
+                    }),
+                  );
               });
             }}
           />

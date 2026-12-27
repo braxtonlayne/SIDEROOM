@@ -1,6 +1,6 @@
 // Settings of the selected block (EXT-PRF-005). Each block type has a small typed config; the server checks the
 // same limits again when the page is saved, the forms below only keep people inside them.
-import { Button, Checkbox, Select, Switch, TextArea, TextInput } from '@sideroom/ui';
+import { Button, Checkbox, DraftInput, Select, Switch, TextArea, TextInput } from '@sideroom/ui';
 import { useRef } from 'react';
 import { useT } from '../i18n';
 import { QrBox } from '../tips/QrBox';
@@ -125,7 +125,8 @@ export function Inspector({
   block: Block;
   friends: FriendChoice[];
   guilds?: GuildChoice[];
-  onConfig: (config: Cfg) => void;
+  /** A function is applied to the block as it is by then (an upload finishes after later edits). */
+  onConfig: (config: Cfg | ((current: Cfg) => Cfg)) => void;
   /** The person's uploaded pictures (K-17). */
   media?: ProfileMedia[];
   /** Upload a gallery picture; resolves to the stored picture, or null when it failed. */
@@ -236,13 +237,22 @@ export function Inspector({
             maxLength={40}
             onChange={(e) => textOrDrop('title', e.target.value)}
           />
-          <TextArea
-            label={t('profile.editor.linksList')}
-            hint={t('profile.editor.linksHint')}
-            value={linksText(arr<{ label: string; url: string }>(c, 'links'))}
-            rows={5}
-            onChange={(e) => set({ links: parseLinktree(e.target.value) })}
-          />
+          <DraftInput
+            key={block.id}
+            value={arr<LinkEntry>(c, 'links')}
+            format={linksText}
+            parse={parseLinktree}
+            onCommit={(links) => set({ links })}
+          >
+            {(box) => (
+              <TextArea
+                label={t('profile.editor.linksList')}
+                hint={t('profile.editor.linksHint')}
+                rows={5}
+                {...box}
+              />
+            )}
+          </DraftInput>
           <TipQrList links={arr<LinkEntry>(c, 'links')} />
         </div>
       );
@@ -336,15 +346,22 @@ export function Inspector({
       const known = new Map(media.map((m) => [m.id, m]));
       return (
         <div className="pp-fields">
-          <TextArea
-            label={t('lounge.profileEditor.galleryItems')}
-            hint={t('lounge.profileEditor.galleryHint')}
-            value={galleryText(urls as { url: string; caption?: string }[])}
-            rows={6}
-            onChange={(e) =>
-              set({ items: [...parseGallery(e.target.value), ...mine].slice(0, MAX_GALLERY) })
-            }
-          />
+          <DraftInput
+            key={block.id}
+            value={urls as { url: string; caption?: string }[]}
+            format={galleryText}
+            parse={parseGallery}
+            onCommit={(items) => set({ items: [...items, ...mine].slice(0, MAX_GALLERY) })}
+          >
+            {(box) => (
+              <TextArea
+                label={t('lounge.profileEditor.galleryItems')}
+                hint={t('lounge.profileEditor.galleryHint')}
+                rows={6}
+                {...box}
+              />
+            )}
+          </DraftInput>
           {onUploadGallery && (
             <>
               <input
@@ -359,7 +376,13 @@ export function Inspector({
                   if (!f) return;
                   void onUploadGallery(f).then((m) => {
                     if (m)
-                      set({ items: [...urls, ...mine, { image_id: m.id }].slice(0, MAX_GALLERY) });
+                      onConfig((current) => ({
+                        ...current,
+                        items: [...arr<GalleryItem>(current, 'items'), { image_id: m.id }].slice(
+                          0,
+                          MAX_GALLERY,
+                        ),
+                      }));
                   });
                 }}
               />
@@ -465,13 +488,22 @@ export function Inspector({
             rows={5}
             onChange={(e) => set({ text: e.target.value })}
           />
-          <TextArea
-            label={t('lounge.profileEditor.customLinks')}
-            hint={t('lounge.profileEditor.customLinksHint')}
-            value={linksText(arr<{ label: string; url: string }>(c, 'links'))}
-            rows={3}
-            onChange={(e) => set({ links: parseLinks(e.target.value) })}
-          />
+          <DraftInput
+            key={block.id}
+            value={arr<{ label: string; url: string }>(c, 'links')}
+            format={linksText}
+            parse={(text) => parseLinks(text)}
+            onCommit={(links) => set({ links })}
+          >
+            {(box) => (
+              <TextArea
+                label={t('lounge.profileEditor.customLinks')}
+                hint={t('lounge.profileEditor.customLinksHint')}
+                rows={3}
+                {...box}
+              />
+            )}
+          </DraftInput>
         </div>
       );
     default:
