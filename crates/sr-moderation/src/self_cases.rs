@@ -8,7 +8,7 @@ use sr_core::PlatformPermissions as P;
 use sr_core::permissions::Permissions;
 
 use crate::error::{ModError, ModResult};
-use crate::model::Who;
+use crate::model::{NoticeDetail, NoticeSummary, Who};
 use crate::service::Moderation;
 
 /// SQL that is true for a row of `moderation_cases c` that is **not** about `viewer`. The only value put into
@@ -158,4 +158,103 @@ pub(crate) async fn another_server_moderator(
     .bind(moderates)
     .fetch_one(&mut *conn)
     .await?)
+}
+
+// ---- subtree cases -----------------------------------------------------------------------------------------
+
+/// SQL that is true when the subtree case whose id is in `case_column` has no node that is `viewer`. Every
+/// account in a subtree case is under review there (the two inviters too), so each of them is its subject.
+fn not_in_subtree(case_column: &str, viewer: i64) -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM moderation_subtree_nodes sn JOIN accounts sa ON sa.id = sn.account_id \
+         WHERE sn.case_id = {case_column} \
+           AND (sa.id = {viewer} OR sa.person_id = (SELECT person_id FROM accounts WHERE id = {viewer})))"
+    )
+}
+
+/// The filter a subtree case or request list applies for `who`, like [`list_filter`].
+pub(crate) async fn subtree_list_filter(
+    conn: &mut PgConnection,
+    who: &Who<'_>,
+    case_column: &str,
+) -> ModResult<String> {
+    Ok(if sole_case_staff(conn, who).await? {
+        "TRUE".to_owned()
+    } else {
+        not_in_subtree(case_column, who.user_id())
+    })
+}
+
+/// Whether `viewer` is one of the accounts of subtree case `case_id`.
+pub(crate) async fn in_subtree(
+    conn: &mut PgConnection,
+    viewer: i64,
+    case_id: i64,
+) -> ModResult<bool> {
+    let sql = format!("SELECT {}", not_in_subtree("$1", viewer));
+    let outside: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(case_id)
+        .fetch_one(&mut *conn)
+        .await?;
+    Ok(!outside)
+}
+
+/// Refuse to work a subtree case the caller is in: 404, or 403 for the sole staff member, who may read it.
+pub(crate) async fn refuse_own_subtree(
+    conn: &mut PgConnection,
+    who: &Who<'_>,
+    case_id: i64,
+) -> ModResult<()> {
+    if !in_subtree(conn, who.user_id(), case_id).await? {
+        return Ok(());
+    }
+    Err(if sole_case_staff(conn, who).await? {
+        ModError::Forbidden
+    } else {
+        ModError::NotFound("case")
+    })
+}
+
+// ---- takedown register -------------------------------------------------------------------------------------
+
+/// The ids among `notices` that are about `viewer`: they are named by one of its items, or by its case.
+pub(crate) async fn own_notices(
+    conn: &mut PgConnection,
+    viewer: i64,
+    notices: &[i64],
+) -> ModResult<Vec<i64>> {
+    let sql = format!(
+        "SELECT n.id FROM takedown_notices n WHERE n.id = ANY($1) AND ( \
+           EXISTS (SELECT 1 FROM takedown_items ti WHERE ti.notice_id = n.id \
+             AND (ti.subject_account_id = {viewer} \
+                  OR ti.subject_person_id = (SELECT person_id FROM accounts WHERE id = {viewer}))) \
+           OR EXISTS (SELECT 1 FROM moderation_cases c WHERE c.id = n.case_id AND NOT ({})))",
+        not_about(viewer)
+    );
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(notices)
+        .fetch_all(&mut *conn)
+        .await?)
+}
+
+/// A register row about the reader keeps its place, state and dates, without the case link or who complained.
+pub(crate) fn redact_summary(n: &mut NoticeSummary) {
+    n.notifier_name = String::new();
+    n.case_id = None;
+}
+
+/// [`redact_summary`] for the whole notice: also the notice as received and the case ids in its history.
+pub(crate) fn redact_detail(d: &mut NoticeDetail) {
+    redact_summary(&mut d.summary);
+    d.notifier_contact = String::new();
+    d.original_text = String::new();
+    for e in &mut d.events {
+        if let Some(o) = e.detail.as_object_mut() {
+            o.remove("case_id");
+            o.remove("review_case_id");
+        }
+    }
+    for s in &mut d.strikes {
+        s.review_case_id = None;
+    }
 }

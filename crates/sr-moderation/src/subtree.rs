@@ -31,6 +31,7 @@ use crate::graduated_model::{
 use crate::graduated_rules as gr;
 use crate::model::Who;
 use crate::rules;
+use crate::self_cases;
 use crate::service::{Moderation, audit_entry, log_staff, require_staff};
 
 /// What opening a case needs.
@@ -460,11 +461,14 @@ impl Moderation {
         open_only: bool,
     ) -> ModResult<Vec<SubtreeCaseSummary>> {
         require_staff(who, P::MANAGE_CASES, "MANAGE_CASES")?;
+        let mut conn = self.pool.acquire().await?;
+        // D-1063: cases the caller is in are missing from the list.
+        let own = self_cases::subtree_list_filter(&mut conn, who, "c.id").await?;
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "{SUMMARY_SELECT} WHERE ($1 = FALSE OR c.state = 'open') ORDER BY (c.state = 'open') DESC, c.id DESC LIMIT 200"
+            "{SUMMARY_SELECT} WHERE ($1 = FALSE OR c.state = 'open') AND {own} ORDER BY (c.state = 'open') DESC, c.id DESC LIMIT 200"
         )))
         .bind(open_only)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await?;
         rows.iter().map(summary_from).collect()
     }
@@ -480,6 +484,12 @@ impl Moderation {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(ModError::NotFound("case"))?;
+        // D-1063: a case the caller is in does not exist for them, unless nobody else could work it.
+        if self_cases::in_subtree(&mut tx, who.user_id(), id).await?
+            && !self_cases::sole_case_staff(&mut tx, who).await?
+        {
+            return Err(ModError::NotFound("case"));
+        }
         let case = summary_from(&head)?;
         let meta = sqlx::query(
             "SELECT opened_by, nodes_truncated FROM moderation_subtree_cases WHERE id = $1",
@@ -585,6 +595,7 @@ impl Moderation {
         let c = caller_of(who)?;
         let reason = rules::reason(reason)?;
         let mut tx = self.pool.begin().await?;
+        self_cases::refuse_own_subtree(&mut tx, who, case_id).await?;
         let (status, _) = Self::node_status(&mut tx, case_id, account).await?;
         if !matches!(status.as_str(), "auto_frozen" | "frozen" | "review") {
             return Err(conflict(format!(
@@ -628,6 +639,7 @@ impl Moderation {
         let c = caller_of(who)?;
         let reason = rules::reason(reason)?;
         let mut tx = self.pool.begin().await?;
+        self_cases::refuse_own_subtree(&mut tx, who, case_id).await?;
         let (status, role) = Self::node_status(&mut tx, case_id, account).await?;
         if role == "root" || !matches!(status.as_str(), "review" | "cleared") {
             return Err(conflict(format!(
@@ -671,6 +683,7 @@ impl Moderation {
         require_staff(who, P::PLATFORM_BAN, "PLATFORM_BAN")?;
         require_staff(who, P::MANAGE_CASES, "MANAGE_CASES")?;
         let mut tx = self.pool.begin().await?;
+        self_cases::refuse_own_subtree(&mut tx, who, case_id).await?;
         let (status, role) = Self::node_status(&mut tx, case_id, account).await?;
         if role == "root" || matches!(status.as_str(), "banned" | "removed" | "not_active") {
             return Err(conflict(format!(
@@ -732,6 +745,7 @@ impl Moderation {
         let c = caller_of(who)?;
         let reason = rules::reason(reason)?;
         let mut tx = self.pool.begin().await?;
+        self_cases::refuse_own_subtree(&mut tx, who, case_id).await?;
         let n = sqlx::query(
             "UPDATE moderation_subtree_cases SET state = 'closed', closed_at = now(), closed_by = $2, close_reason = $3 \
              WHERE id = $1 AND state = 'open'",
@@ -774,6 +788,7 @@ impl Moderation {
         let c = caller_of(who)?;
         let reason = gr::case_reason(reason)?;
         let mut tx = self.pool.begin().await?;
+        self_cases::refuse_own_subtree(&mut tx, who, case_id).await?;
         let (status, role) = Self::node_status(&mut tx, case_id, account).await?;
         if role == "root"
             || matches!(
@@ -844,6 +859,7 @@ impl Moderation {
         }
         let reason = gr::case_reason(reason)?;
         let mut tx = self.pool.begin().await?;
+        self_cases::refuse_own_subtree(&mut tx, who, case_id).await?;
         let open: Option<String> = sqlx::query_scalar(
             "SELECT state FROM moderation_subtree_cases WHERE id = $1 FOR UPDATE",
         )
@@ -895,10 +911,13 @@ impl Moderation {
     /// Requests waiting or recently decided (`MANAGE_CASES`).
     pub async fn list_requests(&self, who: &Who<'_>) -> ModResult<Vec<ModRequest>> {
         require_staff(who, P::MANAGE_CASES, "MANAGE_CASES")?;
+        let mut conn = self.pool.acquire().await?;
+        let own =
+            self_cases::subtree_list_filter(&mut conn, who, "moderation_requests.case_id").await?;
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {REQ_COLS} FROM moderation_requests ORDER BY (state IN ('pending', 'approved')) DESC, id DESC LIMIT 100"
+            "SELECT {REQ_COLS} FROM moderation_requests WHERE {own} ORDER BY (state IN ('pending', 'approved')) DESC, id DESC LIMIT 100"
         )))
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await?;
         rows.iter().map(request_from).collect()
     }
@@ -918,6 +937,7 @@ impl Moderation {
         .await?
         .ok_or(ModError::NotFound("request"))?;
         let req = request_from(&row)?;
+        self_cases::refuse_own_subtree(&mut tx, who, req.case_id).await?;
         if req.state != "pending" {
             return Err(conflict("That request is no longer waiting"));
         }
@@ -1024,6 +1044,7 @@ impl Moderation {
         .await?
         .ok_or(ModError::NotFound("request"))?;
         let req = request_from(&row)?;
+        self_cases::refuse_own_subtree(&mut tx, who, req.case_id).await?;
         if !matches!(req.state.as_str(), "pending" | "approved") {
             return Err(conflict("That request is no longer waiting"));
         }
@@ -1072,6 +1093,9 @@ impl Moderation {
         .await?
         .ok_or(ModError::NotFound("request"))?;
         let req = request_from(&row)?;
+        let mut conn = self.pool.acquire().await?;
+        self_cases::refuse_own_subtree(&mut conn, who, req.case_id).await?;
+        drop(conn);
         if req.kind != "branch_action" {
             return Err(ModError::NotFound("request"));
         }

@@ -1254,6 +1254,7 @@ impl Moderation {
     async fn detail_in(
         &self,
         conn: &mut PgConnection,
+        viewer: i64,
         id: i64,
         now: i64,
     ) -> ModResult<NoticeDetail> {
@@ -1268,7 +1269,7 @@ impl Moderation {
         let events = events_of(conn, id).await?;
         let policy = self.policy().await;
         let strikes = strike_counts(conn, id, &policy, now).await?;
-        Ok(NoticeDetail {
+        let mut detail = NoticeDetail {
             summary: n.summary,
             notifier_contact: n.notifier_contact,
             legal_basis: n.legal_basis,
@@ -1283,7 +1284,15 @@ impl Moderation {
             items,
             events,
             strikes,
-        })
+        };
+        // D-1063: a notice about the reader hides the case link and who complained.
+        if !crate::self_cases::own_notices(conn, viewer, &[id])
+            .await?
+            .is_empty()
+        {
+            crate::self_cases::redact_detail(&mut detail);
+        }
+        Ok(detail)
     }
 
     async fn reload_blocklist(&self) {
@@ -1350,7 +1359,7 @@ impl Moderation {
             json!({ "kind": n.kind.as_str(), "case_id": case_id.to_string() }),
         )
         .await?;
-        let d = self.detail_in(&mut tx, id, now).await?;
+        let d = self.detail_in(&mut tx, who.user_id(), id, now).await?;
         tx.commit().await?;
         Ok(d)
     }
@@ -1372,16 +1381,25 @@ impl Moderation {
             .bind(limit.clamp(1, 500))
             .fetch_all(&self.pool)
             .await?;
-        rows.iter()
+        let mut list = rows
+            .iter()
             .map(|r| notice_from(r, now).map(|n| n.summary))
-            .collect()
+            .collect::<ModResult<Vec<_>>>()?;
+        // D-1063: a row about the reader stays, without its case link and complainant.
+        let ids: Vec<i64> = list.iter().map(|n| n.id).collect();
+        let mut conn = self.pool.acquire().await?;
+        let own = crate::self_cases::own_notices(&mut conn, who.user_id(), &ids).await?;
+        for n in list.iter_mut().filter(|n| own.contains(&n.id)) {
+            crate::self_cases::redact_summary(n);
+        }
+        Ok(list)
     }
 
     pub async fn get_notice(&self, who: &Who<'_>, id: i64) -> ModResult<NoticeDetail> {
         Self::tk_staff(who)?;
         // Reading a notice shows a third party's contact details and text: it is logged (SEC-AUD-084).
         let mut tx = self.pool.begin().await?;
-        let detail = self.detail_in(&mut tx, id, now_ms()).await?;
+        let detail = self.detail_in(&mut tx, who.user_id(), id, now_ms()).await?;
         log_staff(
             &mut tx,
             who,
@@ -1488,7 +1506,7 @@ impl Moderation {
             json!({ "kind": item.kind.as_str(), "target_id": item.id.to_string() }),
         )
         .await?;
-        let d = self.detail_in(&mut tx, notice_id, now).await?;
+        let d = self.detail_in(&mut tx, who.user_id(), notice_id, now).await?;
         tx.commit().await?;
         Ok(d)
     }
@@ -1545,7 +1563,7 @@ impl Moderation {
             json!({ "item_id": item_id.to_string() }),
         )
         .await?;
-        let d = self.detail_in(&mut tx, notice_id, now).await?;
+        let d = self.detail_in(&mut tx, who.user_id(), notice_id, now).await?;
         tx.commit().await?;
         Ok(d)
     }
@@ -1596,7 +1614,7 @@ impl Moderation {
             json!({ "items": held }),
         )
         .await?;
-        let d = self.detail_in(&mut tx, id, now).await?;
+        let d = self.detail_in(&mut tx, who.user_id(), id, now).await?;
         tx.commit().await?;
         Ok(d)
     }
@@ -1963,7 +1981,7 @@ impl Moderation {
             json!({ "restore_after_ms": restore_after }),
         )
         .await?;
-        let d = self.detail_in(&mut tx, id, now).await?;
+        let d = self.detail_in(&mut tx, who.user_id(), id, now).await?;
         tx.commit().await?;
         Ok(d)
     }
@@ -2023,7 +2041,7 @@ impl Moderation {
             json!({ "noted": noted }),
         )
         .await?;
-        let d = self.detail_in(&mut tx, id, now).await?;
+        let d = self.detail_in(&mut tx, who.user_id(), id, now).await?;
         tx.commit().await?;
         Ok(d)
     }
@@ -2177,7 +2195,7 @@ impl Moderation {
         )
         .await?;
         let items = items_of(&mut tx, id).await?;
-        let d = self.detail_in(&mut tx, id, now).await?;
+        let d = self.detail_in(&mut tx, who.user_id(), id, now).await?;
         tx.commit().await?;
         self.reload_blocklist().await;
         let reference = notice_ref(id);
@@ -2267,7 +2285,7 @@ impl Moderation {
                 .await?;
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
-            out.push(self.detail_in(&mut tx, id, now).await?);
+            out.push(self.detail_in(&mut tx, who.user_id(), id, now).await?);
         }
         log_staff(
             &mut tx,

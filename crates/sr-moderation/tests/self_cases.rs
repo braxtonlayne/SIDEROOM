@@ -17,7 +17,10 @@ use sr_db::{
 };
 use sr_moderation::{
     ModError, Moderation, SubjectNotifier, Transition,
-    model::{CaseFilter, CaseState, NewReport, ReportCategory, Routing, TargetKind, Who},
+    model::{
+        CaseFilter, CaseState, NewNotice, NewReport, ReportCategory, Routing, TakedownKind,
+        TargetKind, Who,
+    },
 };
 
 static SEQ: AtomicI64 = AtomicI64::new(0);
@@ -301,4 +304,127 @@ async fn a_hidden_channel_leaves_the_content_and_the_reporter_out() {
             .iter()
             .all(|r| r.reporter.is_none() && r.note.is_empty())
     );
+}
+
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn staff_do_not_see_or_work_a_subtree_case_they_are_in() {
+    let db = TestDb::new().await.expect("test db");
+    let pool = db.pool().clone();
+    let m = Moderation::new(pool.clone(), Arc::new(uid));
+    let boss = account(&pool, "treeboss").await;
+    let inviter = account(&pool, "treeinviter").await;
+    let banned = account(&pool, "treeroot").await;
+    staff_server(&pool, boss).await;
+    let (case, request) = (uid(), uid());
+    exec(
+        &pool,
+        "INSERT INTO moderation_subtree_cases (id, root_account_id, category, opened_by) \
+         VALUES ($1, $2, 'spam', $3)",
+        &[case, banned, boss],
+    )
+    .await;
+    for (node, sql) in [
+        (
+            banned,
+            "INSERT INTO moderation_subtree_nodes (case_id, account_id, role, depth, registered_at, unactivated, \
+             status) VALUES ($1, $2, 'root', 0, now(), FALSE, 'not_active')",
+        ),
+        (
+            inviter,
+            "INSERT INTO moderation_subtree_nodes (case_id, account_id, role, depth, registered_at, unactivated, \
+             status) VALUES ($1, $2, 'inviter', -1, now(), FALSE, 'review')",
+        ),
+    ] {
+        exec(&pool, sql, &[case, node]).await;
+    }
+    exec(
+        &pool,
+        "INSERT INTO moderation_requests (id, kind, case_id, target_account_id, reason, proposed_by) \
+         VALUES ($1, 'sterilize', $2, $3, 'evidence', $4)",
+        &[request, case, inviter, boss],
+    )
+    .await;
+
+    let me = staff(inviter);
+    let mine = Who::Staff(&me);
+    let gone = Some(ModError::NotFound("case"));
+    assert!(m.list_subtree_cases(&mine, false).await.unwrap().is_empty());
+    assert!(m.list_requests(&mine).await.unwrap().is_empty());
+    assert_eq!(m.subtree_case(&mine, case).await.err(), gone);
+    assert_eq!(
+        m.clear_node(&mine, case, inviter, Some("me")).await.err(),
+        gone
+    );
+    assert_eq!(
+        m.close_subtree_case(&mine, case, Some("done")).await.err(),
+        gone
+    );
+    assert_eq!(m.approve_request(&mine, request).await.err(), gone);
+    assert_eq!(
+        m.reject_request(&mine, request, Some("no")).await.err(),
+        gone
+    );
+
+    let other = staff(boss);
+    let theirs = Who::Staff(&other);
+    assert_eq!(m.list_subtree_cases(&theirs, false).await.unwrap().len(), 1);
+    assert_eq!(m.list_requests(&theirs).await.unwrap().len(), 1);
+    assert!(m.subtree_case(&theirs, case).await.is_ok());
+}
+
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn a_takedown_about_the_reader_keeps_its_row_without_the_case_or_the_complainant() {
+    let db = TestDb::new().await.expect("test db");
+    let pool = db.pool().clone();
+    let m = Moderation::new(pool.clone(), Arc::new(uid));
+    let boss = account(&pool, "tkboss").await;
+    let subject = account(&pool, "tksubject").await;
+    let clerk = |id: i64| Caller {
+        permissions: P::MANAGE_TAKEDOWNS | P::STAFF_BASIC,
+        ..staff(id)
+    };
+    let other = clerk(boss);
+    let theirs = Who::Staff(&other);
+    let d = m
+        .create_notice(
+            &theirs,
+            &NewNotice {
+                kind: TakedownKind::Copyright,
+                notifier_name: "Ada Complainant".into(),
+                notifier_contact: "ada@example.test".into(),
+                legal_basis: "A song".into(),
+                locations: vec![],
+                original_text: "Signed, Ada Complainant".into(),
+                received_at_ms: None,
+            },
+        )
+        .await
+        .unwrap();
+    let notice = d.summary.id;
+    exec(
+        &pool,
+        "UPDATE moderation_cases SET subject_account_id = $2 WHERE id = $1",
+        &[d.summary.case_id.unwrap(), subject],
+    )
+    .await;
+
+    let me = clerk(subject);
+    let mine = Who::Staff(&me);
+    let list = m.list_notices(&mine, None, 50).await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].case_id, None);
+    assert!(list[0].notifier_name.is_empty());
+    let one = m.get_notice(&mine, notice).await.unwrap();
+    let export = m.export_register(&mine).await.unwrap();
+    for detail in [&one, &export[0]] {
+        let json = serde_json::to_string(detail).unwrap();
+        assert!(!json.contains("Complainant") && !json.contains("ada@example.test"));
+        assert!(!json.contains("case_id\":\""));
+    }
+
+    let full = m.get_notice(&theirs, notice).await.unwrap();
+    assert_eq!(full.summary.notifier_name, "Ada Complainant");
+    assert!(full.summary.case_id.is_some());
 }
