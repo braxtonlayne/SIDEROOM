@@ -94,16 +94,19 @@ export function useSkinNotes(): SkinNotes {
     const from = base.current;
     if (!store || !note || draft === null || from?.id !== note.id) return;
     if (from.version === (note.replaced ?? 0)) return;
-    if (pending.current) clearTimeout(pending.current.timer);
+    // Text already handed to the store is its to keep; only what is still waiting is sent from here.
+    const waiting = pending.current;
+    if (waiting) clearTimeout(waiting.timer);
     pending.current = null;
-    if (note.movedTo) {
-      chosen.set(store, note.movedTo);
-      base.current = { id: note.movedTo, version: 0 };
-      void store.save(note.movedTo, draft, 0);
+    const copy = note.movedTo;
+    if (copy) chosen.set(store, copy);
+    if (copy && waiting) {
+      base.current = { id: copy, version: 0 };
+      void store.save(copy, waiting.text, 0);
       return;
     }
-    // No copy to move to: the store makes one for this text.
-    void store.save(from.id, draft, from.version);
+    // With no copy to move to, the store makes one for this text.
+    if (waiting) void store.save(from.id, waiting.text, from.version);
     base.current = null;
     setDraft(null);
   }, [store, note, draft]);
