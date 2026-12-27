@@ -13,6 +13,7 @@ import {
   reduceGuildCreate,
   reduceGuildPeople,
 } from './reducer';
+import { readingAt } from './reading';
 import * as rest from './rest';
 import { emitDispatch } from './events';
 import type { Channel, ConnectionStatus, Message, MessageReaction, MessageWindow } from './types';
@@ -75,6 +76,35 @@ const heldAcks = new Set<string>();
 
 /** Extras of messages still being delivered, kept so a retry re-sends them. */
 const sentExtras = new Map<string, rest.PostExtras>();
+
+/**
+ * The newest fetch that replaces a channel's window (the newest page, or a jump). An answer to an
+ * older one is dropped: it describes a window that no longer exists.
+ */
+const windowFetch = new Map<string, number>();
+let fetches = 0;
+function newWindowFetch(channelId: string): number {
+  windowFetch.set(channelId, ++fetches);
+  return fetches;
+}
+
+/** A signed file URL in the window has run out (`?ex=<unix seconds>`, a day after it was issued). */
+function linksRanOut(s: StoreData, w: MessageWindow): boolean {
+  const now = Date.now() / 1000;
+  return w.ids.some((id) =>
+    s.messages[id]?.attachments?.some((a) => {
+      const ex = /[?&]ex=(\d+)/.exec(a.url)?.[1];
+      return ex !== undefined && Number(ex) <= now;
+    }),
+  );
+}
+
+/** The newest message an explicit "mark as read" covers, loaded or not. */
+function newestKnown(s: StoreData, channelId: string): string | undefined {
+  const last = s.channels[channelId]?.last_message_id ?? undefined;
+  const loaded = s.windows[channelId]?.ids.at(-1);
+  return loaded && (!last || cmpId(loaded, last) > 0) ? loaded : last;
+}
 
 const reactionKey = (r: MessageReaction) => r.emoji.name ?? r.emoji.id ?? '';
 
@@ -175,6 +205,13 @@ export interface StoreActions {
    * channel; a call inside the window is sent once the window ends (trailing).
    */
   ackChannel: (channelId: string) => void;
+  /**
+   * The viewer asked for "mark as read": read up to the newest message, whether or not the channel
+   * was ever opened. Also ends a Mark Unread hold.
+   */
+  markChannelsRead: (channelIds: string[]) => void;
+  /** "Mark as read" for a whole server. */
+  markGuildRead: (guildId: string) => void;
   /**
    * Mark Unread: set the read marker to the message before `messageId` (optimistic) and hold automatic
    * acks for the channel. Resolves with the id the marker was set to.
@@ -405,38 +442,69 @@ export const useStore = create<StoreState>()((set, get) => {
 
     loadInitialMessages: async (channelId) => {
       const w = get().windows[channelId];
-      // A window kept from an earlier session (stale) is shown as it is and fetched again.
-      if (w?.loading || (w && w.ids.length > 0 && !w.stale)) return;
-      patchWindow(channelId, { loading: true, error: null });
+      const ranOut = !!w && linksRanOut(get(), w);
+      // A window kept from an earlier session (stale) is shown as it is and fetched again, and so is
+      // one whose pictures and files stopped loading.
+      if (w?.loading || (w && w.ids.length > 0 && !w.stale && !w.unloaded && !ranOut)) return;
+      // Someone reading old messages gets the same place back, not the newest page.
+      const place =
+        w && (w.stale || ranOut)
+          ? (readingAt.get(channelId) ??
+            (w.atLatest ? undefined : w.ids[Math.floor(w.ids.length / 2)]))
+          : undefined;
+      const fetch = newWindowFetch(channelId);
+      patchWindow(channelId, {
+        loading: true,
+        error: null,
+        buffer: [],
+        ...(ranOut ? { stale: true } : {}),
+      });
       try {
-        const list = await rest.fetchMessages(channelId);
+        let list = place ? await rest.fetchMessagesAround(channelId, place) : [];
+        const around = list.length > 0;
+        if (!around) list = await rest.fetchMessages(channelId);
+        if (windowFetch.get(channelId) !== fetch) return;
         set((s) => {
           const cur = s.windows[channelId] ?? emptyWindow();
-          const fresh = list.map((m) => m.id);
-          // A stale window (kept across a new session) may hold messages that were deleted meanwhile:
-          // the fetched page replaces it. Otherwise this is the first load and there is nothing to lose.
+          const fresh = list.map((m) => m.id).sort(cmpId);
+          // Fewer than half a page after the place means the newest message is among them.
+          const atLatest =
+            !around ||
+            fresh.filter((id) => cmpId(id, place!) > 0).length < Math.floor(rest.PAGE_SIZE / 2);
+          // Messages that arrived while the page was on its way may not be in it.
+          const oldest = fresh[0];
+          const arrived = atLatest
+            ? (cur.buffer ?? []).filter((id) => !oldest || cmpId(id, oldest) >= 0)
+            : [];
+          // A stale window may hold messages that were deleted meanwhile: the fetched page replaces
+          // it. Otherwise this is the first load and there is nothing to lose.
+          const ids = cur.stale ? mergeIds(fresh, arrived) : mergeIds(cur.ids, fresh);
           const messages = { ...s.messages };
-          if (cur.stale) for (const id of cur.ids) if (!fresh.includes(id)) delete messages[id];
+          if (cur.stale) for (const id of cur.ids) if (!ids.includes(id)) delete messages[id];
           return {
             ...ingest({ ...s, messages }, list),
             windows: {
               ...s.windows,
               [channelId]: {
                 ...cur,
-                ids: cur.stale ? fresh.sort(cmpId) : mergeIds(cur.ids, fresh),
-                hasMoreBefore: list.length >= rest.PAGE_SIZE,
-                atLatest: true,
+                ids,
+                hasMoreBefore: around || list.length >= rest.PAGE_SIZE,
+                atLatest,
                 loading: false,
                 error: null,
                 stale: false,
+                unloaded: false,
+                buffer: undefined,
               },
             },
           };
         });
       } catch (e) {
+        if (windowFetch.get(channelId) !== fetch) return;
         patchWindow(channelId, {
           loading: false,
           error: e instanceof Error ? e.message : 'Failed to load messages',
+          buffer: undefined,
         });
       }
     },
@@ -445,9 +513,11 @@ export const useStore = create<StoreState>()((set, get) => {
       const w = get().windows[channelId];
       const oldest = w?.ids[0];
       if (!w || w.loading || !w.hasMoreBefore || !oldest) return;
+      const fetch = windowFetch.get(channelId);
       patchWindow(channelId, { loading: true, error: null });
       try {
         const list = await rest.fetchMessages(channelId, { before: oldest });
+        if (windowFetch.get(channelId) !== fetch) return;
         set((s) => {
           const cur = s.windows[channelId] ?? emptyWindow();
           return {
@@ -467,6 +537,7 @@ export const useStore = create<StoreState>()((set, get) => {
           };
         });
       } catch (e) {
+        if (windowFetch.get(channelId) !== fetch) return;
         patchWindow(channelId, {
           loading: false,
           error: e instanceof Error ? e.message : 'Failed to load messages',
@@ -478,32 +549,36 @@ export const useStore = create<StoreState>()((set, get) => {
       const w = get().windows[channelId];
       const newest = w?.ids.at(-1);
       if (!w || w.atLatest || w.loading || !newest) return;
-      patchWindow(channelId, { loading: true, error: null });
+      const fetch = windowFetch.get(channelId);
+      patchWindow(channelId, { loading: true, error: null, buffer: [] });
       try {
         const list = await rest.fetchMessages(channelId, { after: newest });
+        if (windowFetch.get(channelId) !== fetch) return;
         set((s) => {
           const cur = s.windows[channelId] ?? emptyWindow();
+          // A short page means the newest message is loaded: live appends resume.
+          const atLatest = list.length < rest.PAGE_SIZE;
+          const arrived = atLatest ? (cur.buffer ?? []) : [];
           return {
             ...ingest(s, list),
             windows: {
               ...s.windows,
               [channelId]: {
                 ...cur,
-                ids: mergeIds(
-                  cur.ids,
-                  list.map((m) => m.id),
-                ),
-                // A short page means the newest message is loaded: live appends resume.
-                atLatest: list.length < rest.PAGE_SIZE,
+                ids: mergeIds(cur.ids, [...list.map((m) => m.id), ...arrived]),
+                atLatest,
                 loading: false,
+                buffer: undefined,
               },
             },
           };
         });
       } catch (e) {
+        if (windowFetch.get(channelId) !== fetch) return;
         patchWindow(channelId, {
           loading: false,
           error: e instanceof Error ? e.message : 'Failed to load messages',
+          buffer: undefined,
         });
       }
     },
@@ -526,8 +601,12 @@ export const useStore = create<StoreState>()((set, get) => {
         ...(replyToId ? { message_reference: { message_id: replyToId } } : {}),
         local: { status: 'sending', nonce },
       };
+      // Sending while reading history goes back to the present, or the message would have nowhere
+      // to appear.
+      if (s.windows[channelId]?.atLatest === false) void get().jumpToPresent(channelId);
       set((st) => {
-        const w = st.windows[channelId] ?? emptyWindow();
+        // A channel never opened still has its history to read (`/msg`, a forward note).
+        const w = st.windows[channelId] ?? { ...emptyWindow(), unloaded: true };
         return {
           messages: { ...st.messages, [pid]: optimistic },
           windows: { ...st.windows, [channelId]: { ...w, pending: [...w.pending, pid] } },
@@ -641,6 +720,9 @@ export const useStore = create<StoreState>()((set, get) => {
       const before =
         at > 0 ? ids[at - 1]! : /^\d+$/.test(messageId) ? (BigInt(messageId) - 1n).toString() : '0';
       heldAcks.add(channelId);
+      // A read mark still waiting for its turn would undo this one.
+      clearTimeout(ackTimers.get(channelId));
+      ackTimers.delete(channelId);
       set((st) => ({
         readStates: {
           ...st.readStates,
@@ -659,6 +741,7 @@ export const useStore = create<StoreState>()((set, get) => {
       if (heldAcks.has(channelId)) return;
       const fire = () => {
         ackTimers.delete(channelId);
+        if (heldAcks.has(channelId)) return;
         lastAckAt.set(channelId, Date.now());
         const s = get();
         const newest = s.windows[channelId]?.ids.at(-1);
@@ -677,6 +760,55 @@ export const useStore = create<StoreState>()((set, get) => {
       const wait = (lastAckAt.get(channelId) ?? 0) + ACK_THROTTLE_MS - Date.now();
       if (wait <= 0) fire();
       else if (!ackTimers.has(channelId)) ackTimers.set(channelId, setTimeout(fire, wait));
+    },
+
+    markChannelsRead: (channelIds) => {
+      const s = get();
+      const readStates = { ...s.readStates };
+      const marks: { channel_id: string; message_id: string }[] = [];
+      for (const channelId of channelIds) {
+        heldAcks.delete(channelId);
+        clearTimeout(ackTimers.get(channelId));
+        ackTimers.delete(channelId);
+        const newest = newestKnown(s, channelId);
+        if (!newest) continue;
+        const read = readStates[channelId];
+        if (read?.last_message_id && cmpId(read.last_message_id, newest) >= 0) {
+          if (!read.mention_count) continue;
+        }
+        readStates[channelId] = { channel_id: channelId, last_message_id: newest, mention_count: 0 };
+        marks.push({ channel_id: channelId, message_id: newest });
+      }
+      if (!marks.length) return;
+      set({ readStates });
+      // A failed ack is not user-visible: the server's read state comes back with the next session.
+      const one = (m: { channel_id: string; message_id: string }) =>
+        rest.ackMessage(m.channel_id, m.message_id).catch(() => undefined);
+      if (marks.length === 1) {
+        void one(marks[0]!);
+        return;
+      }
+      for (let i = 0; i < marks.length; i += rest.ACK_BULK_MAX) {
+        const chunk = marks.slice(i, i + rest.ACK_BULK_MAX);
+        // One channel the viewer lost access to fails the whole request: then one by one.
+        rest.ackBulk(chunk).catch(() => chunk.forEach((m) => void one(m)));
+      }
+    },
+
+    markGuildRead: (guildId) => {
+      const s = get();
+      const readStates = { ...s.readStates };
+      for (const c of Object.values(s.channels)) {
+        if (c.guild_id !== guildId || c.type === 4) continue;
+        heldAcks.delete(c.id);
+        clearTimeout(ackTimers.get(c.id));
+        ackTimers.delete(c.id);
+        const newest = newestKnown(s, c.id);
+        if (newest)
+          readStates[c.id] = { channel_id: c.id, last_message_id: newest, mention_count: 0 };
+      }
+      set({ readStates });
+      rest.ackGuild(guildId).catch(() => undefined);
     },
 
     toggleReaction: async (channelId, messageId, emoji) => {
@@ -727,15 +859,18 @@ export const useStore = create<StoreState>()((set, get) => {
     loadAroundMessage: async (channelId, messageId) => {
       const w = get().windows[channelId];
       if (w?.ids.includes(messageId)) return;
-      patchWindow(channelId, { loading: true, error: null });
+      const fetch = newWindowFetch(channelId);
+      patchWindow(channelId, { loading: true, error: null, buffer: undefined });
       try {
         const list = await rest.fetchMessagesAround(channelId, messageId);
+        if (windowFetch.get(channelId) !== fetch) return;
         set((s) => ({
           ...ingest(s, list),
           windows: {
             ...s.windows,
             [channelId]: {
               ...emptyWindow(),
+              pending: s.windows[channelId]?.pending ?? [],
               ids: list.map((m) => m.id),
               hasMoreBefore: list.length > 0,
               atLatest: false,
@@ -743,6 +878,7 @@ export const useStore = create<StoreState>()((set, get) => {
           },
         }));
       } catch (e) {
+        if (windowFetch.get(channelId) !== fetch) return;
         patchWindow(channelId, {
           loading: false,
           error: e instanceof Error ? e.message : 'Failed to load messages',
@@ -751,7 +887,18 @@ export const useStore = create<StoreState>()((set, get) => {
     },
 
     jumpToPresent: async (channelId) => {
-      set((s) => ({ windows: { ...s.windows, [channelId]: emptyWindow() } }));
+      readingAt.delete(channelId);
+      // Unsent messages stay: only the history is replaced.
+      set((s) => ({
+        windows: {
+          ...s.windows,
+          [channelId]: {
+            ...emptyWindow(),
+            pending: s.windows[channelId]?.pending ?? [],
+            unloaded: true,
+          },
+        },
+      }));
       await get().loadInitialMessages(channelId);
     },
 
@@ -781,5 +928,7 @@ export function resetStore(): void {
   ackTimers.clear();
   lastAckAt.clear();
   heldAcks.clear();
+  windowFetch.clear();
+  readingAt.clear();
   useStore.setState({ ...emptyData(), connection: 'idle' });
 }

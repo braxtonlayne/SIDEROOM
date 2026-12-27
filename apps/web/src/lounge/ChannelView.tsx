@@ -112,7 +112,7 @@ export function ChannelView({ guildId, channelId, onBack, onShowMembers }: Chann
   const editLast = () => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
-      if (m && m.author.id === me.id && !m.pending) {
+      if (m && m.author.id === me.id && !m.pending && !m.failed) {
         setEditing(m);
         return;
       }

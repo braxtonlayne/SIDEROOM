@@ -109,7 +109,7 @@ function Unreads({ onGo }: { onGo: () => void }) {
   const goto = useLoungeGoto();
   const channels = useStore((s) => s.channels);
   const readStates = useStore((s) => s.readStates);
-  const ack = useStore((s) => s.ackChannel);
+  const ack = useStore((s) => s.markChannelsRead);
   const rows = unreadRows(channels, readStates);
   if (rows.length === 0) return <p className="lng-muted">{t('lounge.inbox.noUnreads')}</p>;
   return (
@@ -136,7 +136,7 @@ function Unreads({ onGo }: { onGo: () => void }) {
               type="button"
               className="lng-inbox-mark"
               aria-label={t('lounge.inbox.markRead', { name: r.name })}
-              onClick={() => ack(r.channelId)}
+              onClick={() => ack([r.channelId])}
             >
               {t('lounge.inbox.markReadShort')}
             </button>
@@ -146,7 +146,7 @@ function Unreads({ onGo }: { onGo: () => void }) {
       <button
         type="button"
         className="lng-inbox-markall"
-        onClick={() => rows.forEach((r) => ack(r.channelId))}
+        onClick={() => ack(rows.map((r) => r.channelId))}
       >
         {t('lounge.inbox.markAllRead')}
       </button>

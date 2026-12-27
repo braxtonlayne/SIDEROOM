@@ -34,3 +34,10 @@ describe('unreadRows', () => {
     expect(rows[2]).toMatchObject({ name: 'bob', guildId: undefined });
   });
 });
+
+describe('unreadRows without a read state', () => {
+  it('lists a channel that was never opened, and not one that has no message yet', () => {
+    const rows = unreadRows({ n: ch('n'), e: ch('e', { last_message_id: null }) }, {});
+    expect(rows.map((r) => r.channelId)).toEqual(['n']);
+  });
+});

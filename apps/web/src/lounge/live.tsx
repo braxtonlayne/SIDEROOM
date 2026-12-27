@@ -33,7 +33,6 @@ import { markLoadFailed, useLoadFailed } from './loadFailures';
 import {
   basePermissions,
   computeChannelPermissions,
-  isUnread,
   PERM,
   toDmChannel,
   toGuildPermissions,
@@ -382,9 +381,21 @@ export function useLiveMessages(channelId: string | undefined, active: boolean):
   // READY (fresh page load or reconnect) keeps the cached history but marks it stale (K-22): load again.
   const hasWindow = win !== undefined;
   const stale = win?.stale === true;
+  const unloaded = win?.unloaded === true;
   useEffect(() => {
     if (active && channelId) void useStore.getState().loadInitialMessages(channelId);
-  }, [active, channelId, hasWindow, stale]);
+  }, [active, channelId, hasWindow, stale, unloaded]);
+  // A tab left open for a day holds file URLs that have run out: coming back to it reads them again.
+  useEffect(() => {
+    if (!active || !channelId) return;
+    const onShow = () => {
+      const s = useStore.getState();
+      if (document.visibilityState === 'visible' && s.windows[channelId]?.ids.length)
+        void s.loadInitialMessages(channelId);
+    };
+    document.addEventListener('visibilitychange', onShow);
+    return () => document.removeEventListener('visibilitychange', onShow);
+  }, [active, channelId]);
   return useMemo(() => {
     if (!win) return EMPTY_MESSAGES;
     const messages = [...win.ids, ...win.pending]
@@ -542,14 +553,10 @@ export const LIVE_ACTIONS: LoungeActions = {
     useStore.getState().releaseAck(channelId);
   },
   markRead(channelId) {
-    useStore.getState().ackChannel(channelId);
+    useStore.getState().markChannelsRead([channelId]);
   },
   markGuildRead(guildId) {
-    const s = useStore.getState();
-    for (const id of s.channelIdsByGuild[guildId] ?? []) {
-      const c = s.channels[id];
-      if (c && c.type !== 4 && isUnread(c, s.readStates[id])) s.ackChannel(id);
-    }
+    useStore.getState().markGuildRead(guildId);
   },
   toggleReaction(channelId, messageId, emoji) {
     useStore

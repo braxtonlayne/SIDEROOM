@@ -25,18 +25,20 @@ export function unreadRows(
   readStates: Record<string, ReadState>,
 ): UnreadRow[] {
   const rows: (UnreadRow & { last: string })[] = [];
-  for (const rs of Object.values(readStates)) {
-    const ch = channels[rs.channel_id];
-    if (!ch || ch.type === 4 || ch.type === 2) continue;
+  // Every channel, not every read state: a channel never opened has none and is unread.
+  for (const ch of Object.values(channels)) {
+    const rs = readStates[ch.id];
+    if (ch.type === 4 || ch.type === 2) continue;
     const last = ch.last_message_id ?? '';
-    const unread = rs.mention_count > 0 || (last !== '' && newer(last, rs.last_message_id));
+    const mentions = rs?.mention_count ?? 0;
+    const unread = mentions > 0 || (last !== '' && newer(last, rs?.last_message_id ?? null));
     if (!unread) continue;
     const dmName = ch.recipients?.map((u) => u.global_name ?? u.username).join(', ');
     rows.push({
       channelId: ch.id,
       guildId: ch.guild_id,
       name: ch.name ?? dmName ?? ch.id,
-      mentions: rs.mention_count,
+      mentions,
       last,
     });
   }
