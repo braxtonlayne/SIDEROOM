@@ -16,7 +16,7 @@ use crate::{
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
@@ -122,6 +122,8 @@ pub struct PaymentService {
     clock: Clock,
     ids: IdSource,
     checks: Mutex<HashMap<i64, i64>>,
+    /// `(wallet, gap limit)` pairs staff were already alerted about.
+    gap_warned: Mutex<HashSet<(i64, u32)>>,
     chain_configured: bool,
 }
 
@@ -178,6 +180,7 @@ impl PaymentService {
             clock,
             ids,
             checks: Mutex::new(HashMap::new()),
+            gap_warned: Mutex::new(HashSet::new()),
             chain_configured: true,
         }
     }
@@ -232,18 +235,93 @@ impl PaymentService {
         let addrs = (0..3)
             .map(|i| d.address(i))
             .collect::<Result<Vec<_>, _>>()?;
-        let w = self
-            .repo
-            .set_wallet(
-                network.as_str(),
-                d.body(),
-                &d.fingerprint(),
-                gap_limit,
-                Some(by),
-                self.now(),
-            )
-            .await?;
+        // The same key written another way (an origin added, `'` for `h`, testnet for signet)
+        // derives the same addresses. A second row would start again at index 0 and every new
+        // invoice would collide with an address already issued, so the saved row is reused.
+        let mut same: Option<Wallet> = None;
+        for w in self.repo.wallets().await? {
+            let Some(n) = Network::parse(&w.network) else {
+                continue;
+            };
+            let Ok(old) = WatchDescriptor::parse(&w.descriptor, n) else {
+                continue;
+            };
+            if old.address(0).ok().as_deref() == addrs.first().map(String::as_str)
+                && same.as_ref().is_none_or(|s| w.next_index > s.next_index)
+            {
+                same = Some(w);
+            }
+        }
+        let w = match same {
+            Some(w) => {
+                self.repo
+                    .reactivate_wallet(w.id, network.as_str(), gap_limit)
+                    .await?
+            }
+            None => {
+                self.repo
+                    .set_wallet(
+                        network.as_str(),
+                        d.body(),
+                        &d.fingerprint(),
+                        gap_limit,
+                        Some(by),
+                        self.now(),
+                    )
+                    .await?
+            }
+        };
         Ok((w, addrs))
+    }
+
+    /// Changes the active wallet's gap limit without the descriptor. Never below the addresses
+    /// already unused in a row. Returns the wallet and that run.
+    pub async fn set_gap_limit(&self, gap_limit: u32) -> PayResult<(Wallet, u32)> {
+        if !(1..=1000).contains(&gap_limit) {
+            return Err(PayError::Invalid(
+                "gap_limit must be between 1 and 1000".into(),
+            ));
+        }
+        let mut w = self.repo.active_wallet().await?.ok_or(PayError::NotFound)?;
+        let used = self.repo.gap_used(w.id).await?;
+        if gap_limit < used {
+            return Err(PayError::Invalid(format!(
+                "{used} addresses in a row are unused; the limit cannot be lower"
+            )));
+        }
+        self.repo.set_gap_limit(w.id, gap_limit).await?;
+        w.gap_limit = gap_limit;
+        self.warn_gap(w.id).await;
+        Ok((w, used))
+    }
+
+    /// Alerts staff once when three quarters of the gap limit are unused addresses (again after a
+    /// restart, a new limit, or once the run has dropped in between).
+    async fn warn_gap(&self, wallet_id: i64) {
+        let (Ok(Some(w)), Ok(used)) = (
+            self.repo.wallet(wallet_id).await,
+            self.repo.gap_used(wallet_id).await,
+        ) else {
+            return;
+        };
+        let near = used >= (w.gap_limit * 3).div_ceil(4);
+        let alert = {
+            let mut warned = self.gap_warned.lock().unwrap_or_else(|e| e.into_inner());
+            if near {
+                warned.insert((w.id, w.gap_limit))
+            } else {
+                warned.retain(|k| k.0 != w.id);
+                false
+            }
+        };
+        if alert {
+            self.events
+                .staff_alert(format!(
+                    "Donation addresses: {used} of {} in a row are unused. At the limit, new invoices stop.",
+                    w.gap_limit
+                ))
+                .await;
+        }
     }
 
     /// First `n` receive addresses of a descriptor, without saving anything.
@@ -343,14 +421,23 @@ impl PaymentService {
             anonymous: req.anonymous,
             created_ms: now,
             expires_ms: now + i64::from(cfg.invoice_expiry_minutes) * 60_000,
-            quote_expires_ms: now + i64::from(cfg.rate_lock_minutes) * 60_000,
+            // The rate is fixed for the life of the invoice (D-1072 of wave 116).
+            quote_expires_ms: now + i64::from(cfg.invoice_expiry_minutes) * 60_000,
         };
-        let inv = self
+        let created = self
             .repo
-            .create_invoice(wallet.id, new, cfg.max_open_invoices, &|i| {
-                desc.address(i).map_err(PayError::from)
-            })
-            .await?;
+            .create_invoice(
+                wallet.id,
+                new,
+                cfg.max_open_invoices,
+                cfg.max_unpaid_invoices_per_30_days,
+                &|i| desc.address(i).map_err(PayError::from),
+            )
+            .await;
+        if matches!(created, Ok(_) | Err(PayError::GapLimit)) {
+            self.warn_gap(wallet.id).await;
+        }
+        let inv = created?;
         self.repo
             .audit(
                 inv.id,
@@ -367,11 +454,11 @@ impl PaymentService {
         Ok(inv)
     }
 
-    /// The BIP-21 URI of an invoice.
+    /// The BIP-21 URI of an invoice, asking for what is still missing.
     pub fn bip21_uri(inv: &Invoice) -> String {
         bip21(
             &inv.address,
-            u64::try_from(inv.sats).unwrap_or(0),
+            u64::try_from(inv.due_sats()).unwrap_or(0),
             Some("SIDE ROOM"),
         )
     }

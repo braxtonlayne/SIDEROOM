@@ -28,7 +28,6 @@ const CONFIG: DonationConfig = {
   network: 'signet',
   confirmations: 1,
   invoice_expiry_minutes: 60,
-  rate_lock_minutes: 30,
   patron: {
     price_cents: 500,
     max_months: 12,
@@ -112,6 +111,9 @@ const invoice = (over: Partial<Invoice> = {}): Invoice => ({
   explorer_url: null,
   txs: [],
   resolution: null,
+  payable: true,
+  due_sats: 7693,
+  due_btc: '0.00007693',
   ...over,
 });
 
@@ -467,8 +469,15 @@ describe('Invoice dialog live status', () => {
 
   it('explains underpaid, overpaid, late and expired invoices', async () => {
     const { unmount } = renderModal(
-      invoice({ state: 'underpaid', received_sats: 3000, shortfall_sats: 4693 }),
+      invoice({
+        state: 'underpaid',
+        received_sats: 3000,
+        shortfall_sats: 4693,
+        due_sats: 4693,
+        due_btc: '0.00004693',
+      }),
     );
+    expect(screen.getByRole('img', { name: /QR code to pay 4,693 sats/ })).toBeInTheDocument();
     expect(screen.getByText('Not enough was received')).toBeInTheDocument();
     expect(screen.getByText(/Send 4,693 sats more/)).toBeInTheDocument();
     unmount();
@@ -485,13 +494,22 @@ describe('Invoice dialog live status', () => {
   it('cancels an unpaid invoice', async () => {
     server.use(
       http.post('*/api/v1/donations/invoices/9001/cancel', () =>
-        HttpResponse.json(invoice({ state: 'cancelled' })),
+        HttpResponse.json(invoice({ state: 'cancelled', payable: false })),
       ),
     );
     renderModal(invoice());
     await userEvent.click(screen.getByRole('button', { name: 'Cancel invoice' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/do not cancel/);
+    await userEvent.click(screen.getByRole('button', { name: 'Yes, cancel it' }));
     expect(await screen.findByText('Cancelled', { selector: 'span' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Cancel invoice' })).toBeNull();
+  });
+
+  it('shows no address for an invoice that is no longer watched', () => {
+    renderModal(invoice({ state: 'resolved', resolution: 'refund_noted', payable: false }));
+    expect(screen.queryByTestId('invoice-address')).toBeNull();
+    expect(screen.queryByRole('img', { name: /QR code/ })).toBeNull();
+    expect(screen.getByText(/Do not send anything/)).toBeInTheDocument();
   });
 });
 

@@ -519,6 +519,7 @@ async fn grants_config_prefs_and_constraints() {
         .list_grants(&sr_payments::repo::GrantFilter {
             user_id: Some(user),
             active_only: true,
+            now_ms: 1_700_000_000_000,
             limit: 10,
             ..Default::default()
         })

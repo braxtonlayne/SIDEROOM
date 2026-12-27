@@ -36,7 +36,13 @@ async fn invoice_view(ctx: &DonorCtx, inv: &sr_payments::Invoice) -> ApiResult<I
         .iter()
         .find(|t| t.dropped_ms.is_none())
         .and_then(|t| cfg.explorer_url(&t.txid));
-    Ok(InvoiceView::build(inv, &txs, explorer, now_ms()))
+    Ok(InvoiceView::build(
+        inv,
+        &txs,
+        explorer,
+        now_ms(),
+        cfg.late_watch_days,
+    ))
 }
 
 /// Public donation settings: prices, tiers, perks, the current BTC price, and this month's
@@ -64,7 +70,6 @@ pub async fn config(ctx: DonorCtx) -> ApiResult<Json<DonationConfigView>> {
         network: wallet.map(|w| w.network),
         confirmations: cfg.confirmations,
         invoice_expiry_minutes: cfg.invoice_expiry_minutes,
-        rate_lock_minutes: cfg.rate_lock_minutes,
         patron: PatronOffer {
             price_cents: cfg.patron_price_cents,
             max_months: cfg.patron_max_months,
@@ -98,13 +103,14 @@ pub async fn config(ctx: DonorCtx) -> ApiResult<Json<DonationConfigView>> {
 
 /// Create an invoice: a fresh address derived from the operator's watch-only wallet, the amount
 /// in satoshis locked at the current rate. 503 when the address gap limit is reached or no fresh
-/// price exists; 403 `SR_FEATURE_DISABLED` when donations are off; 429 over 10 open invoices.
+/// price exists; 403 `SR_FEATURE_DISABLED` when donations are off; 429 over the open-invoice cap
+/// (default 3); 409 over the cap of unpaid invoices in 30 days (default 5).
 #[utoipa::path(
     post, path = "/donations/invoices", operation_id = "donations_create_invoice",
     request_body = CreateInvoiceBody,
     responses((status = 201, body = InvoiceView), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody),
-              (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 429, body = ErrorBody),
-              (status = 503, body = ErrorBody)),
+              (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, body = ErrorBody),
+              (status = 429, body = ErrorBody), (status = 503, body = ErrorBody)),
     security(("session" = []))
 )]
 pub async fn create_invoice(
@@ -168,10 +174,11 @@ pub async fn list_invoices(
         .map_err(map_pay)?;
     let more = rows.len() > limit as usize;
     let now = now_ms();
+    let cfg = ctx.svc().entitlements().config().await.map_err(map_pay)?;
     let items: Vec<InvoiceView> = rows
         .iter()
         .take(limit as usize)
-        .map(|i| InvoiceView::build(i, &[], None, now))
+        .map(|i| InvoiceView::build(i, &[], None, now, cfg.late_watch_days))
         .collect();
     let next_before = more.then(|| items.last().map(|i| i.id.clone())).flatten();
     Ok(Json(InvoicePage { items, next_before }))

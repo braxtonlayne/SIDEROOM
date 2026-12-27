@@ -55,6 +55,20 @@ fn source_views(svc: &PaymentService) -> Vec<RateSourceView> {
         .collect()
 }
 
+async fn gap_holders(svc: &PaymentService, wallet_id: i64) -> ApiResult<Vec<GapHolderView>> {
+    let rows = svc.repo().gap_holders(wallet_id).await.map_err(map_pay)?;
+    let ids: Vec<i64> = rows.iter().map(|(u, _)| *u).collect();
+    let names = svc.repo().profiles(&ids).await.map_err(map_pay)?;
+    Ok(rows
+        .into_iter()
+        .map(|(u, count)| GapHolderView {
+            user_id: u.to_string(),
+            user_name: names.iter().find(|p| p.id == u).map(|p| p.name.clone()),
+            count,
+        })
+        .collect())
+}
+
 /// Wallet health, watcher status, rate sources and invoice counts. Reveals no descriptor or key.
 #[utoipa::path(
     get, path = "/admin/donations/status", operation_id = "admin_donations_status",
@@ -74,6 +88,7 @@ pub async fn status(ctx: MoneyCtx) -> ApiResult<Json<StatusView>> {
             next_index: w.next_index,
             gap_limit: w.gap_limit,
             gap_used: svc.repo().gap_used(w.id).await.map_err(map_pay)?,
+            gap_holders: gap_holders(svc, w.id).await?,
         }),
         None => None,
     };
@@ -152,6 +167,33 @@ pub async fn set_wallet(
         fingerprint: wallet.fingerprint,
         addresses,
     }))
+}
+
+/// Change the gap limit of the active wallet without entering the descriptor again. Never below
+/// the addresses already unused in a row. The operator's own wallet needs the same limit, or it may
+/// not show later payments.
+#[utoipa::path(
+    put, path = "/admin/donations/wallet/gap-limit", operation_id = "admin_donations_set_gap_limit",
+    request_body = GapLimitBody,
+    responses((status = 204), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody),
+              (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)),
+    security(("session" = []))
+)]
+pub async fn set_gap_limit(
+    ctx: MoneyCtx,
+    Json(b): Json<GapLimitBody>,
+) -> ApiResult<axum::http::StatusCode> {
+    ctx.require("donations.wallet.gap_limit").await?;
+    let reason = MoneyCtx::reason(b.reason.as_deref())?;
+    let (wallet, used) = ctx.svc().set_gap_limit(b.gap_limit).await.map_err(map_pay)?;
+    ctx.log(
+        "donations.wallet.gap_limit",
+        Some(("wallet", wallet.id)),
+        &reason,
+        json!({ "gap_limit": wallet.gap_limit, "unused_in_a_row": used }),
+    )
+    .await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
 /// Derive the first receive addresses of a descriptor without saving anything.
@@ -289,7 +331,7 @@ async fn admin_view(
         Vec::new()
     };
     Ok(AdminInvoiceView {
-        invoice: InvoiceView::build(inv, &txs, explorer, now_ms()),
+        invoice: InvoiceView::build(inv, &txs, explorer, now_ms(), cfg.late_watch_days),
         user_id: inv.user_id.to_string(),
         user_name: name,
         derivation_index: inv.derivation_index,
@@ -375,8 +417,8 @@ pub async fn invoice(
 }
 
 /// Close an invoice by hand: `mark_paid` (credits the purpose once), `refund_noted` (the operator
-/// refunded outside this system; a credit already given is reversed) or `dismiss`. The server
-/// never moves funds.
+/// refunded outside this system; a credit already given is reversed) or `dismiss` (changes nothing
+/// else: the member keeps any credit). The server never moves funds.
 #[utoipa::path(
     post, path = "/admin/donations/invoices/{invoice_id}/resolve", operation_id = "admin_donations_resolve",
     params(("invoice_id" = String, Path, description = "Invoice snowflake")),
@@ -471,6 +513,7 @@ pub async fn entitlements(
             user_id: q.user_id.as_deref().map(|u| id(u, "account")).transpose()?,
             guild_id: q.guild_id.as_deref().map(|u| id(u, "server")).transpose()?,
             active_only: q.active.unwrap_or(false),
+            now_ms: now_ms(),
             before_id: q.before.as_deref().map(|u| id(u, "grant")).transpose()?,
             limit: limit + 1,
         })

@@ -24,6 +24,9 @@ pub enum PayError {
     RateUnavailable,
     #[error("too many open invoices")]
     TooManyOpen,
+    /// The member used up their unpaid invoices of the last 30 days.
+    #[error("too many unpaid invoices in the last 30 days")]
+    TooManyUnpaid,
     #[error("the chain source failed: {0}")]
     Chain(String),
     #[error("descriptor: {0}")]

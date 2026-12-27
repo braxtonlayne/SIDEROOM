@@ -253,9 +253,20 @@ pub(crate) fn map_pay(e: PayError) -> HttpError {
         }
         PayError::NotFound => ErrorCode::SrNotFound.into(),
         PayError::Conflict(m) => ApiError::with_message(ErrorCode::SrConflict, m).into(),
-        PayError::GapLimit | PayError::RateUnavailable | PayError::Chain(_) => {
+        PayError::GapLimit => ApiError::with_message(
+            ErrorCode::ApiResourceOverloaded,
+            "Donations are paused for the moment. Please try again later or tell the operator.",
+        )
+        .into(),
+        PayError::RateUnavailable | PayError::Chain(_) => {
             ApiError::with_message(ErrorCode::ApiResourceOverloaded, e.to_string()).into()
         }
+        // 409, not 429: waiting a moment does not help, and the web app keeps this message.
+        PayError::TooManyUnpaid => ApiError::with_message(
+            ErrorCode::SrConflict,
+            "You have several unpaid invoices from the last 30 days. Pay one that is still open, or try again later.",
+        )
+        .into(),
         PayError::TooManyOpen => ApiError::with_message(
             ErrorCode::TooManyRequests,
             "You have too many unpaid invoices. Pay or cancel one first.",
@@ -431,6 +442,10 @@ pub fn router() -> Router<AppState> {
         .route("/admin/donations/wallet", put(admin::set_wallet))
         .route("/admin/donations/wallet/test", post(admin::test_wallet))
         .route(
+            "/admin/donations/wallet/gap-limit",
+            put(admin::set_gap_limit),
+        )
+        .route(
             "/admin/donations/config",
             get(admin::get_config).patch(admin::patch_config),
         )
@@ -479,6 +494,7 @@ pub fn router() -> Router<AppState> {
         admin::status,
         admin::set_wallet,
         admin::test_wallet,
+        admin::set_gap_limit,
         admin::get_config,
         admin::patch_config,
         admin::invoices,
@@ -518,6 +534,8 @@ pub fn router() -> Router<AppState> {
         dto::MyRank,
         dto::StatusView,
         dto::WalletStatus,
+        dto::GapHolderView,
+        dto::GapLimitBody,
         dto::WatcherView,
         dto::RateSourceView,
         dto::SetWalletBody,

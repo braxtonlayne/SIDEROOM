@@ -187,6 +187,29 @@ pub struct Invoice {
     pub resolution: Option<Resolution>,
 }
 
+impl Invoice {
+    /// What the payer still has to send: the shortfall of an underpaid invoice, else the whole amount.
+    pub fn due_sats(&self) -> i64 {
+        if self.state == InvoiceState::Underpaid && self.shortfall_sats > 0 {
+            self.shortfall_sats
+        } else {
+            self.sats
+        }
+    }
+
+    /// Whether the payer may still be asked to send to the address: something is missing and the
+    /// watcher still looks at it (the same window as `due_invoices`).
+    pub fn payable(&self, late_watch_days: u32, now_ms: i64) -> bool {
+        match self.state {
+            InvoiceState::Open => true,
+            InvoiceState::Expired | InvoiceState::Underpaid => {
+                now_ms <= self.expires_ms + i64::from(late_watch_days) * 86_400_000
+            }
+            _ => false,
+        }
+    }
+}
+
 /// A transaction as the repository stores it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TxRecord {

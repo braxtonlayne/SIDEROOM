@@ -160,6 +160,7 @@ export function InvoiceModal({
   const { invoice, setInvoice, error, checking, check } = useLiveInvoice(initial);
   const now = useNow(1000);
   const [busy, setBusy] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const last = useRef(invoice.state + invoice.received_sats);
   useEffect(() => {
@@ -189,11 +190,18 @@ export function InvoiceModal({
       setCancelError(errorText(e, t('support.invoice.cancelError')));
     } finally {
       setBusy(false);
+      setConfirmCancel(false);
     }
   };
 
-  const paid = api.isPaid(invoice.state) || invoice.resolution === 'mark_paid';
-  const waiting = invoice.state === 'open' || invoice.state === 'underpaid';
+  // A dismissed invoice keeps its credit, so it still reads as paid.
+  const paid =
+    api.isPaid(invoice.state) ||
+    invoice.resolution === 'mark_paid' ||
+    (invoice.resolution === 'dismiss' && invoice.credited_at_ms !== null);
+  const waiting = invoice.payable && (invoice.state === 'open' || invoice.state === 'underpaid');
+  const inFlight = invoice.state === 'seen' || invoice.state === 'confirming';
+  const cancellable = invoice.state === 'open' && invoice.received_sats === 0;
   const remaining = invoice.expires_at_ms - now;
   const tx = invoice.txs.find((x) => !x.dropped);
   const title = paid ? t('support.invoice.titlePaid') : t('support.invoice.titlePay');
@@ -210,10 +218,20 @@ export function InvoiceModal({
       size="md"
       footer={
         <>
-          {invoice.state === 'open' && invoice.received_sats === 0 && (
-            <Button variant="secondary" onClick={() => void cancel()} disabled={busy}>
+          {cancellable && !confirmCancel && (
+            <Button variant="secondary" onClick={() => setConfirmCancel(true)}>
               {t('support.invoice.cancelInvoice')}
             </Button>
+          )}
+          {cancellable && confirmCancel && (
+            <>
+              <Button variant="secondary" onClick={() => setConfirmCancel(false)} disabled={busy}>
+                {t('support.invoice.keepInvoice')}
+              </Button>
+              <Button variant="danger" onClick={() => void cancel()} disabled={busy}>
+                {t('support.invoice.confirmCancel')}
+              </Button>
+            </>
           )}
           <Button onClick={onClose}>
             {paid ? t('support.invoice.done') : t('support.invoice.close')}
@@ -241,13 +259,24 @@ export function InvoiceModal({
           {invoice.rate.stale && ` ${t('support.invoice.rateStale')}`}
         </p>
 
-        {!paid && invoice.state !== 'cancelled' && (
+        {invoice.state === 'open' && (
+          <p className="sup-muted">{t('support.invoice.amountFixed')}</p>
+        )}
+
+        {cancellable && confirmCancel && (
+          <Notice variant="warning" role="alert">{t('support.invoice.cancelWarning')}</Notice>
+        )}
+        {!paid && !invoice.payable && !inFlight && (
+          <Notice variant="warning">{t('support.invoice.doNotSend')}</Notice>
+        )}
+
+        {!paid && invoice.payable && (
           <>
             <div className="sup-pay">
               <QRCode
                 value={invoice.bip21}
                 label={t('support.invoice.qrLabel', {
-                  amount: sats(invoice.sats),
+                  amount: sats(invoice.due_sats),
                   address: invoice.address,
                 })}
                 size={176}
@@ -266,7 +295,7 @@ export function InvoiceModal({
                   </a>
                 </div>
                 <p className="sup-muted">
-                  {t('support.invoice.addressNote')} <strong>{invoice.btc} BTC</strong>
+                  {t('support.invoice.addressNote')} <strong>{invoice.due_btc} BTC</strong>
                 </p>
               </div>
             </div>
@@ -285,7 +314,7 @@ export function InvoiceModal({
 
         <Steps inv={invoice} />
 
-        {invoice.state === 'underpaid' && (
+        {invoice.state === 'underpaid' && invoice.payable && (
           <Notice variant="warning" title={t('support.invoice.underTitle')}>
             {t('support.invoice.underBody', {
               received: sats(invoice.received_sats),
@@ -311,7 +340,7 @@ export function InvoiceModal({
             {t('support.invoice.noneBody')}
           </Notice>
         )}
-        {waiting || invoice.state === 'seen' || invoice.state === 'confirming' ? (
+        {waiting || inFlight ? (
           <p className="sup-muted">{t('support.invoice.tip')}</p>
         ) : null}
 
@@ -354,7 +383,7 @@ export function InvoiceModal({
           </dl>
         )}
 
-        {(waiting || invoice.state === 'seen' || invoice.state === 'confirming') && (
+        {(waiting || inFlight) && (
           <div className="sup-actions">
             <Button variant="secondary" onClick={() => void check()} disabled={checking}>
               {checking ? t('support.invoice.checking') : t('support.invoice.ivePaid')}

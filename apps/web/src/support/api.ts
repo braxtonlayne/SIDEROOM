@@ -71,7 +71,6 @@ export interface DonationConfig {
   network: string | null;
   confirmations: number;
   invoice_expiry_minutes: number;
-  rate_lock_minutes: number;
   patron: {
     price_cents: number;
     max_months: number;
@@ -104,7 +103,13 @@ export interface Invoice {
   sats: number;
   btc: string;
   address: string;
+  /** Asks for `due_sats`. */
   bip21: string;
+  /** Something is still missing and the address is still watched. */
+  payable: boolean;
+  /** The shortfall when underpaid, else `sats`. */
+  due_sats: number;
+  due_btc: string;
   network: string;
   guild_id: string | null;
   months: number | null;

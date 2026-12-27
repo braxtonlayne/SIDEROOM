@@ -201,6 +201,9 @@ function Detail({
             <option value="dismiss">{t('admin.donations.invoices.dismiss')}</option>
           </NativeSelect>
         </label>
+        {kind === 'dismiss' && (
+          <p className="ss-meta">{t('admin.donations.invoices.dismissDescription')}</p>
+        )}
         <TextArea
           label={t('admin.donations.invoices.noteLabel')}
           value={note}
