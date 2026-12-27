@@ -336,6 +336,28 @@ pub async fn reschedule_running<'e>(
     Ok(r.rows_affected() == 1)
 }
 
+/// Delete up to `limit` rows of enqueued jobs that succeeded more than `older_than` ago, oldest first; returns
+/// how many went. Fixed-id jobs (below [`SINGLETON_ID_LIMIT`]) always stay: a [`schedule_once`] row is what
+/// stops its job running again. Dead jobs stay too, for staff to retry or discard.
+pub async fn purge_succeeded<'e>(
+    ex: impl PgExecutor<'e>,
+    older_than: Duration,
+    limit: i64,
+) -> DbResult<u64> {
+    let r = sqlx::query(
+        "DELETE FROM jobs WHERE id IN ( \
+             SELECT id FROM jobs \
+             WHERE state = 'succeeded' AND finished_at < now() - make_interval(secs => $1) AND id >= $2 \
+             ORDER BY finished_at LIMIT $3 FOR UPDATE SKIP LOCKED)",
+    )
+    .bind(older_than.as_secs_f64())
+    .bind(SINGLETON_ID_LIMIT)
+    .bind(limit)
+    .execute(ex)
+    .await?;
+    Ok(r.rows_affected())
+}
+
 /// Time until the next occurrence of `hour:minute` UTC, strictly after `now_unix_ms`.
 pub fn delay_until_daily_utc(now_unix_ms: i64, hour: u32, minute: u32) -> Duration {
     const DAY_MS: i64 = 86_400_000;
@@ -559,5 +581,54 @@ mod tests {
             .await
             .expect("read");
         assert_eq!(state, "succeeded");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs SR_TEST_DATABASE_URL"]
+    async fn old_succeeded_jobs_go_and_one_off_jobs_stay() {
+        let url = std::env::var("SR_TEST_DATABASE_URL").expect("SR_TEST_DATABASE_URL must be set");
+        let pool = crate::connect(&crate::DbConfig::new(url))
+            .await
+            .expect("connect");
+        crate::migrate(&pool).await.expect("migrate");
+        let base = (1_i64 << 60) + i64::from(std::process::id()) * 10;
+        let (old, recent, dead, once) = (base, base + 1, base + 2, 900_003_i64);
+        let all = vec![old, recent, dead, once];
+        sqlx::query("DELETE FROM jobs WHERE id = ANY($1)")
+            .bind(&all)
+            .execute(&pool)
+            .await
+            .expect("clear");
+        for (id, state, age_days) in [
+            (old, "succeeded", 8_i32),
+            (recent, "succeeded", 6),
+            (dead, "dead", 8),
+            (once, "succeeded", 8),
+        ] {
+            sqlx::query(
+                "INSERT INTO jobs (id, kind, state, finished_at) \
+                 VALUES ($1, 'test.purge', $2::job_state, now() - make_interval(days => $3))",
+            )
+            .bind(id)
+            .bind(state)
+            .bind(age_days)
+            .execute(&pool)
+            .await
+            .expect("insert");
+        }
+        let week = Duration::from_secs(7 * 86_400);
+        while purge_succeeded(&pool, week, 1000).await.expect("purge") > 0 {}
+        let left: Vec<i64> =
+            sqlx::query_scalar("SELECT id FROM jobs WHERE id = ANY($1) ORDER BY id")
+                .bind(&all)
+                .fetch_all(&pool)
+                .await
+                .expect("read");
+        assert_eq!(left, vec![once, recent, dead]);
+        sqlx::query("DELETE FROM jobs WHERE id = ANY($1)")
+            .bind(&all)
+            .execute(&pool)
+            .await
+            .expect("clean up");
     }
 }
