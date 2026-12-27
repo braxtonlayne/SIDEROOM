@@ -445,6 +445,11 @@ pub async fn delete_account_in(
         "DELETE FROM reading_presence WHERE user_id = $1",
         "DELETE FROM reading_notification_state WHERE user_id = $1",
         "DELETE FROM user_patron_notices WHERE user_id = $1",
+        // Download history (only the member's own links and limit), live-session tokens and presence.
+        "DELETE FROM cinema_downloads WHERE user_id = $1",
+        "DELETE FROM reading_downloads WHERE user_id = $1",
+        "DELETE FROM activity_proxy_tokens WHERE user_id = $1",
+        "DELETE FROM jukebox_listeners WHERE user_id = $1",
     ] {
         personal += sqlx::query(sql)
             .bind(id)
