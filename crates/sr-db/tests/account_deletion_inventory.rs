@@ -131,7 +131,7 @@ const KEPT: &[(&str, &[&str])] = &[
             "birthday_announcements",
             "bot_tokens",
             "bridge_integration_authors",
-            "channels",
+            "channels_all",
             "guild_scheduled_event_users",
             "guilds",
             "ingest_sources",

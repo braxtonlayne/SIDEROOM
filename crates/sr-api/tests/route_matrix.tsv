@@ -2,6 +2,7 @@
 # METHOD	PATH	ACCESS	AUTHZ	BOT	BEARER	PLATFORM (a trailing ? on AUTHZ means unreviewed; PLATFORM - means fill it for a staff row: NAME, A+B for all, A|B for any, never mixed)
 DELETE	/activities/{application_id}/vouch	authenticated	self	allow	-	-
 DELETE	/activity-instances/{instance_id}	authenticated	membership	allow	-	-
+DELETE	/activity-instances/{instance_id}/guest-links	authenticated	membership	allow	-	-
 DELETE	/activity-instances/{instance_id}/guest-links/{lobby_token}	authenticated	membership	allow	-	-
 DELETE	/admin/announcements/{announcement_id}	authenticated	staff	deny	-	MANAGE_FEATURES
 DELETE	/admin/arcade/coming-soon/{entry_id}	authenticated	staff	deny	-	OPERATOR

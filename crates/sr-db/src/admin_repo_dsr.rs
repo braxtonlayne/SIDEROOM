@@ -120,7 +120,13 @@ impl PgAdminRepo {
             "WITH held AS ( \
                SELECT hold_id FROM messages WHERE author_id = $1 AND hold_id IS NOT NULL \
                UNION SELECT hold_id FROM attachments WHERE uploader_id = $1 AND hold_id IS NOT NULL \
-               UNION SELECT hold_id FROM status_rings WHERE author_id = $1 AND hold_id IS NOT NULL) \
+               UNION SELECT hold_id FROM status_rings WHERE author_id = $1 AND hold_id IS NOT NULL \
+               UNION SELECT r.hold_id FROM moderation_hold_rows r JOIN messages m \
+                 ON r.kind = 'messages' AND r.row_id = m.id WHERE m.author_id = $1 \
+               UNION SELECT r.hold_id FROM moderation_hold_rows r JOIN attachments a \
+                 ON r.kind = 'attachments' AND r.row_id = a.id WHERE a.uploader_id = $1 \
+               UNION SELECT r.hold_id FROM moderation_hold_rows r JOIN status_rings s \
+                 ON r.kind = 'status_rings' AND r.row_id = s.id WHERE s.author_id = $1) \
              UPDATE moderation_holds h SET \
                erasure_request_id = COALESCE(h.erasure_request_id, $2), \
                erasure_flagged_at = COALESCE(h.erasure_flagged_at, now()) \

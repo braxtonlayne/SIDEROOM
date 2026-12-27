@@ -83,9 +83,7 @@ export function createCinemaRoutes(root: AnyRoute) {
       s.new === 1 || s.new === '1' ? { new: 1 } : {},
     component: function SubmitRoute() {
       return (
-        <HiddenWhenOff flag="ingestQueues">
-          <SubmitPage startCreating={submit.useSearch().new === 1} />
-        </HiddenWhenOff>
+        <SubmitPage startCreating={submit.useSearch().new === 1} />
       );
     },
   });

@@ -84,7 +84,7 @@ export function SubtreeCasesTab() {
         </ul>
       )}
       <RequestsPanel onOpenCase={setCaseId} />
-      <RestrictionAppeals />
+      <RestrictionAppeals onOpenCase={setCaseId} />
     </>
   );
 }

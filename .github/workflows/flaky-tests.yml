@@ -59,6 +59,7 @@ jobs:
       CI: "true"
       DATABASE_URL: postgres://sideroom:sideroom_dev@127.0.0.1:5432/sideroom
       SR_DATABASE__URL: postgres://sideroom:sideroom_dev@127.0.0.1:5432/sideroom
+      SR_BRIDGE__ALLOW_WHOLE_SERVER: "true"
       SR_BRIDGE_DISCORD_API: http://127.0.0.1:8090/api/v10
       SR_BRIDGE_DISCORD_GATEWAY: ws://127.0.0.1:8090/gateway
       # As in e2e.yml: the bridge specs expect the shard within seconds, not the default 30 s supervisor.

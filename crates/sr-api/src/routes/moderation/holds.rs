@@ -51,7 +51,7 @@ pub struct HoldPlaced {
 }
 
 /// Freeze content for a case (platform staff, `MANAGE_CASES`; D-213). A hold overrides the author's deletion
-/// rights (D-122) and never expires by itself. 409 when everything in scope is already held.
+/// rights (D-122) and never expires by itself. 409 when there is nothing in scope to hold.
 #[utoipa::path(
     post, path = "/moderation/cases/{case_id}/holds", request_body = HoldBody,
     params(("case_id" = String, Path, description = "Case snowflake")),
