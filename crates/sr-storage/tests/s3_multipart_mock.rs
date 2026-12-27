@@ -377,7 +377,8 @@ async fn a_pinned_client_connects_to_the_checked_address_and_never_looks_the_nam
         "topsecretvalue",
     )
     .unwrap()
-    .pinned(&[addr]);
+    .pinned(&[addr])
+    .unwrap();
     m.delete_object("k/o.bin").await.unwrap();
     let seen = server.await.unwrap();
     assert!(
@@ -443,4 +444,36 @@ async fn a_redirect_from_the_store_is_not_followed() {
         "the redirect target was contacted"
     );
     bucket.abort();
+}
+
+/// The pin is registered under the name the HTTP client asks for, however the endpoint spells it.
+#[tokio::test]
+async fn every_spelling_of_a_pinned_host_reaches_the_pinned_address() {
+    for (host, path_style) in [
+        ("Rebind.SHELF.Invalid", true),
+        ("rebind.shelf.invalid.", true),
+        ("b\u{fc}cher.invalid", true),
+        ("B\u{dc}CHER.invalid", false),
+        ("user@rebind.shelf.invalid", true),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(fake_s3(
+            listener,
+            vec![("HTTP/1.1 204 No Content", String::new())],
+        ));
+        let multipart = S3Multipart::new(
+            &format!("http://{host}:{}", addr.port()),
+            "sideroom",
+            "garage",
+            "GKexample",
+            "not-a-secret",
+        )
+        .unwrap()
+        .with_path_style(path_style)
+        .pinned(&[addr])
+        .unwrap();
+        multipart.delete_object("k/o.bin").await.expect(host);
+        server.await.unwrap();
+    }
 }
