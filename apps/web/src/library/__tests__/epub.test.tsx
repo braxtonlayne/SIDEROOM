@@ -1,6 +1,7 @@
 // EPUB reader (LIB-RDR-010). foliate-js itself is replaced by a small stand-in custom element; this covers
 // our side: opening an EPUB chapter, the contents, settings, resuming from the saved CFI and saving progress.
-import { screen, waitFor } from '@testing-library/react';
+import { focusManager } from '@tanstack/react-query';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse, server } from '../../test/server';
 import { localProgress, setProgressApi } from '../progress';
@@ -33,6 +34,8 @@ vi.mock('foliate-js/view.js', () => {
     goTo = vi.fn(async () => undefined);
     next = vi.fn(async () => undefined);
     prev = vi.fn(async () => undefined);
+    goLeft = vi.fn(async () => undefined);
+    goRight = vi.fn(async () => undefined);
     constructor() {
       super();
       made.push(this as unknown as Fake);
@@ -126,6 +129,54 @@ describe('EPUB reader', () => {
     useEpubSettings.getState().set({ theme: 'sepia', size: 140 });
     await waitFor(() => expect(view.styles.length).toBeGreaterThan(before));
     expect(view.styles.at(-1)).toContain('font-size: 140%');
+  });
+
+  it('keeps the open book when the signed address changes (WEBMEDIA-4)', async () => {
+    useLibraryApi();
+    let asked = 0;
+    server.use(
+      http.get('*/api/v1/library/chapters/:id/pages', () =>
+        HttpResponse.json({ ...epub(), source_url: `/cdn/library/1/c9/book.epub?sig=${++asked}` }),
+      ),
+      http.get('/cdn/library/1/c9/book.epub', () => new HttpResponse('PK', { status: 200 })),
+    );
+    renderAt('/library/r/c9');
+    await waitFor(() => expect(made.length).toBe(1));
+    await waitFor(() => expect(made[0]!.init).toHaveBeenCalled());
+    // Come back to the tab after the manifest went stale.
+    const later = Date.now() + 10 * 60_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => expect(asked).toBe(2));
+    await act(() => new Promise((r) => setTimeout(r, 200)));
+    expect(made.length).toBe(1);
+    clock.mockRestore();
+    focusManager.setFocused(undefined);
+  });
+
+  it('gives the arrow keys to the book, which knows which way it runs (WEBMEDIA-19)', async () => {
+    useLibraryApi();
+    server.use(
+      http.get('*/api/v1/library/chapters/:id/pages', () => HttpResponse.json(epub())),
+      http.get('/cdn/library/1/c9/book.epub', () => new HttpResponse('PK', { status: 200 })),
+    );
+    const user = userEvent.setup();
+    renderAt('/library/r/c9');
+    await waitFor(() => expect(made.length).toBe(1));
+    const view = made[0]! as unknown as Record<
+      'goLeft' | 'goRight' | 'next' | 'prev',
+      ReturnType<typeof vi.fn>
+    >;
+    await waitFor(() => expect(made[0]!.init).toHaveBeenCalled());
+    await user.keyboard('{ArrowRight}');
+    expect(view.goRight).toHaveBeenCalledTimes(1);
+    await user.keyboard('{ArrowLeft}');
+    expect(view.goLeft).toHaveBeenCalledTimes(1);
+    expect(view.next).not.toHaveBeenCalled();
+    expect(view.prev).not.toHaveBeenCalled();
   });
 
   it('saves the CFI and the fraction as progress', async () => {
