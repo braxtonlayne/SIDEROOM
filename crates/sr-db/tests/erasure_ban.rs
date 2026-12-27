@@ -8,7 +8,7 @@ use std::sync::{
 };
 
 use sr_admin::{
-    AccessKind, AuditEntry, DataRequestKind, DataRequestRepository, DataRequestState,
+    AccessKind, AuditEntry, DataRequest, DataRequestKind, DataRequestRepository, DataRequestState,
     ErasureOptions, NewDataRequest, data_requests::DAY_MS,
 };
 use sr_auth::invite::InviteCode;
@@ -101,8 +101,9 @@ fn entry(action: &str, target: i64) -> AuditEntry {
     }
 }
 
-/// Open, verify and run a staff erasure of `SUBJECT`.
-async fn erase(pool: &PgPool) {
+/// Open, verify and run a staff erasure of `SUBJECT`. Returns the request as listed before the run and as
+/// completed.
+async fn erase(pool: &PgPool) -> (DataRequest, DataRequest) {
     let r = PgAdminRepo::new(pool.clone(), Arc::new(ids));
     let q = r
         .create(
@@ -121,6 +122,7 @@ async fn erase(pool: &PgPool) {
     r.verify(q.id, STAFF, T0, &entry("data_request.verify", q.id))
         .await
         .unwrap();
+    let before = r.get(q.id).await.unwrap().unwrap();
     r.run_erasure(q.id, T0, OPTS, &entry("data_request.run_erasure", q.id))
         .await
         .unwrap();
@@ -134,6 +136,7 @@ async fn erase(pool: &PgPool) {
         .await,
         1
     );
+    (before, done)
 }
 
 fn reg(code: &InviteCode, name: &str) -> NewRegistration {
@@ -173,7 +176,9 @@ async fn an_erased_banned_account_stays_refused_until_the_ban_is_lifted() {
         "UPDATE accounts SET state = 'platform_banned' WHERE id = 100",
     )
     .await;
-    erase(pool).await;
+    let (before, done) = erase(pool).await;
+    assert!(!before.address_free_after_erasure);
+    assert!(done.outcome.unwrap().contains("also used to refuse"));
     assert_eq!(
         count(
             pool,
@@ -222,7 +227,11 @@ async fn an_unverified_archived_address_matches_nobody() {
         "UPDATE accounts SET state = 'platform_banned' WHERE id = 100",
     )
     .await;
-    erase(pool).await;
+    // Staff are told before the run, and the record says what is true after it.
+    let (before, done) = erase(pool).await;
+    assert!(before.address_free_after_erasure);
+    assert!(!done.address_free_after_erasure);
+    assert!(done.outcome.unwrap().contains("does not refuse"));
 
     let created = register_with_invite(pool, &reg(&code, "other"))
         .await
@@ -272,5 +281,88 @@ async fn a_suspended_account_is_erased_by_staff_but_not_by_itself() {
         count(pool, "SELECT count(*) FROM person_bans WHERE person_id = 100").await,
         0
     );
+    db.cleanup().await.unwrap();
+}
+
+/// Letter case does not get a banned Person, or a taken address, past registration.
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn addresses_match_whatever_their_letter_case() {
+    let db = TestDb::new().await.unwrap();
+    let pool = db.pool();
+    let code = setup(pool, true).await;
+    exec(
+        pool,
+        "UPDATE accounts SET email = 'Subject@Example.TEST' WHERE id = 100",
+    )
+    .await;
+    let taken = register_with_invite(pool, &reg(&code, "twin"))
+        .await
+        .unwrap();
+    assert_eq!(taken.unwrap_err(), Rejection::EmailTaken);
+
+    exec(
+        pool,
+        "UPDATE accounts SET state = 'platform_banned' WHERE id = 100",
+    )
+    .await;
+    erase(pool).await;
+    let refused = register_with_invite(pool, &reg(&code, "back"))
+        .await
+        .unwrap();
+    assert_eq!(refused.unwrap_err(), Rejection::PersonBanned);
+    db.cleanup().await.unwrap();
+}
+
+/// Erasing a banned account releases and removes nothing an open case rests on: the held message and the
+/// case's evidence stay, and the hold is flagged for staff, as for an active account (MOD-DSR-005).
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn erasing_a_banned_account_keeps_what_an_open_case_holds() {
+    let db = TestDb::new().await.unwrap();
+    let pool = db.pool();
+    setup(pool, true).await;
+    exec(
+        pool,
+        "UPDATE accounts SET state = 'platform_banned' WHERE id = 100",
+    )
+    .await;
+    exec(
+        pool,
+        "INSERT INTO moderation_cases (id, category, routing, target_kind, opened_by_kind) \
+         VALUES (77, 'harassment', 'platform', 'user', 'staff')",
+    )
+    .await;
+    exec(
+        pool,
+        "INSERT INTO moderation_case_evidence (id, case_id, kind, payload) \
+         VALUES (78, 77, 'target_summary', '{}'::jsonb)",
+    )
+    .await;
+    exec(
+        pool,
+        "INSERT INTO moderation_holds (id, reason, case_id) VALUES (10, 'evidence', 77)",
+    )
+    .await;
+    exec(pool, "INSERT INTO channels (id, type) VALUES (11, 1)").await;
+    exec(pool, "SELECT sr_ensure_message_partition(CURRENT_DATE)").await;
+    exec(
+        pool,
+        "INSERT INTO messages (id, channel_id, author_id, hold_id) \
+         VALUES (sr_snowflake_floor(date_trunc('month', now())) + 1000, 11, 100, 10)",
+    )
+    .await;
+
+    erase(pool).await;
+
+    for sql in [
+        "SELECT count(*) FROM messages WHERE author_id = 100 AND hold_id = 10",
+        "SELECT count(*) FROM moderation_case_evidence WHERE case_id = 77",
+        "SELECT count(*) FROM moderation_holds WHERE id = 10 AND released_at IS NULL \
+         AND erasure_flagged_at IS NOT NULL",
+        "SELECT count(*) FROM moderation_case_events WHERE case_id = 77 AND kind = 'erasure_hold_flagged'",
+    ] {
+        assert_eq!(count(pool, sql).await, 1, "{sql}");
+    }
     db.cleanup().await.unwrap();
 }

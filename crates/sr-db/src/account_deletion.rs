@@ -80,6 +80,8 @@ pub struct DeletionReport {
     pub personal_rows_deleted: i64,
     /// SEC-AUD-118: ready data exports set to expire now.
     pub exports_expired: i64,
+    /// The archived address was verified, so it refuses a new registration while a ban is in force (D-1104).
+    pub email_verified: bool,
 }
 
 /// Why a deletion did not happen.
@@ -176,6 +178,7 @@ pub async fn delete_account_in(
     let email: String = row.try_get("email")?;
     let display_name: Option<String> = row.try_get("display_name")?;
     let email_verified: bool = row.try_get("email_verified")?;
+    report.email_verified = email_verified;
 
     // D-1104 (4): a ban held only as the account's state would vanish with the state.
     if let DeletedBy::Staff { actor_id, ban_id } = by

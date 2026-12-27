@@ -138,7 +138,7 @@ pub async fn register_with_invite(
         return Ok(Err(Rejection::UsernameTaken));
     }
     let email_taken: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM accounts WHERE email = $1)")
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM accounts WHERE email = $1::citext)")
             .bind(&r.email)
             .fetch_one(&mut *tx)
             .await?;
@@ -164,7 +164,7 @@ pub async fn register_with_invite(
     };
     let mut by_email: Vec<i64> = sqlx::query_scalar(
         "SELECT person_id FROM accounts \
-         WHERE email = $1 AND email_verified_at IS NOT NULL LIMIT 1",
+         WHERE email = $1::citext AND email_verified_at IS NOT NULL LIMIT 1",
     )
     .bind(&r.email)
     .fetch_all(&mut *tx)
