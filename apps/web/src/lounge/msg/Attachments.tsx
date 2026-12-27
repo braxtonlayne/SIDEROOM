@@ -1,5 +1,5 @@
 import { Icon, Modal, Tooltip, type IconName } from '@sideroom/ui';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { Attachment } from '../data';
 import { useT } from '../../i18n';
 import { isGif, useGifAutoplay } from '../../settings/user/gifAutoplay';
@@ -7,6 +7,7 @@ import { useSavedPrefs } from '../../settings/user/prefs';
 import { decodeBlurhash } from './blurhash';
 import { formatBytes, formatDuration, isHttpUrl } from './format';
 import { useAnimatedSrc } from './staticFrame';
+import './spoilerGate.css';
 
 // UTL-IMG-001: "Open in studio" in the media viewer; the studio edits a copy and loads only when opened.
 const StudioModal = lazy(() => import('../../tools/studio/StudioModal'));
@@ -36,39 +37,69 @@ export interface AttachmentListProps {
 /** All attachments of a message: media mosaic first, then players and file cards. */
 export function AttachmentList({ attachments, voice }: AttachmentListProps) {
   const [lightbox, setLightbox] = useState<number | null>(null);
+  // Spoilers the reader has uncovered. The viewer pages only through pictures that are not covered.
+  const [revealed, setRevealed] = useState<ReadonlySet<string>>(() => new Set());
+  const reveal = (id: string) => setRevealed((old) => new Set(old).add(id));
+  const covered = (a: Attachment) => !!a.spoiler && !revealed.has(a.id);
   // "Display attachments directly in chat" off: pictures and videos become file cards (voice messages stay).
   const inline = useSavedPrefs().inlineAttachments;
   const media = attachments.filter(
     (a) => inline && !a.expired && !a.filtered && (isImage(a) || isVideo(a)),
   );
   const mosaic = media.filter(isImage);
+  const viewable = mosaic.filter((a) => !covered(a));
   const rest = attachments.filter((a) => !mosaic.includes(a));
+  const file = (a: Attachment) => {
+    if (isVideo(a) && inline) return <VideoPlayer a={a} />;
+    if (isAudio(a) && (voice || a.waveform)) return <VoiceMessage a={a} />;
+    if (isAudio(a)) return <AudioPlayer a={a} />;
+    return <FileCard a={a} />;
+  };
   return (
     <div className="lng-attachments">
       {mosaic.length > 0 && (
         <div className="lng-mosaic" data-count={Math.min(mosaic.length, 10)}>
-          {mosaic.slice(0, 10).map((a, i) => (
-            <MosaicTile key={a.id} a={a} onOpen={() => setLightbox(i)} />
+          {mosaic.slice(0, 10).map((a) => (
+            <MosaicTile
+              key={a.id}
+              a={a}
+              hidden={covered(a)}
+              onReveal={() => reveal(a.id)}
+              onOpen={() => setLightbox(viewable.indexOf(a))}
+            />
           ))}
         </div>
       )}
       {rest.map((a) => {
         if (a.filtered) return <FilteredChip key={a.id} a={a} />;
         if (a.expired) return <ExpiredChip key={a.id} a={a} />;
-        if (isVideo(a) && inline) return <VideoPlayer key={a.id} a={a} />;
-        if (isAudio(a) && (voice || a.waveform)) return <VoiceMessage key={a.id} a={a} />;
-        if (isAudio(a)) return <AudioPlayer key={a.id} a={a} />;
-        return <FileCard key={a.id} a={a} />;
+        // A covered file is not mounted at all, so nothing of it is loaded or previewed.
+        if (covered(a)) return <SpoilerCover key={a.id} onReveal={() => reveal(a.id)} />;
+        return <Fragment key={a.id}>{file(a)}</Fragment>;
       })}
       {lightbox !== null && (
         <Lightbox
-          items={mosaic}
+          items={viewable}
           index={lightbox}
           onIndex={setLightbox}
           onClose={() => setLightbox(null)}
         />
       )}
     </div>
+  );
+}
+
+function SpoilerCover({ onReveal }: { onReveal: () => void }) {
+  const t = useT();
+  return (
+    <button
+      type="button"
+      className="lng-spoiler-cover"
+      aria-label={t('lounge.attachments.revealSpoilerFile')}
+      onClick={onReveal}
+    >
+      <span className="lng-spoiler-cover-chip">{t('lounge.attachments.spoilerChip')}</span>
+    </button>
   );
 }
 
@@ -90,11 +121,19 @@ export function BlurhashPlaceholder({ hash }: { hash: string }) {
   return <canvas ref={ref} className="lng-blurhash" width={32} height={32} aria-hidden="true" />;
 }
 
-function MosaicTile({ a, onOpen }: { a: Attachment; onOpen: () => void }) {
+function MosaicTile({
+  a,
+  hidden,
+  onReveal,
+  onOpen,
+}: {
+  a: Attachment;
+  hidden: boolean;
+  onReveal: () => void;
+  onOpen: () => void;
+}) {
   const t = useT();
-  const [revealed, setRevealed] = useState(!a.spoiler);
   const [loaded, setLoaded] = useState(false);
-  const hidden = !revealed;
   // RDY-PAR-006: a GIF plays on its own only when autoplay is on, the client is focused and motion is not reduced.
   const gif = isGif(a.contentType, a.filename);
   const autoplay = useGifAutoplay();
@@ -110,7 +149,7 @@ function MosaicTile({ a, onOpen }: { a: Attachment; onOpen: () => void }) {
             ? t('lounge.attachments.revealSpoiler')
             : t('lounge.attachments.openImage', { name: a.filename })
         }
-        onClick={() => (hidden ? setRevealed(true) : onOpen())}
+        onClick={() => (hidden ? onReveal() : onOpen())}
         onMouseEnter={() => setPointed(true)}
         onMouseLeave={() => setPointed(false)}
         onFocus={() => setPointed(true)}

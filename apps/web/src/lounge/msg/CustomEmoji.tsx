@@ -5,8 +5,11 @@ import { Avatar, Button, Notice, Popover } from '@sideroom/ui';
 import { useEffect, useState } from 'react';
 import { apiFetch } from '../../api/client';
 import { useT } from '../../i18n';
+import { useSavedPrefs } from '../../settings/user/prefs';
 import { cdnUrl, useStore } from '../../store';
 import { joinListedGuild } from '../shell/directory';
+import { createSignedUrlCache, useSignedUrl, type SignedUrlResponse } from './signedUrl';
+import { useAnimatedSrc } from './staticFrame';
 
 export interface EmojiInfo {
   id: string;
@@ -17,40 +20,20 @@ export interface EmojiInfo {
   application?: { id: string; name: string; icon?: string | null } | null;
 }
 
-const urls = new Map<string, Promise<string | null>>();
+const urls = createSignedUrlCache();
 /** The signed image URL of a custom emoji; null when it cannot be resolved (shows `:name:`). */
 export function fetchEmojiUrl(id: string): Promise<string | null> {
-  let p = urls.get(id);
-  if (!p) {
-    p = apiFetch<{ url: string }>(`/sr/emojis/${encodeURIComponent(id)}/url?size=64`, {
+  return urls.get(id, () =>
+    apiFetch<SignedUrlResponse>(`/sr/emojis/${encodeURIComponent(id)}/url?size=64`, {
       retries: 0,
-    })
-      .then((r) => r.url)
-      .catch(() => {
-        urls.delete(id);
-        return null;
-      });
-    urls.set(id, p);
-  }
-  return p;
+    }),
+  );
 }
 /** Test hook. */
 export const resetEmojiUrls = () => urls.clear();
 
 export const fetchEmojiInfo = (id: string) =>
   apiFetch<EmojiInfo>(`/sr/emojis/${encodeURIComponent(id)}`, { retries: 0 });
-
-function useEmojiUrl(id: string): string | null {
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    void fetchEmojiUrl(id).then((u) => live && setUrl(u));
-    return () => {
-      live = false;
-    };
-  }, [id]);
-  return url;
-}
 
 function EmojiPopout({ id, url }: { id: string; url: string | null }) {
   const t = useT();
@@ -125,7 +108,11 @@ function EmojiPopout({ id, url }: { id: string; url: string | null }) {
 /** A custom emoji in a message: the image as a button that opens the popout. */
 export function CustomEmoji({ id, name }: { id: string; name: string; animated?: boolean }) {
   const t = useT();
-  const url = useEmojiUrl(id);
+  const url = useSignedUrl(urls, id, () => fetchEmojiUrl(id));
+  const [active, setActive] = useState(false);
+  // "Play animated emoji" (User Settings > Accessibility). The sender writes the `animated` flag into the text,
+  // so it is not trusted: every custom emoji follows the setting.
+  const shown = useAnimatedSrc(url, useSavedPrefs().emojiAnimation, active);
   return (
     <Popover
       label={t('lounge.emojiPopout.label', { name })}
@@ -135,11 +122,15 @@ export function CustomEmoji({ id, name }: { id: string; name: string; animated?:
           type="button"
           className="lng-custom-emoji"
           aria-label={t('lounge.emojiPopout.open', { name })}
+          onMouseEnter={() => setActive(true)}
+          onMouseLeave={() => setActive(false)}
+          onFocus={() => setActive(true)}
+          onBlur={() => setActive(false)}
         >
-          {url ? (
+          {shown ? (
             <img
               className="sr-md-emoji sr-md-custom-emoji"
-              src={url}
+              src={shown}
               alt={`:${name}:`}
               draggable={false}
             />
@@ -149,7 +140,7 @@ export function CustomEmoji({ id, name }: { id: string; name: string; animated?:
         </button>
       }
     >
-      <EmojiPopout id={id} url={url} />
+      <EmojiPopout id={id} url={shown} />
     </Popover>
   );
 }
