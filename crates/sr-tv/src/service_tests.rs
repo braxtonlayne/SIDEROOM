@@ -1769,10 +1769,7 @@ async fn an_unpublished_title_leaves_a_generated_schedule_at_the_next_tick() {
         user_id: 5,
         adult: false,
     };
-    e.svc
-        .tune(viewer, id)
-        .await
-        .unwrap();
+    e.svc.tune(viewer, id).await.unwrap();
     let now = utc(2025, 6, 2, 20, 0);
     let before = e
         .repo
