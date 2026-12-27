@@ -3765,7 +3765,10 @@ async fn an_access_change_during_identify_is_not_lost() {
     settle().await;
     gate.notify_one();
     a.expect_event("READY").await;
-    assert_eq!(channel_ids(&a.expect_event("GUILD_CREATE").await), ["10", "11"]);
+    assert_eq!(
+        channel_ids(&a.expect_event("GUILD_CREATE").await),
+        ["10", "11"]
+    );
     assert_eq!(channel_ids(&a.expect_event("GUILD_CREATE").await), ["10"]);
 }
 

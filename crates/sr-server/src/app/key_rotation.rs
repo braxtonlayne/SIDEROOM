@@ -299,7 +299,10 @@ mod tests {
         let rotating = SecretBox::new([2; 32]).with_previous_keys(vec![[1; 32]]);
         let once = reseal(&rotating, b"a", &old).unwrap();
         let twice = reseal(&rotating, b"a", &once).unwrap();
-        assert_eq!(SecretBox::new([2; 32]).open(b"a", &twice).unwrap(), b"token");
+        assert_eq!(
+            SecretBox::new([2; 32]).open(b"a", &twice).unwrap(),
+            b"token"
+        );
         assert!(reseal(&SecretBox::new([3; 32]), b"a", &old).is_none());
     }
 }

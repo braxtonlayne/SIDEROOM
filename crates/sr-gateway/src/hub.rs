@@ -1149,7 +1149,8 @@ impl Gateway {
         // is online.
         let count = body.get("member_count").and_then(Value::as_u64);
         let listed = body.get("members").and_then(Value::as_array);
-        if count.is_some_and(|n| n > LARGE_THRESHOLD_DEFAULT) && listed.is_some_and(|m| m.len() <= 1)
+        if count.is_some_and(|n| n > LARGE_THRESHOLD_DEFAULT)
+            && listed.is_some_and(|m| m.len() <= 1)
         {
             return body;
         }

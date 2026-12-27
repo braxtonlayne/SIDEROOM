@@ -466,7 +466,7 @@ impl Moderation {
                 capped: is_capped,
             });
         }
-        let holds = sqlx::query(
+        let holds = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT count(*) AS active, \
              count(*) FILTER (WHERE coalesce(reviewed_at, created_at) < now() - make_interval(days => $1)) AS due, \
              count(*) FILTER (WHERE erasure_flagged_at IS NOT NULL AND erasure_decision IS NULL) AS erasure \

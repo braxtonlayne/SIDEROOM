@@ -278,7 +278,11 @@ async fn a_suspended_account_is_erased_by_staff_but_not_by_itself() {
     );
     // No ban, so none is written.
     assert_eq!(
-        count(pool, "SELECT count(*) FROM person_bans WHERE person_id = 100").await,
+        count(
+            pool,
+            "SELECT count(*) FROM person_bans WHERE person_id = 100"
+        )
+        .await,
         0
     );
     db.cleanup().await.unwrap();

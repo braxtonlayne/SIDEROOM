@@ -515,8 +515,7 @@ impl PgGuildDirectory {
         let mut joined = self.thread_members_of(&private, users).await?;
         for member in self.chat.get_members(guild, users).await? {
             let joined = joined.remove(&member.user_id).unwrap_or_default();
-            let (listed, viewable) =
-                visible_channels(&g, &member, &roles, &list, &overwrites, now);
+            let (listed, viewable) = visible_channels(&g, &member, &roles, &list, &overwrites, now);
             let mut allowed = viewable;
             allowed.extend(listed.iter().copied());
             for t in &threads {
@@ -668,12 +667,11 @@ impl PgGuildDirectory {
             .collect();
         // Only what the permission computation reads is filled in; the rest is blank.
         let mut guilds: HashMap<GuildId, Guild> = HashMap::new();
-        for r in sqlx::query(
-            "SELECT id, owner_id FROM guilds WHERE id = ANY($1) AND deleted_at IS NULL",
-        )
-        .bind(&guild_ids)
-        .fetch_all(&self.pool)
-        .await?
+        for r in
+            sqlx::query("SELECT id, owner_id FROM guilds WHERE id = ANY($1) AND deleted_at IS NULL")
+                .bind(&guild_ids)
+                .fetch_all(&self.pool)
+                .await?
         {
             let id = GuildId::new(r.try_get::<i64, _>("id")? as u64);
             let guild = Guild {
@@ -725,7 +723,7 @@ impl PgGuildDirectory {
                 hoist: false,
                 position: r.try_get("position")?,
                 permissions: Permissions::from_bits_truncate(
-                    r.try_get::<i64, _>("permissions")? as u64,
+                    r.try_get::<i64, _>("permissions")? as u64
                 ),
                 mentionable: false,
                 managed: false,
@@ -784,8 +782,7 @@ impl PgGuildDirectory {
             };
             let guild_roles = roles.get(&guild_id).map_or(&[][..], Vec::as_slice);
             let in_thread = joined.get(&user).is_some_and(|t| t.contains(&c.id));
-            let perms =
-                permissions_with_overwrites(g, member, guild_roles, c, own, in_thread, now);
+            let perms = permissions_with_overwrites(g, member, guild_roles, c, own, in_thread, now);
             if perms.contains(Permissions::VIEW_CHANNEL) {
                 out.insert(c.id);
             }
@@ -2399,7 +2396,11 @@ stranger",
             .create_role(owner, guild, new_role("admins", Permissions::ADMINISTRATOR))
             .await
             .unwrap();
-        for (u, role) in [(holder, insiders.id), (bot, insiders.id), (admin, admins.id)] {
+        for (u, role) in [
+            (holder, insiders.id),
+            (bot, insiders.id),
+            (admin, admins.id),
+        ] {
             sqlx::query(
                 "INSERT INTO member_roles (guild_id, user_id, role_id) VALUES ($1, $2, $3)",
             )
@@ -2430,7 +2431,11 @@ stranger",
         svc.set_overwrite(
             owner,
             general,
-            deny(guild.snowflake(), Permissions::empty(), Permissions::VIEW_CHANNEL),
+            deny(
+                guild.snowflake(),
+                Permissions::empty(),
+                Permissions::VIEW_CHANNEL,
+            ),
         )
         .await
         .unwrap();
@@ -2525,7 +2530,11 @@ stranger",
         svc.set_overwrite(
             owner,
             hidden_category,
-            deny(guild.snowflake(), Permissions::empty(), Permissions::VIEW_CHANNEL),
+            deny(
+                guild.snowflake(),
+                Permissions::empty(),
+                Permissions::VIEW_CHANNEL,
+            ),
         )
         .await
         .unwrap();
@@ -2564,7 +2573,11 @@ stranger",
                 svc.set_overwrite(
                     owner,
                     channel.id,
-                    deny(guild.snowflake(), Permissions::empty(), Permissions::VIEW_CHANNEL),
+                    deny(
+                        guild.snowflake(),
+                        Permissions::empty(),
+                        Permissions::VIEW_CHANNEL,
+                    ),
                 )
                 .await
                 .unwrap();
@@ -2576,7 +2589,10 @@ stranger",
             .filter(|c| c.parent_id == Some(category))
             .map(|c| c.id)
             .collect();
-        assert!(children.contains(&general), "general sits in the first category");
+        assert!(
+            children.contains(&general),
+            "general sits in the first category"
+        );
         let body = dir.build_guild_create(plain, guild).await.unwrap();
         assert!(!has(&body, "channels", category), "{body}");
         let body = dir.build_guild_create(admin, guild).await.unwrap();

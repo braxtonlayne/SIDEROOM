@@ -590,9 +590,7 @@ async fn draft_ops_are_scoped_to_the_submissions_own_series() {
         Err(ReviewError::NotFound("chapter"))
     ));
     assert!(matches!(
-        w.ops
-            .pages(&a, w.member, &w.mine(&a).await, ch_b.id)
-            .await,
+        w.ops.pages(&a, w.member, &w.mine(&a).await, ch_b.id).await,
         Err(ReviewError::NotFound("chapter"))
     ));
     let up_b = w.upload(&b, w.member, ch_b.id, 1).await;

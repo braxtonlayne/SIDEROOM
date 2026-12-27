@@ -2264,10 +2264,7 @@ mod tests {
         // A long download: no progress report, only heartbeats, far past the 120 s lease.
         for t in [1_100, 1_200, 1_300, 1_400] {
             h.time.store(t, Ordering::SeqCst);
-            h.svc
-                .heartbeat(&c, &w, beat(&[&job.job_id]))
-                .await
-                .unwrap();
+            h.svc.heartbeat(&c, &w, beat(&[&job.job_id])).await.unwrap();
         }
         let rec = h.store.get_job(&job.job_id).await.unwrap().unwrap();
         assert_eq!(rec.state, JobState::Running);

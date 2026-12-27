@@ -670,13 +670,15 @@ async fn rotating_the_secret_key_covers_every_sealed_column() {
     .await
     .unwrap();
     let signing = (d.ids)();
-    sqlx::query("INSERT INTO arcade_signing_keys (id, verify_key, seed_sealed) VALUES ($1, $2, $3)")
-        .bind(signing)
-        .bind("ab".repeat(32))
-        .bind(a.seal(&arcade_seed_aad(signing), &[9_u8; 32]).unwrap())
-        .execute(d.pool())
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO arcade_signing_keys (id, verify_key, seed_sealed) VALUES ($1, $2, $3)",
+    )
+    .bind(signing)
+    .bind("ab".repeat(32))
+    .bind(a.seal(&arcade_seed_aad(signing), &[9_u8; 32]).unwrap())
+    .execute(d.pool())
+    .await
+    .unwrap();
 
     let mut before = Vec::new();
     for (table, column) in SEALED_COLUMNS {
@@ -731,20 +733,24 @@ async fn rotating_the_secret_key_covers_every_sealed_column() {
     let bot: Vec<u8> = blobs(&d, "bridges", "bot_token_enc").await.remove(0);
     assert_eq!(b.open(&bridge_bot_aad(guild), &bot).unwrap(), b"bot-token");
     for id in [map, forgotten] {
-        let hook: Vec<u8> = sqlx::query_scalar(
-            "SELECT webhook_token_enc FROM bridge_channel_maps WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_one(d.pool())
-        .await
-        .unwrap();
+        let hook: Vec<u8> =
+            sqlx::query_scalar("SELECT webhook_token_enc FROM bridge_channel_maps WHERE id = $1")
+                .bind(id)
+                .fetch_one(d.pool())
+                .await
+                .unwrap();
         assert_eq!(
             b.open(&bridge_webhook_aad(id), &hook).unwrap(),
             b"webhook-token"
         );
     }
-    let seed = blobs(&d, "arcade_signing_keys", "seed_sealed").await.remove(0);
-    assert_eq!(b.open(&arcade_seed_aad(signing), &seed).unwrap(), [9_u8; 32]);
+    let seed = blobs(&d, "arcade_signing_keys", "seed_sealed")
+        .await
+        .remove(0);
+    assert_eq!(
+        b.open(&arcade_seed_aad(signing), &seed).unwrap(),
+        [9_u8; 32]
+    );
     let stored: Vec<u8> =
         sqlx::query_scalar("SELECT secret_key_enc FROM storage_mounts WHERE id = $1")
             .bind(mount)
@@ -781,8 +787,14 @@ async fn rotating_the_secret_key_covers_every_sealed_column() {
         )]
     );
     let out = d.ok(KEY_B, &[KEY_A], &["rotate-secret-key"]);
-    assert!(out.contains("1 value(s) were still sealed with a previous key"), "{out}");
+    assert!(
+        out.contains("1 value(s) were still sealed with a previous key"),
+        "{out}"
+    );
     let out = d.ok(KEY_B, &[KEY_A], &["rotate-secret-key"]);
-    assert!(out.contains("0 value(s) were still sealed with a previous key"), "{out}");
+    assert!(
+        out.contains("0 value(s) were still sealed with a previous key"),
+        "{out}"
+    );
     d.done().await;
 }

@@ -1971,7 +1971,10 @@ fn the_documented_recovery_can_run() {
         page.find(s)
             .unwrap_or_else(|| panic!("BACKUP.md lacks {s:?}"))
     };
-    assert!(at("chown -R postgres:postgres /var/backups/sideroom/base") < at("pitr-restore.sh /var/backups"));
+    assert!(
+        at("chown -R postgres:postgres /var/backups/sideroom/base")
+            < at("pitr-restore.sh /var/backups")
+    );
     // The switch-over writes where the postgres service really mounts its data and reads its archive.
     let mounts = compose().services["postgres"].section("volumes").join("\n");
     for path in [
@@ -1979,15 +1982,26 @@ fn the_documented_recovery_can_run() {
         "/var/lib/postgresql/wal-archive",
         "/var/backups/sideroom",
     ] {
-        assert!(mounts.contains(&format!(":{path}")), "prod.yml mounts nothing at {path}");
+        assert!(
+            mounts.contains(&format!(":{path}")),
+            "prod.yml mounts nothing at {path}"
+        );
         assert!(page.contains(path), "BACKUP.md does not use {path}");
     }
-    assert!(at("pitr-restore.sh /var/backups") < at("cp -a /recovered/data/. /var/lib/postgresql/data/"));
-    assert!(at("cp -a /var/lib/postgresql/data/. /recovered/old/") < at("find /var/lib/postgresql/data -mindepth 1 -delete"));
+    assert!(
+        at("pitr-restore.sh /var/backups")
+            < at("cp -a /recovered/data/. /var/lib/postgresql/data/")
+    );
+    assert!(
+        at("cp -a /var/lib/postgresql/data/. /recovered/old/")
+            < at("find /var/lib/postgresql/data -mindepth 1 -delete")
+    );
     let unit = read("deploy/systemd/sideroom-basebackup.service");
     assert!(unit_values(&unit, "ExecStart")[0].contains(" exec -T -u postgres postgres "));
     assert!(unit_values(&unit, "ExecStartPre")[0].contains("chown -R postgres:postgres"));
-    assert!(read("deploy/scripts/prod-smoke.sh").contains("pitr-restore.sh '$base' /recovered/data"));
+    assert!(
+        read("deploy/scripts/prod-smoke.sh").contains("pitr-restore.sh '$base' /recovered/data")
+    );
 }
 
 /// D-1062: the Compose route copies both Garage volumes and never leaves Garage stopped.
@@ -2013,7 +2027,10 @@ fn the_object_backup_copies_both_volumes_and_always_restarts_garage() {
             );
         }
     }
-    assert!(read("deploy/GO-LIVE.md").contains("File uploads are unavailable for a short time while this runs."));
+    assert!(
+        read("deploy/GO-LIVE.md")
+            .contains("File uploads are unavailable for a short time while this runs.")
+    );
     let timer = read("deploy/systemd/sideroom-object-backup-compose.timer");
     assert!(timer.contains("OnCalendar=Sun "), "weekly");
 }

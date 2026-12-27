@@ -890,7 +890,10 @@ async fn rotate_secret_key(pool: &PgPool, cfg: &Config) -> Result<()> {
     // Read everything again: a value that needs a previous key now would be lost with that key.
     let left = stale(pool, current, &previous).await?;
     if !left.is_empty() {
-        failed.push(format!("still sealed with a previous key: {}", left.join(", ")));
+        failed.push(format!(
+            "still sealed with a previous key: {}",
+            left.join(", ")
+        ));
     }
     if !failed.is_empty() {
         bail!(

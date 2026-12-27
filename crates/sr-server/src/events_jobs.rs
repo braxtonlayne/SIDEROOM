@@ -188,8 +188,7 @@ async fn still_allowed(
             continue;
         };
         if let Some(ch) = &channel {
-            let perms =
-                guild_channel_permissions(chat, &guild, &member, &roles, ch, now_ms).await;
+            let perms = guild_channel_permissions(chat, &guild, &member, &roles, ch, now_ms).await;
             if !perms.is_ok_and(|p| p.has(Permissions::VIEW_CHANNEL)) {
                 continue;
             }
@@ -202,13 +201,8 @@ async fn still_allowed(
 #[async_trait]
 impl EventStartNotifier for EventStartPush {
     async fn event_started(&self, ev: &ScheduledEvent, interested: &[UserId]) {
-        let interested = still_allowed(
-            &*self.chat,
-            ev,
-            interested,
-            SystemClock.now_unix_ms(),
-        )
-        .await;
+        let interested =
+            still_allowed(&*self.chat, ev, interested, SystemClock.now_unix_ms()).await;
         // Members who muted new events of this server hear nothing.
         let mut users = Vec::with_capacity(interested.len());
         for u in &interested {

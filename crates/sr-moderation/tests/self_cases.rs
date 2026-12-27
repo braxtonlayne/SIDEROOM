@@ -155,10 +155,7 @@ async fn staff_never_find_a_case_about_themselves() {
 
     let other = staff(boss);
     let theirs = Who::Staff(&other);
-    assert_eq!(
-        m.list_cases(&theirs, &all()).await.unwrap().items.len(),
-        1
-    );
+    assert_eq!(m.list_cases(&theirs, &all()).await.unwrap().items.len(), 1);
     assert!(m.get_case(&theirs, case).await.is_ok());
 }
 
@@ -179,7 +176,11 @@ async fn the_sole_staff_member_reads_the_case_without_the_reporter_and_cannot_ac
     let d = m.get_case(&mine, case).await.unwrap();
     assert!(d.about_viewer);
     assert_eq!(d.access, "read");
-    assert!(d.reports.iter().all(|r| r.reporter.is_none() && r.note.is_empty()));
+    assert!(
+        d.reports
+            .iter()
+            .all(|r| r.reporter.is_none() && r.note.is_empty())
+    );
     assert!(d.notes.is_empty() && d.events.is_empty());
     let json = serde_json::to_string(&d).unwrap();
     assert!(!json.contains(&reporter.to_string()));

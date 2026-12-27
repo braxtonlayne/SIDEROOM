@@ -100,9 +100,9 @@ impl PosterStanding for PgPosterStanding {
 fn refused(r: PostRefusal) -> SendFailure {
     match r {
         PostRefusal::AccountInactive => SendFailure::Permanent(SENDER_GONE.into()),
-        PostRefusal::Restricted => SendFailure::Permanent(
-            "Your account could not post at the time this was due.".into(),
-        ),
+        PostRefusal::Restricted => {
+            SendFailure::Permanent("Your account could not post at the time this was due.".into())
+        }
         // Says nothing about a block.
         PostRefusal::DmClosed => {
             SendFailure::Permanent("This message could not be delivered to this person.".into())

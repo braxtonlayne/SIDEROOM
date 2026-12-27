@@ -190,7 +190,10 @@ async fn every_table_with_an_account_column_is_cleared_or_kept_for_a_reason() {
     }
     let unlisted: Vec<_> = found.difference(&listed).collect();
     let stale: Vec<_> = listed.difference(&found).collect();
-    assert!(unlisted.is_empty(), "decide what deletion does with {unlisted:?}");
+    assert!(
+        unlisted.is_empty(),
+        "decide what deletion does with {unlisted:?}"
+    );
     assert!(stale.is_empty(), "no such table or column: {stale:?}");
     db.cleanup().await.unwrap();
 }

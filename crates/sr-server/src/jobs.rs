@@ -988,7 +988,6 @@ mod hold_guard_tests {
         db.cleanup().await.expect("cleanup");
     }
 
-
     #[tokio::test]
     #[ignore = "needs SR_TEST_DATABASE_URL"]
     async fn a_deleted_channel_keeps_its_rows_until_the_purge_and_held_messages_for_longer() {

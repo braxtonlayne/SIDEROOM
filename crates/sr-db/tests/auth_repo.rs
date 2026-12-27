@@ -494,7 +494,9 @@ async fn account_identity_edits_enforce_uniqueness_and_email_change_tokens() {
             .await
             .unwrap()
     );
-    let late = store.email_change_apply(&third.hash(), t + 11, &undo()).await;
+    let late = store
+        .email_change_apply(&third.hash(), t + 11, &undo())
+        .await;
     assert!(late.unwrap().is_none());
 
     // Applying it: taken addresses are refused, free ones become verified, once.
@@ -901,7 +903,10 @@ async fn a_revert_link_restores_once_and_removes_newer_sign_in_methods() {
     // Enrolled after the change was asked for.
     store.totp_put_pending(a, &[7; 20]).await.unwrap();
     store.totp_confirm(a, 1).await.unwrap();
-    store.link_discord(a, uid(), &format!("d{a}"), t).await.unwrap();
+    store
+        .link_discord(a, uid(), &format!("d{a}"), t)
+        .await
+        .unwrap();
     let newer = move_address(&store, &pool, a, &format!("bad{}@example.test", uid())).await;
 
     let used = store.email_revert(&first.hash(), t).await.unwrap().unwrap();
@@ -915,8 +920,20 @@ async fn a_revert_link_restores_once_and_removes_newer_sign_in_methods() {
     assert_eq!(rec.password_hash, "!");
     assert!(store.totp_get(a).await.unwrap().is_none());
     assert!(!store.discord_linked(a).await.unwrap());
-    assert!(store.email_revert(&first.hash(), t).await.unwrap().is_none());
-    assert!(store.email_revert(&newer.hash(), t).await.unwrap().is_none());
+    assert!(
+        store
+            .email_revert(&first.hash(), t)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .email_revert(&newer.hash(), t)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // The old address now belongs to someone else: the account is left unreachable.
     let again = move_address(&store, &pool, a, &format!("bad{}@example.test", uid())).await;

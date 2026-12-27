@@ -1095,7 +1095,10 @@ async fn a_scheduled_message_is_checked_again_when_it_falls_due() {
     assert_eq!((r.scheduled_sent, r.scheduled_failed), (0, 1));
     assert_eq!(dm_count(&f, f.member).await, told, "no notice");
 
-    assert!(f.messages_in(f.channel).await.is_empty(), "nothing went out");
+    assert!(
+        f.messages_in(f.channel).await.is_empty(),
+        "nothing went out"
+    );
     f.db.cleanup().await.unwrap();
 }
 

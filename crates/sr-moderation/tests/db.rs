@@ -1038,11 +1038,10 @@ async fn holds_are_platform_staff_only_and_release_makes_old_rows_purgeable() {
     assert_eq!((out.messages, out.attachments), (1, 1));
     let hold = out.hold_id.unwrap();
     // Holds stack: a second hold on frozen content is kept although it freezes nothing new.
-    let second = w
-        .m
-        .place_hold(&who, case.id, HoldScope::Message(target), Some("again"))
-        .await
-        .unwrap();
+    let second =
+        w.m.place_hold(&who, case.id, HoldScope::Message(target), Some("again"))
+            .await
+            .unwrap();
     assert_eq!(
         (second.messages, second.attachments, second.already_held),
         (0, 0, 2)
