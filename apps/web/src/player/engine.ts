@@ -465,7 +465,12 @@ export function createPlayerEngine(
     // false; load it at once instead of waiting for the old element's `playing`.
     const switchedWhileLoading = s.status === 'loading' && key !== loadedKey && !reportingWaiting;
     const retry = failed && s.status === 'playing' && prev.status !== 'playing';
-    if (entering || switchedWhileLoading || retry || (s.status === 'playing' && key !== loadedKey)) {
+    if (
+      entering ||
+      switchedWhileLoading ||
+      retry ||
+      (s.status === 'playing' && key !== loadedKey)
+    ) {
       void load();
       return;
     }

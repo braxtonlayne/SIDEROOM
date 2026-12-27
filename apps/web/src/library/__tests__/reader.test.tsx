@@ -212,11 +212,11 @@ describe('reader', () => {
       },
     );
     const scrolled: (string | null)[] = [];
-    const scroll = vi
-      .spyOn(Element.prototype, 'scrollIntoView')
-      .mockImplementation(function (this: Element) {
-        scrolled.push(this.getAttribute('data-index'));
-      });
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (
+      this: Element,
+    ) {
+      scrolled.push(this.getAttribute('data-index'));
+    });
     useLibraryApi();
     serveChapter(manifest(1, { reading_direction: 'vertical', pages: pages(3) }));
     const user = userEvent.setup();

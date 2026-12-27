@@ -264,7 +264,9 @@ export function InvoiceModal({
         )}
 
         {cancellable && confirmCancel && (
-          <Notice variant="warning" role="alert">{t('support.invoice.cancelWarning')}</Notice>
+          <Notice variant="warning" role="alert">
+            {t('support.invoice.cancelWarning')}
+          </Notice>
         )}
         {!paid && !invoice.payable && !inFlight && (
           <Notice variant="warning">{t('support.invoice.doNotSend')}</Notice>
@@ -340,9 +342,7 @@ export function InvoiceModal({
             {t('support.invoice.noneBody')}
           </Notice>
         )}
-        {waiting || inFlight ? (
-          <p className="sup-muted">{t('support.invoice.tip')}</p>
-        ) : null}
+        {waiting || inFlight ? <p className="sup-muted">{t('support.invoice.tip')}</p> : null}
 
         {(tx || invoice.explorer_url) && (
           <p className="sup-muted">

@@ -419,9 +419,7 @@ export function MessageList({
   /** The linked message is not loaded yet and its page has not been asked for and answered. */
   const linkPending = useCallback(
     () =>
-      !!targetId &&
-      !hasTarget &&
-      (revealed.current !== `${channelId}:${targetId}` || loadingOlder),
+      !!targetId && !hasTarget && (revealed.current !== `${channelId}:${targetId}` || loadingOlder),
     [channelId, targetId, hasTarget, loadingOlder],
   );
 
