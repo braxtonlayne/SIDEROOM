@@ -1,8 +1,9 @@
-// LNG-SSET-063: the "Enable Community" wizard. Safety checks, then the rules and updates channels, then the
-// finishing touches (default notifications, strip moderation powers from @everyone, agree to the guidelines).
-// The two safety requirements (verification level, content filter) are switches the admin turns on themselves and
-// Next stays disabled until both are on (G-35, P10-SFE-1); Finish never sets them silently. Everything else is
-// sent at Finish: the guild, the @everyone role and the community settings are written in turn.
+// LNG-SSET-063: the "Enable Community" wizard. Safety check, then the rules channel, then the finishing touches
+// (default notifications, strip moderation powers from @everyone, agree to the guidelines). The safety
+// requirement (verification level) is a switch the admin turns on themselves and Next stays disabled until it
+// is on (G-35, P10-SFE-1); Finish never sets it silently. Everything else is sent at Finish: the guild, the
+// @everyone role and the community settings are written in turn. There is no content filter (D-1071) and no
+// updates channel (D-1085) to ask for.
 import { Button, Checkbox, Modal, NativeSelect, Notice, Switch } from '@sideroom/ui';
 import { useEffect, useState } from 'react';
 import { useT } from '../../../i18n';
@@ -23,7 +24,6 @@ export const EVERYONE_MODERATION = [
 ] as const;
 
 const MIN_VERIFICATION = 1;
-const FILTER_ALL = 2;
 
 export function CommunityWizard({
   guildId,
@@ -41,11 +41,10 @@ export function CommunityWizard({
   const action = useAction();
   const [step, setStep] = useState(0);
   const [rules, setRules] = useState('');
-  const [updates, setUpdates] = useState('');
   const [mentionsOnly, setMentionsOnly] = useState(true);
   const [stripPerms, setStripPerms] = useState(true);
   const [agree, setAgree] = useState(false);
-  // The store keeps no verification level or content filter, so the live guild object is read for step 1.
+  // The store keeps no verification level, so the live guild object is read for step 1.
   const [current, setCurrent] = useState<api.GuildObject | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   useEffect(() => {
@@ -60,19 +59,13 @@ export function CommunityWizard({
   }, [guildId]);
 
   const verificationOk = (current?.verification_level ?? 0) >= MIN_VERIFICATION;
-  const filterOk = (current?.explicit_content_filter ?? 0) >= FILTER_ALL;
-  // What each safety setting was when the wizard opened: a switch turned on here can be turned back off to that.
-  const [original, setOriginal] = useState<{ verification: number; filter: number } | null>(null);
+  // What the setting was when the wizard opened: a switch turned on here can be turned back off to that.
+  const [original, setOriginal] = useState<{ verification: number } | null>(null);
   useEffect(() => {
-    if (current && !original)
-      setOriginal({
-        verification: current.verification_level ?? 0,
-        filter: current.explicit_content_filter ?? 0,
-      });
+    if (current && !original) setOriginal({ verification: current.verification_level ?? 0 });
   }, [current, original]);
-  // A switch that was already on when the wizard opened stays on; only ones turned on here can be undone.
+  // A switch that was already on when the wizard opened stays on; only one turned on here can be undone.
   const verificationLocked = !!original && original.verification >= MIN_VERIFICATION;
-  const filterLocked = !!original && original.filter >= FILTER_ALL;
 
   const setSafety = async (body: api.ModifyGuildBody) => {
     if (!current) return;
@@ -88,14 +81,13 @@ export function CommunityWizard({
   const everyoneBits = toBig(everyone?.permissions);
   const needsStrip = strip(everyoneBits) !== everyoneBits;
 
-  const canNext =
-    step === 1 ? !!rules && !!updates : step === 0 ? verificationOk && filterOk : true;
+  const canNext = step === 1 ? !!rules : step === 0 ? verificationOk : true;
   const lastStep = step === 2;
 
   const finish = async () => {
     if (!current) return;
     const out = await action.run(async () => {
-      // Verification level and content filter are never set here; the admin turned them on in step 1.
+      // The verification level is never set here; the admin turned it on in step 1.
       const guildBody: api.ModifyGuildBody = {};
       if (mentionsOnly && current.default_message_notifications !== 1)
         guildBody.default_message_notifications = 1;
@@ -105,7 +97,6 @@ export function CommunityWizard({
       return api.modifyCommunity(guildId, {
         community_enabled: true,
         rules_channel_id: rules,
-        public_updates_channel_id: updates,
       });
     });
     if (out) onDone(out);
@@ -145,7 +136,7 @@ export function CommunityWizard({
         {step === 0 && (
           <>
             <h3>{t('settings.communityWizard.safetyTitle')}</h3>
-            <p className="ss-sub">{t('settings.communityWizard.safetyIntro')}</p>
+            <p className="ss-sub">{t('p116g.communityWizard.safetyIntro')}</p>
             {current && (
               <>
                 <Switch
@@ -165,25 +156,8 @@ export function CommunityWizard({
                     })
                   }
                 />
-                <Switch
-                  label={t('settings.communityWizard.checkFilter')}
-                  description={
-                    filterLocked
-                      ? t('settings.communityWizard.alreadyOn')
-                      : t('settings.communityWizard.fixFilter')
-                  }
-                  checked={filterOk}
-                  disabled={filterLocked || action.busy}
-                  onChange={(e) =>
-                    void setSafety({
-                      explicit_content_filter: e.target.checked
-                        ? FILTER_ALL
-                        : (original?.filter ?? 0),
-                    })
-                  }
-                />
-                {!(verificationOk && filterOk) && (
-                  <Notice variant="info">{t('settings.communityWizard.safetyNeeded')}</Notice>
+                {!verificationOk && (
+                  <Notice variant="info">{t('p116g.communityWizard.safetyNeeded')}</Notice>
                 )}
               </>
             )}
@@ -197,13 +171,6 @@ export function CommunityWizard({
               label={t('settings.community.rulesChannel')}
               value={rules}
               onChange={setRules}
-              channels={channels}
-            />
-            <WizardChannel
-              id="ss-wiz-updates"
-              label={t('settings.community.updatesChannel')}
-              value={updates}
-              onChange={setUpdates}
               channels={channels}
             />
           </>

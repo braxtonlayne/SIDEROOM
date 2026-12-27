@@ -161,34 +161,24 @@ impl CommunitySettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SafetyInputs {
     pub verification_level: u8,
-    /// 0 off, 1 members without roles, 2 all members.
-    pub explicit_content_filter: u8,
     pub has_rules_channel: bool,
-    pub has_updates_channel: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommunityBlocker {
     VerificationTooLow,
-    ContentFilterTooLow,
     MissingRulesChannel,
-    MissingUpdatesChannel,
 }
 
-/// Failed checks for enabling Community; empty means ready.
+/// Failed checks for enabling Community; empty means ready. Nothing scans media and nothing posts
+/// to an updates channel, so neither is asked for (D-1071, D-1085).
 pub fn community_blockers(i: &SafetyInputs) -> Vec<CommunityBlocker> {
     let mut v = Vec::new();
     if i.verification_level < 1 {
         v.push(CommunityBlocker::VerificationTooLow);
     }
-    if i.explicit_content_filter < 2 {
-        v.push(CommunityBlocker::ContentFilterTooLow);
-    }
     if !i.has_rules_channel {
         v.push(CommunityBlocker::MissingRulesChannel);
-    }
-    if !i.has_updates_channel {
-        v.push(CommunityBlocker::MissingUpdatesChannel);
     }
     v
 }
@@ -198,21 +188,18 @@ pub fn enable_community(
     s: &mut CommunitySettings,
     inputs: &SafetyInputs,
     rules: ChannelId,
-    updates: ChannelId,
 ) -> SettingsResult<()> {
     let mut checked = *inputs;
     checked.has_rules_channel = true;
-    checked.has_updates_channel = true;
     if !community_blockers(&checked).is_empty() {
         return Err(SettingsError::invalid(
             "features",
             "COMMUNITY_REQUIREMENTS",
-            "verification and explicit content filter requirements are not met",
+            "the verification level requirement is not met",
         ));
     }
     s.community_enabled = true;
     s.rules_channel_id = Some(rules);
-    s.updates_channel_id = Some(updates);
     Ok(())
 }
 
@@ -243,7 +230,8 @@ pub struct OnboardingPrompt {
     pub title: String,
     pub single_select: bool,
     pub required: bool,
-    /// Shown in the initial questions (true) or only in channels-and-roles (false).
+    /// Shown in the initial questions (true) or only in channels-and-roles (false). That page
+    /// does not exist yet, so every question is shown whatever is stored (D-1106).
     pub in_onboarding: bool,
     pub options: Vec<OnboardingOption>,
 }
@@ -381,12 +369,12 @@ pub fn onboarding_role_is_safe(perms: Permissions, managed: bool) -> bool {
     !managed && !perms.intersects(ONBOARDING_FORBIDDEN)
 }
 
-/// Whether the member must answer before joining (any required in-onboarding prompt
-/// left unanswered).
+/// Whether the member must answer before joining (any required prompt left unanswered). Every
+/// question is shown (D-1106), so a required one counts even if it was saved as hidden.
 pub fn missing_required(o: &Onboarding, picked: &[u64]) -> Vec<u64> {
     o.prompts
         .iter()
-        .filter(|p| p.required && p.in_onboarding)
+        .filter(|p| p.required)
         .filter(|p| !p.options.iter().any(|opt| picked.contains(&opt.id)))
         .map(|p| p.id)
         .collect()
@@ -468,21 +456,18 @@ mod tests {
     fn community_checks() {
         let weak = SafetyInputs {
             verification_level: 0,
-            explicit_content_filter: 0,
             has_rules_channel: false,
-            has_updates_channel: true,
         };
-        assert_eq!(community_blockers(&weak).len(), 3);
+        assert_eq!(community_blockers(&weak).len(), 2);
         let mut s = CommunitySettings::new(GuildId::new(1));
-        assert!(enable_community(&mut s, &weak, ch(1), ch(2)).is_err());
+        assert!(enable_community(&mut s, &weak, ch(1)).is_err());
         let ok = SafetyInputs {
             verification_level: 1,
-            explicit_content_filter: 2,
             has_rules_channel: false,
-            has_updates_channel: false,
         };
-        enable_community(&mut s, &ok, ch(1), ch(2)).unwrap();
+        enable_community(&mut s, &ok, ch(1)).unwrap();
         assert!(s.community_enabled);
+        assert_eq!(s.updates_channel_id, None);
         s.onboarding_enabled = true;
         s.invites_paused = true;
         disable_community(&mut s);
@@ -515,6 +500,9 @@ mod tests {
         assert_eq!(roles, vec![RoleId::new(7)]);
         assert_eq!(missing_required(&o, &[]), vec![1]);
         assert!(missing_required(&o, &[11]).is_empty());
+        let mut hidden = o.clone();
+        hidden.prompts[0].in_onboarding = false;
+        assert_eq!(missing_required(&hidden, &[]), vec![1]);
     }
 
     #[test]

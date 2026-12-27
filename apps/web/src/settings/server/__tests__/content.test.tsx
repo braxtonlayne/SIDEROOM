@@ -432,23 +432,19 @@ describe('Community', () => {
     const verification = await within(dialog).findByRole('switch', {
       name: /Verified email required to join in/,
     });
-    const filter = within(dialog).getByRole('switch', {
-      name: /Media from all members is scanned/,
-    });
-    // Next stays disabled until the admin turns both switches on; nothing is sent yet.
+    // No content filter (D-1071): one switch.
+    expect(within(dialog).queryByRole('switch', { name: /scanned/ })).toBeNull();
+    // Next stays disabled until the admin turns the switch on; nothing is sent yet.
     expect(within(dialog).getByRole('button', { name: 'Next' })).toBeDisabled();
     expect(guildCap.calls).toHaveLength(0);
     await userEvent.click(verification);
     await waitFor(() => expect(guildCap.calls).toHaveLength(1));
-    expect(within(dialog).getByRole('button', { name: 'Next' })).toBeDisabled();
-    await userEvent.click(filter);
-    await waitFor(() => expect(guildCap.calls).toHaveLength(2));
     await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Next' })).toBeEnabled());
     await userEvent.click(within(dialog).getByRole('button', { name: 'Next' }));
-    // Step 2 needs both channels.
+    // Step 2 needs the rules channel only (D-1085).
     expect(within(dialog).getByRole('button', { name: 'Next' })).toBeDisabled();
+    expect(within(dialog).queryByLabelText('Community updates channel')).toBeNull();
     await userEvent.selectOptions(within(dialog).getByLabelText('Rules channel'), 'c1');
-    await userEvent.selectOptions(within(dialog).getByLabelText('Community updates channel'), 'c2');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Next' }));
     // Step 3 needs the guidelines to be accepted.
     const finish = within(dialog).getByRole('button', { name: 'Enable Community' });
@@ -457,51 +453,34 @@ describe('Community', () => {
     await userEvent.click(finish);
     await waitFor(() => expect(comCap.calls).toHaveLength(1));
     expect(guildCap.calls[0]!.body).toEqual({ verification_level: 1 });
-    expect(guildCap.calls[1]!.body).toEqual({ explicit_content_filter: 2 });
-    // Finish only writes the notification default; it never sets the safety levels itself.
-    expect(guildCap.calls[2]!.body).toEqual({ default_message_notifications: 1 });
+    // Finish only writes the notification default; it never sets the safety level itself.
+    expect(guildCap.calls[1]!.body).toEqual({ default_message_notifications: 1 });
     expect(roleCap.calls[0]!.body).toEqual({ permissions: String((1n << 10n) | (1n << 11n)) });
     expect(comCap.calls[0]!.body).toEqual({
       community_enabled: true,
       rules_channel_id: 'c1',
-      public_updates_channel_id: 'c2',
     });
     await waitFor(() =>
       expect(screen.queryByRole('dialog', { name: 'Enable Community' })).toBeNull(),
     );
   });
 
-  it('validates onboarding questions and saves the welcome screen', async () => {
+  it('validates onboarding questions, with no welcome screen tab', async () => {
     seed({ perms: [MANAGE.guild] });
-    const welcome = capture();
     server.use(
       http.get('*/api/v1/guilds/g1/sr/community', () => HttpResponse.json(community)),
       http.get('*/api/v1/guilds/g1/onboarding', () =>
         HttpResponse.json({ guild_id: 'g1', enabled: false, default_channel_ids: [], prompts: [] }),
       ),
-      http.get('*/api/v1/guilds/g1/welcome-screen', () =>
-        HttpResponse.json({ enabled: false, description: null, welcome_channels: [] }),
-      ),
-      http.patch('*/api/v1/guilds/g1/welcome-screen', async ({ request }) => {
-        await welcome.record(request);
-        return HttpResponse.json({ enabled: true, description: 'Hi', welcome_channels: [] });
-      }),
     );
     await openSettings('community');
     await userEvent.click(await screen.findByRole('tab', { name: 'Onboarding' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Add question' }));
     await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     expect(await screen.findByText('Question 1 needs a title.')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('tab', { name: 'Welcome Screen' }));
-    await userEvent.click(await screen.findByRole('switch', { name: 'Enable welcome screen' }));
-    await userEvent.type(screen.getByLabelText('Server description'), 'Hi');
-    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    await waitFor(() => expect(welcome.calls).toHaveLength(1));
-    expect(welcome.calls[0]!.body).toEqual({
-      enabled: true,
-      description: 'Hi',
-      welcome_channels: [],
-    });
+    // No "Show during onboarding" box (D-1106) and no Welcome Screen tab (D-1084).
+    expect(screen.queryByRole('checkbox', { name: 'Show during onboarding' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'Welcome Screen' })).toBeNull();
   });
 
   it('previews onboarding: the answers hand out channels and roles', async () => {

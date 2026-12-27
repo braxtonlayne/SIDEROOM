@@ -306,12 +306,11 @@ pub async fn get_community(
     let gid: GuildId = id("guild_id", &guild_id)?;
     let acc = deps.guild_access(user, gid).await?;
     let s = deps.service.community(acc.perms, gid).await.map_err(se)?;
-    Ok(Json(CommunityObject::of(&s)))
+    Ok(Json(with_editor_flags(&deps, acc.perms, s).await))
 }
 
 /// Edit community and safety settings (`MANAGE_GUILD`). Enabling community
-/// needs a rules and an updates channel plus the verification and content-filter
-/// levels from the safety checklist.
+/// needs a rules channel and the verification level from the safety checklist.
 #[utoipa::path(
     patch,
     path = "/guilds/{guild_id}/sr/community",
@@ -415,9 +414,7 @@ pub async fn modify_community(
     .await?;
     let safety = SafetyInputs {
         verification_level: acc.guild.verification_level,
-        explicit_content_filter: acc.guild.explicit_content_filter,
         has_rules_channel: s.rules_channel_id.is_some(),
-        has_updates_channel: s.updates_channel_id.is_some(),
     };
     let saved = deps
         .service
@@ -425,7 +422,30 @@ pub async fn modify_community(
         .await
         .map_err(se)?;
     publish_guild_update(&deps, &acc).await;
-    Ok(Json(CommunityObject::of(&saved)))
+    Ok(Json(with_editor_flags(&deps, acc.perms, saved).await))
+}
+
+/// The welcome screen and onboarding carry their own enabled flags, set by their own endpoints,
+/// besides the switches in the community settings. Report either as on, as `GUILD_UPDATE` does.
+async fn with_editor_flags(
+    deps: &SettingsDeps,
+    perms: Permissions,
+    mut s: CommunitySettings,
+) -> CommunityObject {
+    let gid = s.guild_id;
+    s.welcome_screen_enabled = s.welcome_screen_enabled
+        || deps
+            .service
+            .welcome_screen(gid)
+            .await
+            .is_ok_and(|w| w.enabled);
+    s.onboarding_enabled = s.onboarding_enabled
+        || deps
+            .service
+            .onboarding(perms, gid)
+            .await
+            .is_ok_and(|o| o.enabled);
+    CommunityObject::of(&s)
 }
 
 // ---- incident actions (D-243) ---------------------------------------------------
@@ -561,7 +581,9 @@ impl OnboardingObject {
                     title: p.title.clone(),
                     single_select: p.single_select,
                     required: p.required,
-                    in_onboarding: p.in_onboarding,
+                    // Every question is shown until there is a Channels & Roles page (D-1106).
+                    // The stored value stays.
+                    in_onboarding: true,
                     options: p
                         .options
                         .iter()

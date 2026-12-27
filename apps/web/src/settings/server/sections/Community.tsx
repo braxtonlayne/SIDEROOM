@@ -25,7 +25,7 @@ export function CommunitySection({ guildId }: SectionProps) {
     <>
       <SectionHeader
         title={t('settings.community.title')}
-        description={t('settings.community.description')}
+        description={t('p116g.community.description')}
       />
       <Tabs
         label={t('settings.community.settingsLabel')}
@@ -39,11 +39,6 @@ export function CommunitySection({ guildId }: SectionProps) {
             id: 'onboarding',
             label: t('settings.community.tabOnboarding'),
             content: <OnboardingTab guildId={guildId} />,
-          },
-          {
-            id: 'welcome',
-            label: t('settings.community.tabWelcome'),
-            content: <WelcomeTab guildId={guildId} />,
           },
           {
             id: 'guide',
@@ -82,14 +77,12 @@ function ChannelSelect({
   value,
   onChange,
   channels,
-  none,
 }: {
   id: string;
   label: string;
   value: string;
   onChange: (v: string) => void;
   channels: { id: string; name?: string | null }[];
-  none?: string;
 }) {
   const t = useT();
   return (
@@ -98,7 +91,7 @@ function ChannelSelect({
         {label}
       </label>
       <NativeSelect id={id} value={value} onChange={(e) => onChange(e.target.value)}>
-        <option value="">{none ?? t('settings.community.none')}</option>
+        <option value="">{t('settings.community.none')}</option>
         {channels.map((c) => (
           <option key={c.id} value={c.id}>
             #{c.name}
@@ -125,7 +118,6 @@ function CommunityOverview({ guildId }: { guildId: string }) {
 interface CommunityFields {
   community_enabled: boolean;
   rules_channel_id: string;
-  public_updates_channel_id: string;
   safety_alerts_channel_id: string;
   description: string;
   preferred_locale: string;
@@ -137,7 +129,6 @@ interface CommunityFields {
 const toCommunityFields = (c: api.CommunityObject): CommunityFields => ({
   community_enabled: c.community_enabled,
   rules_channel_id: c.rules_channel_id ?? '',
-  public_updates_channel_id: c.public_updates_channel_id ?? '',
   safety_alerts_channel_id: c.safety_alerts_channel_id ?? '',
   description: c.description ?? '',
   preferred_locale: c.preferred_locale,
@@ -163,9 +154,8 @@ function CommunityForm({
   const channels = useChannels(guildId).filter((c) => c.type === 0 || c.type === 5);
   const { guild } = useGuild(guildId);
   const v = draft.value;
-  const needsChannels =
-    v.community_enabled && (!v.rules_channel_id || !v.public_updates_channel_id);
-  const error = needsChannels ? t('settings.community.needsChannels') : null;
+  const needsRules = v.community_enabled && !v.rules_channel_id;
+  const error = needsRules ? t('p116g.community.needsRulesChannel') : null;
 
   const save = useCallback(async () => {
     if (error) {
@@ -176,8 +166,6 @@ function CommunityForm({
     const body: api.CommunityPatch = {};
     if (c.community_enabled !== undefined) body.community_enabled = c.community_enabled;
     if (c.rules_channel_id !== undefined) body.rules_channel_id = c.rules_channel_id || null;
-    if (c.public_updates_channel_id !== undefined)
-      body.public_updates_channel_id = c.public_updates_channel_id || null;
     if (c.safety_alerts_channel_id !== undefined)
       body.safety_alerts_channel_id = c.safety_alerts_channel_id || null;
     if (c.description !== undefined) body.description = c.description.trim() || null;
@@ -235,13 +223,6 @@ function CommunityForm({
         value={v.rules_channel_id}
         channels={channels}
         onChange={(x) => draft.set('rules_channel_id', x)}
-      />
-      <ChannelSelect
-        id="ss-updates-channel"
-        label={t('settings.community.updatesChannel')}
-        value={v.public_updates_channel_id}
-        channels={channels}
-        onChange={(x) => draft.set('public_updates_channel_id', x)}
       />
       <ChannelSelect
         id="ss-safety-channel"
@@ -426,11 +407,6 @@ function OnboardingForm({
             checked={p.required}
             onChange={(e) => setPrompt(i, { required: e.target.checked })}
           />
-          <Checkbox
-            label={t('settings.community.showDuring')}
-            checked={p.in_onboarding}
-            onChange={(e) => setPrompt(i, { in_onboarding: e.target.checked })}
-          />
           {p.options.map((o, k) => (
             <div key={k} className="ss-card">
               <TextInput
@@ -506,154 +482,6 @@ function OnboardingForm({
           onClick={() => draft.set('prompts', [...f.prompts, blankPrompt()])}
         >
           {t('settings.community.addQuestion')}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-// ---- Welcome screen ----
-
-function WelcomeTab({ guildId }: { guildId: string }) {
-  const t = useT();
-  const res = useResource(`welcome:${guildId}`, () => api.getWelcomeScreen(guildId));
-  return (
-    <Async res={res} label={t('settings.community.loadingWelcome')}>
-      {(w) => <WelcomeForm guildId={guildId} welcome={w} onSaved={(n) => res.set(n)} />}
-    </Async>
-  );
-}
-
-interface WelcomeFields {
-  enabled: boolean;
-  description: string;
-  welcome_channels: api.WelcomeChannel[];
-}
-
-function WelcomeForm({
-  guildId,
-  welcome,
-  onSaved,
-}: {
-  guildId: string;
-  welcome: api.WelcomeScreenObject;
-  onSaved: (w: api.WelcomeScreenObject) => void;
-}) {
-  const base = useMemo<WelcomeFields>(
-    () => ({
-      enabled: welcome.enabled,
-      description: welcome.description ?? '',
-      welcome_channels: welcome.welcome_channels,
-    }),
-    [welcome],
-  );
-  const t = useT();
-  const draft = useDraft(base);
-  const action = useAction();
-  const channels = useChannels(guildId).filter((c) => c.type === 0 || c.type === 5);
-  const f = draft.value;
-  const problem = f.welcome_channels.some((c) => !c.channel_id || !c.description.trim())
-    ? t('settings.community.welcomeProblem')
-    : null;
-
-  const save = useCallback(async () => {
-    if (problem) {
-      action.setError(problem);
-      return;
-    }
-    const next = await action.run(
-      () =>
-        api.modifyWelcomeScreen(guildId, {
-          enabled: f.enabled,
-          description: f.description.trim() || null,
-          welcome_channels: f.welcome_channels,
-        }),
-      t('settings.community.welcomeSaved'),
-    );
-    if (next) {
-      onSaved(next);
-      draft.reset();
-    }
-  }, [problem, action, guildId, f, onSaved, draft, t]);
-
-  useSettingsForm({
-    dirty: draft.dirty,
-    saving: action.busy,
-    save: () => void save(),
-    reset: draft.reset,
-  });
-
-  const setCh = (i: number, patch: Partial<api.WelcomeChannel>) =>
-    draft.set(
-      'welcome_channels',
-      f.welcome_channels.map((c, j) => (j === i ? { ...c, ...patch } : c)),
-    );
-
-  return (
-    <div className="ss-form">
-      <ActionStatus error={action.error} done={action.done} />
-      <Switch
-        label={t('settings.community.enableWelcome')}
-        checked={f.enabled}
-        onChange={(e) => draft.set('enabled', e.target.checked)}
-      />
-      <TextArea
-        label={t('settings.community.serverDescription')}
-        value={f.description}
-        maxLength={140}
-        onChange={(e) => draft.set('description', e.target.value)}
-      />
-      {f.welcome_channels.map((c, i) => (
-        <fieldset key={i} className="ss-card">
-          <legend>{t('settings.community.welcomeChannelN', { n: i + 1 })}</legend>
-          <ChannelSelect
-            id={`ss-welcome-ch-${i}`}
-            label={t('settings.community.channelN', { n: i + 1 })}
-            value={c.channel_id}
-            channels={channels}
-            none={t('settings.community.chooseChannel')}
-            onChange={(v) => setCh(i, { channel_id: v })}
-          />
-          <TextInput
-            label={t('settings.community.channelDescription', { n: i + 1 })}
-            value={c.description}
-            maxLength={50}
-            onChange={(e) => setCh(i, { description: e.target.value })}
-          />
-          <TextInput
-            label={t('settings.community.channelEmoji', { n: i + 1 })}
-            value={c.emoji_name ?? ''}
-            maxLength={8}
-            onChange={(e) => setCh(i, { emoji_name: e.target.value || null })}
-          />
-          <div>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() =>
-                draft.set(
-                  'welcome_channels',
-                  f.welcome_channels.filter((_, j) => j !== i),
-                )
-              }
-            >
-              {t('settings.community.removeChannel', { n: i + 1 })}
-            </Button>
-          </div>
-        </fieldset>
-      ))}
-      <div>
-        <Button
-          variant="secondary"
-          disabled={f.welcome_channels.length >= 5}
-          onClick={() =>
-            draft.set('welcome_channels', [
-              ...f.welcome_channels,
-              { channel_id: '', description: '', emoji_name: null },
-            ])
-          }
-        >
-          {t('settings.community.addChannel')}
         </Button>
       </div>
     </div>

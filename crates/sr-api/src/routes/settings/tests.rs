@@ -2259,23 +2259,22 @@ async fn community_settings_and_safety_checks() {
             "{body}"
         );
     }
-    // ...and the verification and content-filter levels.
-    let both = json!({"community_enabled": true, "rules_channel_id": general,
-                      "public_updates_channel_id": e.voice.to_string()});
+    // ...and the verification level. No content filter and no updates channel (D-1071, D-1085).
+    let body = json!({"community_enabled": true, "rules_channel_id": general});
     assert_eq!(
-        code_of(&e.patch(&url, "mod", both.clone()).await).0,
+        code_of(&e.patch(&url, "mod", body.clone()).await).0,
         StatusCode::BAD_REQUEST
     );
     {
         let mut d = e.backend.data();
         let g = d.guilds.get_mut(&e.guild).unwrap();
         g.verification_level = 1;
-        g.explicit_content_filter = 2;
     }
-    let (s, c) = e.patch(&url, "mod", both).await;
+    let (s, c) = e.patch(&url, "mod", body).await;
     assert_eq!(s, StatusCode::OK, "{c}");
     assert_eq!(c["community_enabled"], true);
     assert_eq!(c["rules_channel_id"], general);
+    assert!(c["public_updates_channel_id"].is_null(), "{c}");
 
     // Turning it off also turns off the dependent features.
     e.patch(
@@ -2403,6 +2402,23 @@ async fn onboarding_and_welcome_screen() {
         .await;
     assert_eq!(s, StatusCode::OK, "{w}");
     assert_eq!(w["welcome_channels"][0]["emoji_name"], "wave");
+    // Overview reads these from the community settings (SET-9).
+    let (s, c) = e.get(&e.g("/sr/community"), "mod").await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    assert_eq!(c["welcome_screen_enabled"], true);
+    assert_eq!(c["onboarding_enabled"], false);
+    // A question saved as hidden is still shown (D-1106).
+    let (s, hidden) = e
+        .put(
+            &url,
+            "owner",
+            json!({"enabled": false, "prompts": [{"title": "Hidden", "in_onboarding": false,
+                   "options": [{"title": "a"}]}]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{hidden}");
+    let (_, got) = e.get(&url, "bob").await;
+    assert_eq!(got["prompts"][0]["in_onboarding"], true);
     let (s, seen) = e.get(&ws, "bob").await;
     assert_eq!(
         (s, seen["description"].as_str()),
