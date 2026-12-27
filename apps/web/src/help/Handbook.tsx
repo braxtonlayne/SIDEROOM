@@ -4,6 +4,7 @@ import { apiFetch } from '../api/client';
 import { useT, type MessageKey } from '../i18n';
 import { useCompliancePublic } from '../lib/compliancePublic';
 import { saveFirstRunDone } from '../lounge/shell/firstRun';
+import { useStudyFlag } from '../study/flags';
 import { BridgedChannels } from './BridgedChannels';
 
 /**
@@ -278,13 +279,16 @@ export function Handbook() {
     operator_contact: contact,
     invite_initial_credits: credits,
   } = useCompliancePublic();
+  // Member uploads are off with the review queues (D-404), so the section about them hides with them (D-400).
+  const uploadsOn = useStudyFlag('ingestQueues');
+  const sections = HANDBOOK_SECTIONS.filter((s) => s.id !== 'submit' || uploadsOn);
   return (
     <>
       <p>{t('help.handbook.intro')}</p>
       <nav aria-labelledby="hb-contents">
         <h2 id="hb-contents">{t('help.handbook.contents')}</h2>
         <ol>
-          {HANDBOOK_SECTIONS.map((s) => (
+          {sections.map((s) => (
             <li key={s.id}>
               <a href={`#hb-${s.id}`}>{t(s.title)}</a>
             </li>
@@ -295,7 +299,7 @@ export function Handbook() {
         </p>
       </nav>
       {signedIn && <WelcomeAgain />}
-      {HANDBOOK_SECTIONS.map((s) => (
+      {sections.map((s) => (
         <section key={s.id} id={s.id} aria-labelledby={`hb-${s.id}`}>
           <h2 id={`hb-${s.id}`}>{t(s.title)}</h2>
           {s.body.map((k) => (

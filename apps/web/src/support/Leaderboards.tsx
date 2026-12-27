@@ -5,6 +5,7 @@ import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useT, type MessageKey } from '../i18n';
 import { cdnUrl } from '../store/cdn';
+import { useStudyFlag } from '../study/flags';
 import { useResource } from '../settings/server/hooks';
 import { LoungeThemeProvider } from '../settings/user/LoungeThemeProvider';
 import { Async } from '../settings/server/ui';
@@ -161,7 +162,12 @@ export function LeaderboardsPage() {
   const t = useT();
   const [window, setWindow] = useState<'30d' | 'lifetime'>('30d');
   const [tab, setTab] = useState(initialTab);
-  const money = tab === 'donors' || tab === 'servers';
+  // The contributor boards count member uploads, so they are hidden while the upload queues are off (D-400).
+  const uploadsOn = useStudyFlag('ingestQueues');
+  const contributorKinds = uploadsOn ? CONTRIBUTOR_TABS : [];
+  // A `?tab=` link to a hidden board shows the donors instead.
+  const shown = !uploadsOn && (CONTRIBUTOR_TABS as string[]).includes(tab) ? 'donors' : tab;
+  const money = shown === 'donors' || shown === 'servers';
   return (
     <LoungeThemeProvider>
       <ToastProvider>
@@ -193,7 +199,7 @@ export function LeaderboardsPage() {
           )}
           <Tabs
             label={t('support.leaderboards.tabs')}
-            value={tab}
+            value={shown}
             onValueChange={setTab}
             items={[
               {
@@ -206,14 +212,16 @@ export function LeaderboardsPage() {
                 label: t('support.leaderboards.topServers'),
                 content: <Pane kind="servers" window={window} />,
               },
-              ...CONTRIBUTOR_TABS.map((kind) => ({
+              ...contributorKinds.map((kind) => ({
                 id: kind,
                 label: t(`support.leaderboards.contrib.${kind}` as MessageKey),
                 content: <ContributorPane kind={kind} />,
               })),
             ]}
           />
-          <Notice variant="info">{t('support.leaderboards.contributorsOptOut')}</Notice>
+          {uploadsOn && (
+            <Notice variant="info">{t('support.leaderboards.contributorsOptOut')}</Notice>
+          )}
         </main>
       </ToastProvider>
     </LoungeThemeProvider>

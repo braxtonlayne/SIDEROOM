@@ -200,8 +200,8 @@ export function Welcome() {
               <p>{t('lounge.firstRun.intro.body')}</p>
               <ul className="lng-firstrun-list">
                 <li>{t('lounge.firstRun.intro.lounge')}</li>
-                <li>{t('lounge.firstRun.intro.library')}</li>
-                <li>{t('lounge.firstRun.intro.cinema')}</li>
+                <li>{t('lounge.firstRun.intro.arcade')}</li>
+                <li>{t('lounge.firstRun.intro.study')}</li>
               </ul>
             </section>
           )}

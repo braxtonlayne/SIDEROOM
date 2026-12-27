@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router';
 import { axeViolations } from '../../../../../../packages/ui/src/test-axe';
 import { createAppRouter } from '../../../router';
+import { resetStudySurfaces, switchStudySurfacesOn } from '../../../study/testing';
 import { http, HttpResponse, MANAGE, openSettings, seed, server } from './helpers';
 
 vi.mock('../../../store/connect', () => ({
@@ -214,6 +215,8 @@ describe('Server Support settings', () => {
 });
 
 describe('Leaderboards page', () => {
+  afterEach(() => resetStudySurfaces());
+
   const board = (name: string, over: object = {}) => ({
     board: 'donors',
     window: '30d',
@@ -332,7 +335,37 @@ describe('Leaderboards page', () => {
     expect(within(servers).getByText('Book Club')).toBeInTheDocument();
   });
 
+  it('hides the contributor boards while uploads are switched off', async () => {
+    const asked: string[] = [];
+    server.use(
+      http.get('*/api/v1/donations/leaderboards/donors', () => HttpResponse.json(board('Someone'))),
+      http.get('*/api/v1/donations/leaderboards/contributors/:kind', ({ params }) => {
+        asked.push(String(params.kind));
+        return HttpResponse.json({ kind: params.kind, generated_at_ms: 1, me: null, items: [] });
+      }),
+    );
+    // A `?tab=movies` link falls back to the donors.
+    const router = createAppRouter(
+      createMemoryHistory({ initialEntries: ['/support/leaderboards?tab=movies'] }),
+    );
+    window.history.pushState({}, '', '/support/leaderboards?tab=movies');
+    try {
+      render(<RouterProvider router={router} />);
+      expect(await screen.findByRole('list', { name: 'Top donors' })).toBeInTheDocument();
+      expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual([
+        'Top donors',
+        'Top servers',
+      ]);
+      expect(screen.queryByText(/Contributor boards count/)).toBeNull();
+      expect(screen.getByRole('button', { name: 'Lifetime' })).toBeInTheDocument();
+      expect(asked).toEqual([]);
+    } finally {
+      window.history.pushState({}, '', '/');
+    }
+  });
+
   it('shows the contributor boards with counts and your rank, without the time window', async () => {
+    switchStudySurfacesOn();
     const asked: string[] = [];
     server.use(
       http.get('*/api/v1/donations/leaderboards/donors', () => HttpResponse.json(board('Someone'))),
