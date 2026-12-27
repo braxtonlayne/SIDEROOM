@@ -208,6 +208,7 @@ function guildChannels(
               channel: c,
             })
           : undefined,
+        roleById.get(gid)?.permissions,
       ),
     );
   // Without the @everyone role nothing computed means anything: hide nothing until it is here.
