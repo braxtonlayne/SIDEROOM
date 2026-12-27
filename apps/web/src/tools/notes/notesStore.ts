@@ -376,10 +376,9 @@ export function createNotesStore(deps: NotesDeps): NotesStore {
         await api.remove(id);
         forgetUnsent(id);
       } catch (e) {
-        if (!(e instanceof ApiError && e.status === 404)) {
-          upsert(had);
-          set({ problem: fail(e) });
-        }
+        if (e instanceof ApiError && e.status === 404) return forgetUnsent(id);
+        upsert(had);
+        set({ problem: fail(e) });
       }
     },
 
