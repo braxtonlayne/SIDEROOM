@@ -159,7 +159,8 @@ async fn a_channel_holding_evidence_is_not_deleted_until_the_hold_is_released() 
     }
 
     // The database refuses the cascade on its own too (a delete path that skips the check).
-    let raw = sqlx::query("DELETE FROM channels WHERE id = $1")
+    // (Deleting through `channels` only retires the row, so this goes at the table itself.)
+    let raw = sqlx::query("DELETE FROM channels_all WHERE id = $1")
         .bind(b.id.get() as i64)
         .execute(&pool)
         .await
@@ -172,7 +173,7 @@ async fn a_channel_holding_evidence_is_not_deleted_until_the_hold_is_released() 
         .unwrap_err();
     assert!(sr_db::hold_guard::is_hold_refusal(&raw), "{raw}");
 
-    // Once staff release the holds (`hold_id` cleared), the channels delete as before.
+    // Once staff release the holds (`hold_id` cleared), the channels delete.
     for hold in [hold_a, hold_b] {
         sqlx::query("UPDATE messages SET hold_id = NULL WHERE hold_id = $1")
             .bind(hold)
@@ -188,10 +189,20 @@ async fn a_channel_holding_evidence_is_not_deleted_until_the_hold_is_released() 
     for ch in [a.id, b.id] {
         svc.delete_channel(owner, ch).await.unwrap();
     }
+    // D-1059: gone from view at once, the messages kept for the purge to take later.
     assert!(
         !exists(
             &pool,
-            "SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1)",
+            "SELECT EXISTS (SELECT 1 FROM channels WHERE id = $1)",
+            a.id.get() as i64
+        )
+        .await
+    );
+    assert!(
+        exists(
+            &pool,
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1 \
+             AND visibility = 'user_deleted' AND purge_after IS NOT NULL)",
             held_msg
         )
         .await
@@ -251,7 +262,7 @@ async fn the_last_member_leaving_a_group_keeps_its_held_messages() {
         .await
     );
 
-    // An unheld group is deleted outright, as before.
+    // An unheld group goes the same way; its row waits for its messages (D-1059).
     let g2 = svc
         .create_group_dm(u[0], &[u[1], u[2]], None)
         .await
@@ -264,6 +275,15 @@ async fn the_last_member_leaving_a_group_keeps_its_held_messages() {
         !exists(
             &pool,
             "SELECT EXISTS (SELECT 1 FROM channels WHERE id = $1)",
+            g2.id.get() as i64
+        )
+        .await
+    );
+    assert!(
+        exists(
+            &pool,
+            "SELECT EXISTS (SELECT 1 FROM messages m JOIN channels_all c ON c.id = m.channel_id \
+             WHERE c.id = $1 AND c.deleted_at IS NOT NULL AND m.purge_after IS NOT NULL)",
             g2.id.get() as i64
         )
         .await

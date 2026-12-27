@@ -49,6 +49,7 @@ export function DeleteChannelDialog({
           {cat
             ? t('lounge.deleteChannel.categoryBody', { name: channel.name })
             : t('lounge.deleteChannel.channelBody', { name: channel.name })}
+          {!cat && <span> {t('lounge.deleteChannel.purgeNote')}</span>}
           {error && (
             <span role="alert" className="lng-form-error">
               {error}

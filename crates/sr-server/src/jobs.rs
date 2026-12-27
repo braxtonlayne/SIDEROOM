@@ -93,7 +93,7 @@ SELECT (SELECT count(*) FROM doomed)";
 /// then takes channels, roles and the guild's audit log with it.
 pub(crate) const REAP_GUILDS_SQL: &str = "\
 DELETE FROM guilds g WHERE g.deleted_at IS NOT NULL AND NOT g.is_staff_guild \
-  AND NOT EXISTS (SELECT 1 FROM messages m JOIN channels c ON c.id = m.channel_id \
+  AND NOT EXISTS (SELECT 1 FROM messages m JOIN channels_all c ON c.id = m.channel_id \
                   WHERE c.guild_id = g.id)";
 
 async fn reap_deleted_guilds(pool: &PgPool) -> DbResult<u64> {
@@ -239,6 +239,60 @@ pub(crate) async fn purge_removed_attachments(
     Ok(i64::try_from(n).unwrap_or(i64::MAX))
 }
 
+/// Messages of a deleted channel that a late write left visible, or left with no purge date (D-1059). Held ones
+/// get no date until released (D-122).
+const MARK_RETIRED_MESSAGES_SQL: &str = "\
+UPDATE messages SET \
+    visibility = CASE WHEN visibility = 'visible' THEN 'user_deleted' ELSE visibility END, \
+    pinned = FALSE, deleted_at = COALESCE(deleted_at, now()), \
+    purge_after = CASE WHEN hold_id IS NULL THEN now() + interval '30 days' END \
+WHERE channel_id IN (SELECT id FROM channels_all WHERE deleted_at IS NOT NULL) \
+  AND (visibility = 'visible' OR (purge_after IS NULL AND hold_id IS NULL))";
+
+/// A deleted channel's row goes once nothing of it is left: no message, no file, no thread under it.
+const REAP_CHANNELS_SQL: &str = "\
+DELETE FROM channels_all c WHERE c.deleted_at IS NOT NULL \
+  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.channel_id = c.id) \
+  AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.channel_id = c.id) \
+  AND NOT EXISTS (SELECT 1 FROM channels_all t WHERE t.parent_id = c.id)";
+
+/// The rest of deleting a channel, thread or group DM (D-1059, doc 09): its messages and their files go with
+/// the ordinary purge after 30 days; this removes the files no message carries and then the row itself. Returns
+/// how many channel rows went.
+pub(crate) async fn purge_deleted_channels(
+    pool: &PgPool,
+    storage: &dyn ObjectStorage,
+) -> DbResult<u64> {
+    sqlx::query(MARK_RETIRED_MESSAGES_SQL).execute(pool).await?;
+    // Locked from the selection to the delete, as in `purge_removed_attachments`.
+    let mut tx = sr_db::bounded::begin(pool).await?;
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT a.id, a.storage_key FROM attachments a \
+         WHERE a.message_id IS NULL AND a.hold_id IS NULL AND a.state <> 'pending' \
+           AND a.channel_id IN (SELECT id FROM channels_all \
+                                WHERE deleted_at < now() - interval '30 days') \
+         ORDER BY a.id LIMIT $1 FOR UPDATE SKIP LOCKED",
+    )
+    .bind(PURGE_BATCH)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut done: Vec<i64> = Vec::new();
+    for (id, key) in &rows {
+        if remove_object(storage, key).await {
+            done.push(*id);
+        }
+    }
+    sqlx::query("DELETE FROM attachments WHERE id = ANY($1) AND hold_id IS NULL")
+        .bind(&done)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(sqlx::query(REAP_CHANNELS_SQL)
+        .execute(pool)
+        .await?
+        .rows_affected())
+}
+
 async fn purge_handler(
     pool: PgPool,
     storage: Arc<dyn ObjectStorage>,
@@ -251,6 +305,10 @@ async fn purge_handler(
             removed,
             "deleted attachments removed through moderation cases"
         );
+    }
+    let channels = purge_deleted_channels(&pool, storage.as_ref()).await?;
+    if channels > 0 {
+        tracing::info!(channels, "removed deleted channels");
     }
     let reaped = reap_deleted_guilds(&pool).await?;
     if reaped > 0 {
@@ -930,6 +988,123 @@ mod hold_guard_tests {
         db.cleanup().await.expect("cleanup");
     }
 
+
+    #[tokio::test]
+    #[ignore = "needs SR_TEST_DATABASE_URL"]
+    async fn a_deleted_channel_keeps_its_rows_until_the_purge_and_held_messages_for_longer() {
+        let db = TestDb::new().await.expect("test db");
+        let pool = db.pool();
+        let storage = sr_storage::ObjectStoreStorage::in_memory();
+        exec(pool, "INSERT INTO persons (id) VALUES (1)", &[]).await;
+        exec(
+            pool,
+            "INSERT INTO accounts (id, person_id, username, email, password_hash) \
+             VALUES (1, 1, 'u1', 'u1@example.test', 'x')",
+            &[],
+        )
+        .await;
+        exec(
+            pool,
+            "INSERT INTO moderation_holds (id, reason) VALUES (7, 'case')",
+            &[],
+        )
+        .await;
+        exec(
+            pool,
+            "INSERT INTO guilds (id, name, owner_id) VALUES (20, 'guild', 1)",
+            &[],
+        )
+        .await;
+        // 10 is deleted with nothing held, 11 with a held message.
+        exec(
+            pool,
+            "INSERT INTO channels (id, guild_id, type) VALUES (10, 20, 0), (11, 20, 0)",
+            &[],
+        )
+        .await;
+        let _: String = sqlx::query_scalar("SELECT sr_ensure_message_partition(CURRENT_DATE)")
+            .fetch_one(pool)
+            .await
+            .expect("partition");
+        let base: i64 =
+            sqlx::query_scalar("SELECT sr_snowflake_floor(date_trunc('month', now())) + 3000")
+                .fetch_one(pool)
+                .await
+                .expect("floor");
+        for (id, channel) in [(base, 10), (base + 1, 11)] {
+            exec(
+                pool,
+                "INSERT INTO messages (id, channel_id, author_id) VALUES ($1, $2, 1)",
+                &[id, channel],
+            )
+            .await;
+        }
+        exec(
+            pool,
+            "UPDATE messages SET hold_id = 7 WHERE id = $1",
+            &[base + 1],
+        )
+        .await;
+        // A file of the first message, and one uploaded to the channel but never sent.
+        exec(
+            pool,
+            "INSERT INTO attachments (id, message_id, channel_id, uploader_id, filename, size_bytes, storage_key, state) \
+             VALUES (100, $1, 10, 1, 'a.png', 1, 'k100', 'ready'), \
+                    (101, NULL, 10, 1, 'b.png', 1, 'k101', 'ready')",
+            &[base],
+        )
+        .await;
+
+        exec(pool, "DELETE FROM channels WHERE id IN (10, 11)", &[]).await;
+        let seen: i64 = sqlx::query_scalar("SELECT count(*) FROM channels WHERE id IN (10, 11)")
+            .fetch_one(pool)
+            .await
+            .expect("count");
+        assert_eq!(seen, 0, "gone at once");
+        let dated: Vec<(i64, bool)> = sqlx::query_as(
+            "SELECT id, purge_after IS NOT NULL FROM messages \
+             WHERE visibility = 'user_deleted' ORDER BY id",
+        )
+        .fetch_all(pool)
+        .await
+        .expect("messages");
+        assert_eq!(dated, vec![(base, true), (base + 1, false)]);
+        assert_eq!(
+            purge_deleted_channels(pool, &storage).await.expect("reap"),
+            0,
+            "the rows wait out the 30 days"
+        );
+
+        // 31 days on.
+        exec(
+            pool,
+            "UPDATE channels_all SET deleted_at = now() - interval '31 days' WHERE deleted_at IS NOT NULL",
+            &[],
+        )
+        .await;
+        let later = now_unix_ms() + 31 * 24 * 60 * 60 * 1000;
+        assert_eq!(
+            purge_deleted_messages(pool, &storage, later)
+                .await
+                .expect("purge"),
+            1
+        );
+        assert_eq!(
+            purge_deleted_channels(pool, &storage).await.expect("reap"),
+            1
+        );
+        let left: Vec<i64> = sqlx::query_scalar("SELECT id FROM channels_all ORDER BY id")
+            .fetch_all(pool)
+            .await
+            .expect("channels");
+        assert_eq!(left, vec![11], "the held message keeps its channel row");
+        let files: i64 = sqlx::query_scalar("SELECT count(*) FROM attachments")
+            .fetch_one(pool)
+            .await
+            .expect("count");
+        assert_eq!(files, 0);
+        db.cleanup().await.expect("cleanup");
+    }
     #[tokio::test]
     #[ignore = "needs SR_TEST_DATABASE_URL"]
     async fn upload_gc_and_row_delete_skip_held_attachments() {
