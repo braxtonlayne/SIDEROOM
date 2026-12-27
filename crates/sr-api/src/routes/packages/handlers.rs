@@ -510,6 +510,44 @@ pub struct ApplyResult {
     pub enablement: Enablement,
 }
 
+/// The module a recipe entry may apply in a server, by the rules of the feature toggle: it exists, is configured
+/// per server and is offered here. A module only the server owner may switch (BRG-COR-001, D-381) is refused
+/// outright: applying a recipe takes `MANAGE_GUILD`, and it skips the owner check and the teardown.
+async fn recipe_feature(
+    service: &sr_features::FeatureService,
+    fid: &str,
+) -> Result<std::sync::Arc<dyn sr_features::Feature>, MsgError> {
+    let gone = || {
+        MsgError::Api(ApiError::with_message(
+            ErrorCode::SrConflict,
+            format!("{fid} is not available on this server any more."),
+        ))
+    };
+    let feature = service.registry().get(fid).cloned().ok_or_else(gone)?;
+    if !feature.scopes().contains(&Scope::Guild) {
+        return Err(ApiError::with_message(
+            ErrorCode::SrConflict,
+            format!("{fid} cannot be configured per server."),
+        )
+        .into());
+    }
+    if feature.owner_only() {
+        return Err(ApiError::with_message(
+            ErrorCode::SrConflict,
+            format!("{fid} can only be changed by the server owner, on the Modules page."),
+        )
+        .into());
+    }
+    if !service
+        .offered(fid)
+        .await
+        .map_err(|e| invalid_feature(fid, &e.to_string()))?
+    {
+        return Err(gone());
+    }
+    Ok(feature)
+}
+
 /// Apply a recipe to a server (`MANAGE_GUILD`): each entry is validated again against the feature's
 /// settings schema, then its module is switched on or off and its settings set. Settings the recipe leaves
 /// out keep their current value. Nothing is applied if any entry is no longer valid.
@@ -552,25 +590,7 @@ pub async fn apply_recipe(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let feature = gf
-            .ctx
-            .settings
-            .registry()
-            .get(&fid)
-            .cloned()
-            .ok_or_else(|| {
-                MsgError::Api(ApiError::with_message(
-                    ErrorCode::SrConflict,
-                    format!("{fid} is not available on this server any more."),
-                ))
-            })?;
-        if !feature.scopes().contains(&Scope::Guild) {
-            return Err(ApiError::with_message(
-                ErrorCode::SrConflict,
-                format!("{fid} cannot be configured per server."),
-            )
-            .into());
-        }
+        let feature = recipe_feature(&gf.ctx.settings, &fid).await?;
         let enabled = e.get("enabled").and_then(Value::as_bool);
         let set = e.get("settings").and_then(Value::as_object).cloned();
         let merged = match &set {
@@ -1095,6 +1115,9 @@ pub(crate) fn recipe_check(
     if !feature.scopes().contains(&Scope::Guild) {
         return Err("cannot be configured per server".to_owned());
     }
+    if feature.owner_only() {
+        return Err("only the server owner can change this module, so a recipe cannot".to_owned());
+    }
     let schema = feature.settings_schema();
     schema.validate(values).map_err(|e| e.to_string())?;
     let picked = schema.picked_ids(values);
@@ -1127,6 +1150,20 @@ mod tests {
         assert!(recipe_check(&r, "lounge.starboard", &obj(json!({"threshold": 5}))).is_ok());
         assert!(recipe_check(&r, "lounge.starboard", &Map::new()).is_ok());
         assert!(recipe_check(&r, "no.such.module", &Map::new()).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_recipe_cannot_switch_a_module_only_the_owner_may_switch() {
+        let fid = sr_features::BRIDGE_MODULE_ID;
+        let r = registry();
+        assert!(recipe_check(&r, fid, &Map::new()).is_err());
+        let service = sr_features::FeatureService::new(
+            std::sync::Arc::new(r),
+            std::sync::Arc::new(sr_features::InMemorySettingsStore::new()),
+            None,
+        );
+        assert!(recipe_feature(&service, fid).await.is_err());
+        assert!(recipe_feature(&service, "lounge.starboard").await.is_ok());
     }
 
     #[test]
