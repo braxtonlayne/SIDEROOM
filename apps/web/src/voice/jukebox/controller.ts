@@ -22,11 +22,24 @@ export type JukeboxStatus =
   | 'blocked' // the browser refused to start sound without a gesture
   | 'error';
 
+/** Why the server refused the member's last action. */
+export type JukeboxProblem = 'queueFull' | 'memberQueueFull' | 'notAllowed' | 'failed';
+
 export interface JukeboxSnapshot {
   state: JukeboxState | null;
   status: JukeboxStatus;
   /** Last measured drift of the element against the schedule, ms (positive = ahead). */
   driftMs: number | null;
+  /** Set when a member action failed; cleared by the next one. */
+  problem?: JukeboxProblem | null;
+}
+
+function problemOf(e: unknown): JukeboxProblem {
+  if (!(e instanceof ApiError)) return 'failed';
+  const code = e.body?.errors?.jukebox?._errors?.[0]?.code;
+  if (code === 'QUEUE_FULL') return 'queueFull';
+  if (code === 'MEMBER_QUEUE_FULL') return 'memberQueueFull';
+  return e.status === 403 ? 'notAllowed' : 'failed';
 }
 
 /** The part of an `<audio>` element the controller uses (a fake in tests). */
@@ -104,6 +117,8 @@ export class JukeboxController {
   private nudging = false;
   private settleUntil = 0;
   private overrunAsked: string | null = null;
+  /** The item whose file the element played to its end; it is not started over while the server still has it. */
+  private endedItem: string | null = null;
   private fetching = false;
   private stale = false;
   private readonly music: MusicSink | null;
@@ -119,6 +134,11 @@ export class JukeboxController {
       deps.clearInterval ?? ((h) => clearInterval(h as ReturnType<typeof setInterval>));
     this.subscribeEvents = deps.subscribe ?? onDispatch;
     this.music = deps.music ?? null;
+  }
+
+  /** The channel being listened to, or null. */
+  get channel(): string | null {
+    return this.channelId;
   }
 
   /** Whether the DJ's music track is on the call (stream mode). */
@@ -167,7 +187,10 @@ export class JukeboxController {
    */
   async start(channelId: string): Promise<void> {
     if (this.channelId === channelId && this.snap.status !== 'off') return;
-    this.stop(false);
+    // One jukebox at a time: say goodbye to the channel listened to before, so its decks are let go.
+    const before = this.channelId;
+    this.stop(true);
+    if (before && before !== channelId) void this.api.leave(before).catch(() => undefined);
     this.channelId = channelId;
     this.set({ status: 'idle' });
     this.offEvents = this.subscribeEvents((event, data) => {
@@ -199,7 +222,7 @@ export class JukeboxController {
     this.silence();
     this.channelId = null;
     this.loadSeq++;
-    if (clearState) this.set({ state: null, status: 'off', driftMs: null });
+    if (clearState) this.set({ state: null, status: 'off', driftMs: null, problem: null });
   }
 
   /** Unmount without telling the server (the heartbeat simply lapses). */
@@ -211,22 +234,31 @@ export class JukeboxController {
     this.audio.pause();
     if (this.audio.src) this.audio.src = '';
     this.loadedItem = null;
+    this.endedItem = null;
     this.nudging = false;
   }
 
   // ---- reading the server -------------------------------------------------------------------------
 
   /** Run a call whose answer is the state, measuring the server clock on the way. */
-  private async exchange(call: () => Promise<JukeboxState>): Promise<JukeboxState | null> {
+  private async exchange(
+    call: () => Promise<JukeboxState>,
+    onError?: (e: unknown) => void,
+  ): Promise<JukeboxState | null> {
     const sentMs = this.now();
+    const channel = this.channelId;
     try {
       const s = await call();
+      // The member stopped or moved to another jukebox meanwhile.
+      if (this.channelId !== channel) return null;
       this.clock.add({ serverMs: s.server_now_ms, sentMs, receivedMs: this.now() });
       this.apply(s);
       return s;
-    } catch {
+    } catch (e) {
+      if (this.channelId !== channel) return null;
       // A failed heartbeat or refetch must not silence a track that is playing; the next one tries again.
       if (!this.snap.state) this.set({ status: 'error' });
+      onError?.(e);
       return null;
     }
   }
@@ -252,14 +284,29 @@ export class JukeboxController {
 
   private async heartbeat(): Promise<void> {
     const channel = this.channelId;
-    if (channel) await this.exchange(() => this.api.listen(channel));
+    if (!channel) return;
+    await this.exchange(() => this.api.listen(channel));
+    // A track of unknown length moves on once enough listeners reported its end; say it again, in case the
+    // number needed has dropped.
+    const cur = this.snap.state?.current;
+    if (cur && !cur.duration_ms && this.endedItem === cur.id) await this.report(cur.id);
+  }
+
+  /** Tell the server an item reached its end. */
+  private async report(itemId: string): Promise<void> {
+    const channel = this.channelId;
+    if (channel) await this.exchange(() => this.api.ended(channel, itemId));
   }
 
   /** Run a member action and take the state it answers with. */
   async act(call: (api: JukeboxApi, channelId: string) => Promise<JukeboxState>): Promise<void> {
     const channel = this.channelId;
     if (!channel) return;
-    await this.exchange(() => call(this.api, channel));
+    if (this.snap.problem) this.set({ problem: null });
+    await this.exchange(
+      () => call(this.api, channel),
+      (e) => this.set({ problem: problemOf(e) }),
+    );
   }
 
   // ---- following the schedule ---------------------------------------------------------------------
@@ -292,7 +339,7 @@ export class JukeboxController {
     }
     if (this.loadedItem !== cur.id) {
       void this.load(cur.id);
-    } else if (this.audio.paused) {
+    } else if (this.audio.paused && this.endedItem !== cur.id) {
       void this.begin();
     }
   }
@@ -302,6 +349,7 @@ export class JukeboxController {
     if (!channel) return;
     const seq = ++this.loadSeq;
     this.loadedItem = itemId;
+    this.endedItem = null;
     this.overrunAsked = null;
     this.nudging = false;
     this.audio.pause();
@@ -356,7 +404,7 @@ export class JukeboxController {
     const len = s.current.duration_ms;
     if (len && expected > len + OVERRUN_MS && this.overrunAsked !== s.current.id) {
       this.overrunAsked = s.current.id;
-      void this.act((api, c) => api.ended(c, s.current!.id));
+      void this.report(s.current.id);
       return;
     }
     if (this.snap.status !== 'playing' || this.audio.paused) return;
@@ -390,6 +438,7 @@ export class JukeboxController {
   onElementEnded = (): void => {
     const cur = this.snap.state?.current;
     if (!cur) return;
-    void this.act((api, c) => api.ended(c, cur.id));
+    this.endedItem = cur.id;
+    void this.report(cur.id);
   };
 }

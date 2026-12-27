@@ -2,6 +2,8 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { axeViolations } from '../../../../../../packages/ui/src/test-axe';
+import { ApiError } from '../../../api/client';
+import { useVoiceSession } from '../../session';
 import { JukeboxStrip } from '../JukeboxStrip';
 import type { JukeboxApi, JukeboxState } from '../types';
 
@@ -50,6 +52,51 @@ describe('JukeboxStrip', () => {
     expect(screen.getByText('Next one – Band')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Vote to skip \(1\/2\)/ })).toBeTruthy();
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it('goes on playing for a member in the call when the strip is gone, until the call ends', async () => {
+    const a = api();
+    useVoiceSession.setState({ channelId: '9', status: 'connected' });
+    const view = render(<JukeboxStrip channelId="9" meId="1" api={a} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Listen along' }));
+    await screen.findByTestId('jukebox-now');
+    view.unmount();
+    expect(a.leave).not.toHaveBeenCalled();
+    useVoiceSession.setState({ channelId: null, status: 'idle' });
+    expect(a.leave).toHaveBeenCalledWith('9');
+  });
+
+  it('stops with the strip for a listener who is not in the call', async () => {
+    const a = api();
+    const view = render(<JukeboxStrip channelId="9" meId="1" api={a} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Listen along' }));
+    await screen.findByTestId('jukebox-now');
+    view.unmount();
+    expect(a.leave).toHaveBeenCalledWith('9');
+  });
+
+  it('says why an action was refused and offers Remove only for your own tracks', async () => {
+    const theirs: JukeboxState = {
+      ...base,
+      can_control: false,
+      queue: [
+        { id: '2', state: 'queued', playable: true, title: 'Mine', added_by: '1' },
+        { id: '3', state: 'queued', playable: true, title: 'Theirs', added_by: '2' },
+      ],
+    };
+    const a = {
+      ...api(),
+      listen: vi.fn(async () => theirs),
+      voteSkip: vi.fn(async () => {
+        throw new ApiError(403, 'Missing Permissions');
+      }),
+    } as unknown as JukeboxApi;
+    render(<JukeboxStrip channelId="9" meId="1" api={a} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Listen along' }));
+    await userEvent.click(await screen.findByRole('button', { name: /Vote to skip/ }));
+    expect((await screen.findByRole('alert')).textContent).toBe('You are not allowed to do that.');
+    expect(screen.getByRole('button', { name: /Mine/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Theirs/ })).toBeNull();
   });
 
   it('votes to skip through the api', async () => {

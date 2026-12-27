@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { useT } from '../../i18n';
 import { clock } from '../../watchparty/sync';
 import { httpJukeboxApi } from './api';
-import type { JukeboxController, JukeboxStatus } from './controller';
+import type { JukeboxController, JukeboxProblem, JukeboxStatus } from './controller';
 import { MusicControls } from './MusicControls';
 import { useJukebox } from './useJukebox';
 import type { JukeboxApi, JukeboxItem, JukeboxState, LibraryTrack } from './types';
@@ -23,6 +23,13 @@ const STATUS_KEY = {
   error: 'lounge.jukebox.status.error',
 } as const satisfies Record<JukeboxStatus, string>;
 
+const PROBLEM_KEY = {
+  queueFull: 'lounge.jukebox.problem.queueFull',
+  memberQueueFull: 'lounge.jukebox.problem.memberQueueFull',
+  notAllowed: 'lounge.jukebox.problem.notAllowed',
+  failed: 'lounge.jukebox.problem.failed',
+} as const satisfies Record<JukeboxProblem, string>;
+
 export function JukeboxStrip({
   channelId,
   meId,
@@ -34,7 +41,7 @@ export function JukeboxStrip({
   api?: JukeboxApi;
 }) {
   const t = useT();
-  const { snapshot, controller, audioRef } = useJukebox(api);
+  const { snapshot, controller } = useJukebox(channelId, api);
   const [adding, setAdding] = useState(false);
   const [, setTick] = useState(0);
   const listening = snapshot.status !== 'off';
@@ -55,7 +62,6 @@ export function JukeboxStrip({
       aria-label={t('lounge.jukebox.label')}
       data-status={snapshot.status}
     >
-      <audio ref={audioRef} className="jb-audio" data-testid="jukebox-audio" preload="auto" />
       <div className="jb-head">
         <Icon name="headphones" size={20} />
         <strong>{t('lounge.jukebox.title')}</strong>
@@ -76,6 +82,11 @@ export function JukeboxStrip({
           </Button>
         )}
       </div>
+      {snapshot.problem ? (
+        <p className="jb-muted" role="alert">
+          {t(PROBLEM_KEY[snapshot.problem])}
+        </p>
+      ) : null}
       <MusicControls />
       {listening && s && controller ? (
         <Body
@@ -209,16 +220,18 @@ function Body({
           {s.queue.map((it) => (
             <li key={it.id} className="jb-row">
               <span>{it.playable ? itemLabel(it) : t('lounge.jukebox.notShared')}</span>
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-label={t('lounge.jukebox.remove', {
-                  title: it.playable ? itemLabel(it) : t('lounge.jukebox.notShared'),
-                })}
-                onClick={() => void controller.act((a, c) => a.remove(c, it.id))}
-              >
-                <Icon name="close" size={16} />
-              </Button>
+              {s.can_control || it.added_by === meId ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={t('lounge.jukebox.remove', {
+                    title: it.playable ? itemLabel(it) : t('lounge.jukebox.notShared'),
+                  })}
+                  onClick={() => void controller.act((a, c) => a.remove(c, it.id))}
+                >
+                  <Icon name="close" size={16} />
+                </Button>
+              ) : null}
             </li>
           ))}
         </ol>
