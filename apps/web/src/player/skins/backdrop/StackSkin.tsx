@@ -56,6 +56,7 @@ import {
   usePlayerStore,
 } from '../../store';
 import { Art, BackdropFrame, LedMeter } from './frame';
+import { isIosDevice } from '../../platform';
 import { EqSwitch, IconEject, LibraryButton, ShuffleButton, useQueueCount } from './parts';
 import './stack.css';
 
@@ -231,16 +232,19 @@ function MainWindow() {
           </div>
           <div className="ss-mid">
             <VolumeControl className="ss-tiny ss-tiny-vol" />
-            <button
-              type="button"
-              className="ss-toggle"
-              aria-pressed={wins.eq}
-              aria-label={t('player.skinx.stack.eqWindow')}
-              onClick={() => setWindow('eq', !wins.eq)}
-            >
-              <span className="ss-led" aria-hidden="true" />
-              {t('player.skinx.stack.eq')}
-            </button>
+            {/* D-1077: iPhone and iPad have no equaliser. */}
+            {!isIosDevice() && (
+              <button
+                type="button"
+                className="ss-toggle"
+                aria-pressed={wins.eq}
+                aria-label={t('player.skinx.stack.eqWindow')}
+                onClick={() => setWindow('eq', !wins.eq)}
+              >
+                <span className="ss-led" aria-hidden="true" />
+                {t('player.skinx.stack.eq')}
+              </button>
+            )}
             <button
               type="button"
               className="ss-toggle"
@@ -541,7 +545,7 @@ export function StackSkin() {
   return (
     <BackdropFrame skin="stack" scheme="dark">
       <MainWindow />
-      {wins.eq && <EqWindow />}
+      {wins.eq && !isIosDevice() && <EqWindow />}
       {wins.pl && <PlaylistWindow />}
     </BackdropFrame>
   );

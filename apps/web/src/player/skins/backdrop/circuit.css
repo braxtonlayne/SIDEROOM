@@ -1882,3 +1882,23 @@
     min-block-size: 2.75rem;
   }
 }
+
+/* ---- D-1077, iPhone and iPad: no spectrum or knobs panel; the transport and meters panels take their room ---- */
+.nc-grid[data-ios] {
+  grid-template-areas:
+    'cover deck  deck  radar'
+    'pads  trans fader hazA'
+    'pads  trans fader meters'
+    'table table fader meters';
+}
+@container (max-width: 44rem) {
+  .nc-grid[data-ios] {
+    grid-template-areas:
+      'deck   deck'
+      'trans  trans'
+      'pads   pads'
+      'fader  fader'
+      'meters meters'
+      'table  table';
+  }
+}

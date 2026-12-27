@@ -4,6 +4,7 @@ import { useT } from '../i18n';
 import { useReducedMotionPref } from '../settings/user/gifAutoplay';
 import { activeGraph } from './engine';
 import { readLevel } from './graph';
+import { isIosDevice } from './platform';
 import {
   clear,
   currentTrack,
@@ -356,6 +357,8 @@ export function VuBar() {
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [playing, reduced]);
+  // D-1077: there is no Web Audio graph on iPhone and iPad, so there is no level to show.
+  if (isIosDevice()) return null;
   return (
     <span className="sr-ply-vu" aria-hidden="true" data-testid="player-vu">
       {Array.from({ length: VU_SEGMENTS }, (_, i) => (
