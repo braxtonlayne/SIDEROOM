@@ -216,10 +216,20 @@ impl Playback {
                 Ok(moved(s))
             }
             Command::Ended => {
-                let Some(d) = self.duration_ms else {
+                if self.live {
                     return Err(StateError::NotAtEnd);
+                }
+                let Some(d) = self.duration_ms else {
+                    // Unknown length: the caller has checked that the reporter may control playback.
+                    if !self.playing && !self.auto_paused {
+                        return Ok(unchanged);
+                    }
+                    let mut s = self.rebased(now_ms);
+                    s.playing = false;
+                    s.auto_paused = false;
+                    return Ok(moved(s));
                 };
-                if self.live || self.position_at(now_ms) < d - END_TOLERANCE_MS {
+                if self.position_at(now_ms) < d - END_TOLERANCE_MS {
                     return Err(StateError::NotAtEnd);
                 }
                 if !self.playing && self.position_ms >= d {

@@ -89,6 +89,14 @@ impl PartyService {
         let now = self.now();
         let state = row.playback();
         state.check_version(input.expected_version, now)?;
+        // With no known length the position proves nothing (MRS-1): only someone who controls playback may say
+        // the media ended, and only about the version they saw, so two reports cannot skip two queue entries.
+        let unmeasured = cmd == Command::Ended && !row.live && row.duration_ms.is_none();
+        if unmeasured
+            && (input.expected_version.is_none() || !rules::allowed(row.shared_control, standing))
+        {
+            return Err(PartyError::Forbidden);
+        }
         let applied = match state.apply(cmd, now) {
             Ok(a) => a,
             // A stale `ended` (someone already advanced) is not an error worth a 400.
@@ -179,12 +187,22 @@ impl PartyService {
                 live: false,
             },
             None => {
+                // A server's Live TV channel plays only in that server's party, so the gate needs to know it.
+                let guild = if input.tv_channel_id.is_some() {
+                    let mut c = self.inner.pool.acquire().await?;
+                    store::get_party(&mut c, id, false)
+                        .await?
+                        .and_then(|r| r.guild_id)
+                } else {
+                    None
+                };
                 self.resolve_media(
                     v,
                     input.title_id,
                     input.tv_channel_id,
                     input.episode_id,
                     input.variant_id,
+                    guild,
                 )
                 .await?
             }
@@ -519,9 +537,10 @@ impl PartyService {
                     first.media.variant_id,
                 )
                 .await;
-            let Ok(media) = resolved else {
+            let Ok(mut media) = resolved else {
                 continue;
             };
+            self.measure(&mut media).await?;
             self.apply_media(c, row, &media, None, 0, autoplay, actor, notices)
                 .await?;
             notices.push(Notice::Updated {

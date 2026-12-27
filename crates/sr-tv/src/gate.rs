@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use sr_watchparty::{GateError, PlayGate, Resolved};
 
 use crate::error::TvError;
+use crate::model::PoolSource;
 use crate::service::{TuneState, TvService, Viewer};
 
 #[async_trait]
@@ -24,9 +25,20 @@ impl PlayGate for TvService {
         Err(GateError::NotFound)
     }
 
-    async fn resolve_live(&self, adult: bool, channel_id: i64) -> Result<Resolved, GateError> {
+    async fn resolve_live(
+        &self,
+        user: i64,
+        adult: bool,
+        guild: Option<i64>,
+        channel_id: i64,
+    ) -> Result<Resolved, GateError> {
+        // Tuned as the person asking: a server or personal channel answers only those who may watch it.
+        let viewer = Viewer {
+            user_id: user,
+            adult,
+        };
         let tune = self
-            .tune(Viewer { user_id: 0, adult }, channel_id)
+            .tune(viewer, channel_id)
             .await
             .map_err(|e| match e {
                 TvError::AgeConfirmationRequired => GateError::AgeConfirmationRequired,
@@ -39,6 +51,12 @@ impl PlayGate for TvService {
             .channel(channel_id)
             .await
             .map_err(|_| GateError::NotFound)?;
+        // The party card names the channel to everybody who sees it, so a server's channel stays in its server.
+        if let PoolSource::Guild { guild_id } = channel.pool
+            && guild != Some(guild_id)
+        {
+            return Err(GateError::NotFound);
+        }
         let on_now = tune.current.as_ref();
         Ok(Resolved {
             title_id: channel_id,
