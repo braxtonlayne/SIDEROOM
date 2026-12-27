@@ -62,6 +62,8 @@ describe('the public profile surface (PRF-PRO-001)', () => {
     );
     expect(screen.getByText('Bob')).toBeInTheDocument();
     expect(screen.getByText('hello')).toBeInTheDocument();
+    // The wrapper that stretches the profile's background over the window.
+    expect(document.querySelector('main.pp-public > .pp-root')).not.toBeNull();
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
