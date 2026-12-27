@@ -198,6 +198,15 @@ impl SubmissionRepository for MemoryReviewRepo {
         Ok(Some(out))
     }
 
+    async fn touch(&self, submission: i64) -> ReviewResult<()> {
+        let mut g = self.lock();
+        let now = g.now_ms;
+        if let Some(s) = g.subs.get_mut(&submission) {
+            s.updated_at_ms = now;
+        }
+        Ok(())
+    }
+
     async fn add_event(&self, submission: i64, e: &NewEvent) -> ReviewResult<SubmissionEvent> {
         Ok(push_event(&mut self.lock(), submission, e))
     }
@@ -707,16 +716,20 @@ impl SubmissionRepository for MemoryReviewRepo {
 
     async fn rejected_unpurged(
         &self,
-        decided_before_ms: i64,
+        before_ms: i64,
         limit: u32,
     ) -> ReviewResult<Vec<Submission>> {
+        let ended = |s: &Submission| match s.state {
+            SubmissionState::Rejected => s.decided_at_ms,
+            SubmissionState::Withdrawn => Some(s.updated_at_ms),
+            _ => None,
+        };
         let g = self.lock();
         let mut out: Vec<Submission> = g
             .subs
             .values()
             .filter(|s| {
-                s.state == SubmissionState::Rejected
-                    && s.decided_at_ms.is_some_and(|d| d < decided_before_ms)
+                ended(s).is_some_and(|at| at < before_ms)
                     && !g
                         .events
                         .iter()
@@ -724,7 +737,7 @@ impl SubmissionRepository for MemoryReviewRepo {
             })
             .cloned()
             .collect();
-        out.sort_by_key(|s| (s.decided_at_ms, s.id));
+        out.sort_by_key(|s| (ended(s), s.id));
         out.truncate(limit as usize);
         Ok(out)
     }

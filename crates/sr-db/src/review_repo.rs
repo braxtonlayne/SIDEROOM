@@ -325,6 +325,15 @@ impl SubmissionRepository for PgReviewRepo {
         insert_event(&mut c, submission, e).await
     }
 
+    async fn touch(&self, submission: i64) -> ReviewResult<()> {
+        sqlx::query("UPDATE submissions SET updated_at = now() WHERE id = $1")
+            .bind(submission)
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+
     async fn events(&self, submission: i64) -> ReviewResult<Vec<SubmissionEvent>> {
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {} FROM submission_events WHERE submission_id = $1 ORDER BY id",
@@ -864,18 +873,24 @@ impl SubmissionRepository for PgReviewRepo {
 
     async fn rejected_unpurged(
         &self,
-        decided_before_ms: i64,
+        before_ms: i64,
         limit: u32,
     ) -> ReviewResult<Vec<Submission>> {
+        // A withdrawn submission's decided_at (if any) is older than its withdrawal, so it is
+        // dated by updated_at, which the withdrawal set.
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {} FROM submissions s WHERE s.state = 'rejected' AND s.hold_id IS NULL \
-               AND s.decided_at < to_timestamp($1) \
+            "SELECT {} FROM submissions s WHERE s.state IN ('rejected', 'withdrawn') \
+               AND s.hold_id IS NULL \
+               AND (CASE WHEN s.state = 'rejected' THEN s.decided_at ELSE s.updated_at END) \
+                   < to_timestamp($1) \
                AND NOT EXISTS (SELECT 1 FROM submission_events e \
                                WHERE e.submission_id = s.id AND e.kind = 'purged') \
-             ORDER BY s.decided_at, s.id LIMIT $2",
+             ORDER BY (CASE WHEN s.state = 'rejected' THEN s.decided_at ELSE s.updated_at END), \
+                      s.id \
+             LIMIT $2",
             sub_cols()
         )))
-        .bind(ts(decided_before_ms))
+        .bind(ts(before_ms))
         .bind(i64::from(limit))
         .fetch_all(&self.pool)
         .await

@@ -227,12 +227,13 @@ pub trait SubmissionRepository: Send + Sync {
     /// Drafts whose last activity (record change or timeline event other than a stale
     /// warning) is before `idle_before_ms`, oldest first.
     async fn idle_drafts(&self, idle_before_ms: i64, limit: u32) -> ReviewResult<Vec<Submission>>;
-    /// Rejected submissions decided before `decided_before_ms` that were not purged yet.
-    async fn rejected_unpurged(
-        &self,
-        decided_before_ms: i64,
-        limit: u32,
-    ) -> ReviewResult<Vec<Submission>>;
+    /// Count this moment as activity of the submission (its `updated_at`), so the stale-draft
+    /// sweep sees content work that writes no timeline event.
+    async fn touch(&self, submission: i64) -> ReviewResult<()>;
+    /// Submissions rejected (by decision time) or withdrawn (by withdrawal time) before
+    /// `before_ms` that were not purged yet and are under no hold (D-1066).
+    async fn rejected_unpurged(&self, before_ms: i64, limit: u32)
+    -> ReviewResult<Vec<Submission>>;
     /// When the latest event of `kind` was recorded.
     async fn last_event_ms(&self, submission: i64, kind: &str) -> ReviewResult<Option<i64>>;
 }
