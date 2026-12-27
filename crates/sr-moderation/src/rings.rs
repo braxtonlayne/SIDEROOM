@@ -154,6 +154,7 @@ impl Moderation {
         require_staff(who, P::MANAGE_CASES, "MANAGE_CASES")?;
         let reason = rules::reason(Some(reason))?;
         let mut tx = self.pool.begin().await?;
+        crate::holds::lock_holds(&mut tx).await?;
         let case = load(&mut tx, who, case_id, Access::Manage, true).await?;
         let (TargetKind::StatusRing, Some(ring)) =
             (case.summary.target_kind, case.summary.target_id)

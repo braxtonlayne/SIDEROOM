@@ -12,7 +12,8 @@
 //! * Expiry is hard: [`UserFeatures::expire_rings`] deletes the row and queues its object (and the evidence copy)
 //!   in `status_ring_purge`; [`UserFeatures::drain_ring_purge`] deletes the objects through a [`RingObjects`] port,
 //!   from the author's own mount or the instance bucket under `rings/`.
-//! * A ring a report froze (`hold_id`) keeps row and object until the hold ends; nobody reads it meanwhile. The
+//! * A ring a report froze (`hold_id`) keeps row and object until the hold ends. A report alone does not hide it:
+//!   it is served until staff remove it from the case (D-1095) or it expires. The
 //!   evidence of a photo or clip on a member's own mount is copied to the instance bucket first
 //!   ([`UserFeatures::copy_held_ring_evidence`]).
 //! * [`ring_audience`] and [`viewer_may_see_a_ring_of`] are the functions the profile page calls for its

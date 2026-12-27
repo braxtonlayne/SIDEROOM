@@ -631,6 +631,7 @@ async fn reset_2fa(pool: &PgPool, cfg: &Config, ids: IdSource, user: &str) -> Re
         .find_by_id(id)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?
+        && !sr_auth::store::is_held_address(&account.email)
         && let Err(e) = mailer(cfg)?
             .send(two_factor_reset(&account.email, &account.locale))
             .await

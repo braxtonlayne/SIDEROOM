@@ -4097,6 +4097,7 @@ fn body_override(method: &str, path: &str) -> Option<&'static str> {
         ("PUT", "/admin/library/chapters/{chapter_id}/pages/{index}") => {
             r#"{"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAHDlN5QAAAABJRU5ErkJggg=="}"#
         }
+        ("POST", "/moderation/cases/{case_id}/ring/remove") => r#"{"reason":"authz matrix"}"#,
         ("POST", "/moderation/cases/{case_id}/holds") => {
             r#"{"kind":"message","id":"{message_id}","reason":"authz matrix"}"#
         }

@@ -995,6 +995,7 @@ POST	/moderation/cases/{case_id}/escalate	authenticated	membership	deny	-	-
 POST	/moderation/cases/{case_id}/holds	authenticated	staff	deny	-	MANAGE_CASES
 POST	/moderation/cases/{case_id}/notes	authenticated	membership	deny	-	-
 POST	/moderation/cases/{case_id}/reopen	authenticated	membership	deny	-	-
+POST	/moderation/cases/{case_id}/ring/remove	authenticated	staff	deny	-	MANAGE_CASES
 POST	/moderation/cases/{case_id}/state	authenticated	membership	deny	-	-
 POST	/moderation/cases/{case_id}/warn	authenticated	staff	deny	-	MANAGE_CASES
 POST	/moderation/dashboard/inbox/dismiss	authenticated	staff	deny	-	MANAGE_CASES
