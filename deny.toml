@@ -28,6 +28,12 @@ ignore = [
   # fixed 0.5.x release; it goes away when those crates move to elliptic-curve 0.14. Review weekly
   # (`cargo tree -i crypto-bigint@0.5.5`) and remove this line as soon as the 0.5 copy leaves the lockfile.
   { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 via elliptic-curve 0.13 (str0m, openmls, sr-push) has no fixed release; 0.7 is updated; review weekly" },
+  # curve25519-dalek 4.1.3: the advisory affects 4.0 to 4.1.3 only when compiled on nightly Rust for a CPU with
+  # AVX-512, and its only fixed line is 5.1.0 and later. SIDE ROOM builds on stable Rust (rust-toolchain.toml and the
+  # Docker images). The 4.x copy comes in through ed25519-dalek 2 and x25519-dalek 2 (openmls, hpke-rs, str0m's DTLS);
+  # our own 5.x copy is updated to 5.1.1. Owner-approved 2026-12-27. Never build a release on nightly while this line
+  # is here, and remove it when those crates move to curve25519-dalek 5.1 (`cargo tree -i curve25519-dalek@4.1.3`).
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 via openmls, hpke-rs and str0m; affects nightly AVX-512 builds only, we build on stable; owner-approved 2026-12-27" },
 ]
 
 [licenses]
