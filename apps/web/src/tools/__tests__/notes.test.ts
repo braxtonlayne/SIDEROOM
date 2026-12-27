@@ -187,6 +187,39 @@ describe('notes store', () => {
     expect(api.rows.size).toBe(2);
   });
 
+  it('text queued or still waiting when a conflict is found goes to the copy, not over it', async () => {
+    const api = fakeServer();
+    const keys = memoryKeys();
+    const one = createNotesStore({ keys, api, uuid });
+    await one.init();
+    await one.setup('queued conflict phrase', ROUNDS);
+    const id = (await one.create('v1'))!;
+    const two = createNotesStore({ keys, api, uuid });
+    await two.init();
+    await two.save(id, 'theirs');
+
+    // The second save is queued behind the first, which finds the conflict.
+    const first = one.save(id, 'mine');
+    const second = one.save(id, 'mine, and more');
+    expect(await first).toBe(true);
+    expect(await second).toBe(true);
+    const original = () => one.getState().notes.find((x) => x.id === id)!;
+    const copy = () => one.getState().notes.find((x) => x.id !== id)!;
+    expect(original()).toMatchObject({ text: 'theirs', replaced: 1, movedTo: copy().id });
+    expect(copy().text).toBe('mine, and more');
+
+    // An editor's timer fires afterwards with text started before the conflict.
+    expect(await one.save(id, 'mine, and more still', 0)).toBe(true);
+    expect(original().text).toBe('theirs');
+    expect(copy().text).toBe('mine, and more still');
+    expect(api.rows.size).toBe(2);
+
+    // Text written after seeing their version saves to the note itself.
+    expect(await one.save(id, 'theirs, edited here', 1)).toBe(true);
+    expect(original()).toMatchObject({ text: 'theirs, edited here', replaced: 1 });
+    expect(api.rows.size).toBe(2);
+  });
+
   it('delete, start over and lock', async () => {
     const api = fakeServer();
     const keys = memoryKeys();

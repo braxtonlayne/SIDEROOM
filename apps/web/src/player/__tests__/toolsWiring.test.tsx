@@ -123,10 +123,10 @@ describe('wireSkinTools', () => {
     act(() => {
       vi.advanceTimersByTime(SKIN_NOTES_SAVE_MS + 10);
     });
-    expect(current.save).toHaveBeenCalledWith('n1', 'Old, then new');
+    expect(current.save).toHaveBeenCalledWith('n1', 'Old, then new', 0);
     fireEvent.change(pad, { target: { value: 'Unsaved tail' } });
     unmount();
-    expect(current.save).toHaveBeenLastCalledWith('n1', 'Unsaved tail');
+    expect(current.save).toHaveBeenLastCalledWith('n1', 'Unsaved tail', 0);
   });
 
   it('creates a note when the scratchpad is empty', async () => {

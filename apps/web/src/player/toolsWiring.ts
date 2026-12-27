@@ -58,6 +58,8 @@ export function useSkinNotes(): SkinNotes {
   const [draft, setDraft] = useState<string | null>(null);
   const pending = useRef<{ text: string; timer: ReturnType<typeof setTimeout> } | null>(null);
   const creating = useRef<Promise<string | null> | null>(null);
+  /** The note and version the draft was started from; a save of the draft names them. */
+  const base = useRef<{ id: string; version: number } | null>(null);
 
   const flush = useCallback(() => {
     const p = pending.current;
@@ -67,7 +69,7 @@ export function useSkinNotes(): SkinNotes {
     const text = p.text;
     const id = chosen.get(store);
     if (id) {
-      void store.save(id, text);
+      void store.save(id, text, base.current?.id === id ? base.current.version : 0);
       return;
     }
     // The scratchpad is empty: the first save creates the note the pad keeps editing. A later save made while
@@ -87,6 +89,25 @@ export function useSkinNotes(): SkinNotes {
   // Save what is still waiting when the pad goes away (a skin change, the player closing).
   useEffect(() => flush, [flush]);
 
+  // Another device's version replaced the note under the draft: the pad follows its own text to the conflict copy.
+  useEffect(() => {
+    const from = base.current;
+    if (!store || !note || draft === null || from?.id !== note.id) return;
+    if (from.version === (note.replaced ?? 0)) return;
+    if (pending.current) clearTimeout(pending.current.timer);
+    pending.current = null;
+    if (note.movedTo) {
+      chosen.set(store, note.movedTo);
+      base.current = { id: note.movedTo, version: 0 };
+      void store.save(note.movedTo, draft, 0);
+      return;
+    }
+    // No copy to move to: the store makes one for this text.
+    void store.save(from.id, draft, from.version);
+    base.current = null;
+    setDraft(null);
+  }, [store, note, draft]);
+
   // Drop the local draft once the store holds the same text (or another note was chosen).
   useEffect(() => {
     if (pending.current === null && draft !== null && note && note.text === draft) setDraft(null);
@@ -94,11 +115,16 @@ export function useSkinNotes(): SkinNotes {
 
   const setText = useCallback(
     (text: string) => {
+      const id = store ? chosen.get(store) : undefined;
+      if (id && (draft === null || base.current?.id !== id)) {
+        const version = store?.getState().notes.find((n) => n.id === id)?.replaced ?? 0;
+        base.current = { id, version };
+      }
       setDraft(text);
       if (pending.current) clearTimeout(pending.current.timer);
       pending.current = { text, timer: setTimeout(flush, SKIN_NOTES_SAVE_MS) };
     },
-    [flush],
+    [store, draft, flush],
   );
 
   if (state.status === 'loading' && store) {
