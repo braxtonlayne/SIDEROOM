@@ -1971,3 +1971,39 @@ fn the_documented_recovery_can_run() {
     assert!(unit_values(&unit, "ExecStartPre")[0].contains("chown -R postgres:postgres"));
     assert!(read("deploy/scripts/prod-smoke.sh").contains("pitr-restore.sh '$base' /recovered/data"));
 }
+
+/// D-1062: the Compose route copies both Garage volumes and never leaves Garage stopped.
+#[test]
+fn the_object_backup_copies_both_volumes_and_always_restarts_garage() {
+    let script = read("deploy/scripts/backup-objects.sh");
+    let at = |s: &str| {
+        script
+            .find(s)
+            .unwrap_or_else(|| panic!("backup-objects.sh lacks {s:?}"))
+    };
+    assert!(at("set SR_BACKUP_REPOSITORY") < at("dc stop garage"));
+    assert!(at("trap start_garage EXIT") < at("dc stop garage"));
+    let c = compose();
+    let mounts = c.services["garage"].section("volumes").join("\n");
+    for v in ["garage-meta", "garage-data"] {
+        assert!(mounts.contains(&format!("{v}:")), "prod.yml has no {v}");
+        at(&format!("${{project}}_{v}"));
+        for page in ["deploy/GO-LIVE.md", "deploy/BACKUP.md"] {
+            assert!(
+                read(page).contains(&format!("sideroom_{v}")),
+                "{page} does not name {v}"
+            );
+        }
+    }
+    assert!(read("deploy/GO-LIVE.md").contains("File uploads are unavailable for a short time while this runs."));
+    let timer = read("deploy/systemd/sideroom-object-backup-compose.timer");
+    assert!(timer.contains("OnCalendar=Sun "), "weekly");
+}
+
+#[test]
+fn go_live_says_what_cinema_uploads_need_and_to_publish_no_aaaa_record() {
+    let page = read("deploy/GO-LIVE.md");
+    assert!(page.contains("Turn on Submissions in Admin > Features"));
+    assert!(page.contains("transcode worker"));
+    assert!(page.contains("Publish no AAAA record"));
+}

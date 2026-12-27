@@ -135,6 +135,47 @@ Both write the same dump format and manifest, and both verify the checksum befor
 
 `.github/workflows/prod-smoke.yml` runs both paths against a freshly installed Compose stack (`deploy/scripts/prod-smoke.sh backups` and `cli-backups`): `backup.sh`, the base backup of the systemd unit, `restore.sh` into a second database (and a refused second restore), `restore-drill.sh`, `wal-drill.sh`, a live WAL segment reaching the archive, then `sr-cli upgrade --dry-run`, `backup`, `restore`, `restore --force` and a refused tampered dump. `wal-drill.sh` itself builds a scratch cluster inside the postgres image; it proves the archive scripts, not the live archive, which the last check covers.
 
+## File uploads on the Compose route, and restoring to a new host
+
+Attachments, avatars and library pages live in two volumes, `sideroom_garage-meta` and `sideroom_garage-data`. A copy of one without the other cannot be restored. The nightly dump does not contain them.
+
+`deploy/scripts/backup-objects.sh` copies both to your own rustic or restic repository. It stops Garage for the copy, so file uploads are unavailable for a short time while it runs, and it always starts Garage again. To turn it on: install rustic or restic on the host, put `SR_BACKUP_REPOSITORY` and `RUSTIC_PASSWORD_FILE` in `/etc/sideroom/backup.env` (mode 0600), initialise the repository once, run the script once by hand as root, then copy `deploy/systemd/sideroom-object-backup-compose.*` to `/etc/systemd/system/` and `systemctl enable --now sideroom-object-backup-compose.timer` (weekly). The repository must be off this machine.
+
+Also keep, off the machine: `deploy/compose/.env.prod` (it holds the secret key; without it the sealed values in the database cannot be read), `deploy/compose/garage/garage.prod.toml`, `/etc/sideroom/server.env` and the secrets folder if you use them, and the dumps with their `.json` manifests.
+
+To restore to a new host:
+
+```
+# 1. Put deploy/ and the web build of the same release in place (GO-LIVE section 3), then your copies of
+#    .env.prod and garage.prod.toml. Do not run install.sh: it would be a new installation.
+cd /opt/sideroom/deploy/compose
+dc="docker compose -f prod.yml --env-file .env.prod"
+$dc create garage
+$dc up -d postgres
+
+# 2. Both Garage volumes, from the same snapshot, while Garage is not running. The snapshot keeps full paths.
+restic -r <repo> restore latest --tag sideroom-objects --target /restore
+for v in sideroom_garage-meta sideroom_garage-data; do
+  to=$(docker volume inspect -f '{{.Mountpoint}}' $v)
+  cp -a /restore/var/lib/docker/volumes/$v/_data/. "$to"/
+done
+
+# 3. The database: copy the dump and its manifest in, start from an empty database, restore.
+db=$($dc ps -q postgres)
+docker cp sideroom-<stamp>.dump "$db":/var/backups/sideroom/
+docker cp sideroom-<stamp>.dump.json "$db":/var/backups/sideroom/
+$dc exec -T postgres sh -c 'chown postgres:postgres /var/backups/sideroom/sideroom-*.dump*'
+$dc exec -T postgres psql -X -U sideroom -d postgres -c 'drop database sideroom with (force)' -c 'create database sideroom'
+$dc exec -T -u postgres postgres sh -c 'sh /opt/sideroom/scripts/restore.sh /var/backups/sideroom/sideroom-<stamp>.dump postgres://sideroom@/sideroom'
+
+# 4. Migrate, start everything, rebuild the search index.
+$dc run --rm --no-deps --entrypoint /usr/local/bin/sr-cli sr-server migrate
+$dc up -d
+$dc run --rm --no-deps --entrypoint /usr/local/bin/sr-cli sr-server reindex
+```
+
+With rustic the restore is `rustic -r <repo> restore latest /restore` (check the flags of the version you installed). Then sign in and **open an attachment that is older than the backup**. If it opens, the two volumes and the database belong together.
+
 ## Retention
 
 `backup.sh` keeps the newest dump of each of the last 14 days, 8 ISO weeks and 12 months (`SR_BACKUP_KEEP=14,8,12`), and deletes the rest with their manifests. Run it more often than daily and only the newest of each day survives.
