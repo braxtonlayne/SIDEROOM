@@ -785,9 +785,9 @@ fn the_prod_smoke_workflow_calls_things_that_exist() {
     let unit = read("deploy/systemd/sideroom-basebackup.service");
     assert!(
         unit.lines().any(|l| l.starts_with("ExecStart=")
-            && l.contains(" exec -T postgres sh -c \"")
+            && l.contains(" exec -T -u postgres postgres sh -c \"")
             && l.ends_with('"')),
-        "sideroom-basebackup.service keeps the `exec -T postgres sh -c \"...\"` shape prod-smoke.sh parses"
+        "sideroom-basebackup.service keeps the `exec -T -u postgres postgres sh -c \"...\"` shape prod-smoke.sh parses"
     );
     // The systemd stage derives the config template from INSTALL.md section 4.
     let install = read("deploy/INSTALL.md");
@@ -1958,4 +1958,16 @@ fn the_installer_rerun_puts_the_stored_image_back() {
             .any(|l| l.trim() == "SR_IMAGE=$stored_image"),
         "the rerun branch warns but leaves the SR_IMAGE given now in force"
     );
+}
+
+/// The documented point-in-time recovery failed: no env file, and root-owned base backups and target volume.
+#[test]
+fn the_documented_recovery_can_run() {
+    let page = read("deploy/BACKUP.md");
+    assert!(page.contains("dc=\"docker compose -f prod.yml --env-file .env.prod\""));
+    assert!(page.contains("postgres chown postgres:postgres /recovered"));
+    let unit = read("deploy/systemd/sideroom-basebackup.service");
+    assert!(unit_values(&unit, "ExecStart")[0].contains(" exec -T -u postgres postgres "));
+    assert!(unit_values(&unit, "ExecStartPre")[0].contains("chown -R postgres:postgres"));
+    assert!(read("deploy/scripts/prod-smoke.sh").contains("pitr-restore.sh '$base' /recovered/data"));
 }

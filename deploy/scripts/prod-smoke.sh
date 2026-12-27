@@ -223,10 +223,22 @@ stage_backups() {
   log "dump: $dump"
 
   log "2/6 the base backup, with the exact command of deploy/systemd/sideroom-basebackup.service"
-  unit_cmd=$(sed -n 's/^ExecStart=.* exec -T postgres sh -c "\(.*\)"$/\1/p' "$repo/deploy/systemd/sideroom-basebackup.service")
+  unit_cmd=$(sed -n 's/^ExecStart=.* exec -T -u postgres postgres sh -c "\(.*\)"$/\1/p' "$repo/deploy/systemd/sideroom-basebackup.service")
   [ -n "$unit_cmd" ] || die "could not read the command out of sideroom-basebackup.service"
-  dc exec -T postgres sh -c "$unit_cmd"
+  pg_user "$unit_cmd"
   dc exec -T postgres sh -c 'ls /var/backups/sideroom/base/base-*/backup.json' >/dev/null || die "no base backup was written"
+
+  log "2b/6 the point-in-time recovery of deploy/BACKUP.md, from that base backup into a scratch volume"
+  pitr_volume=sideroom_recovered_smoke
+  docker volume rm "$pitr_volume" >/dev/null 2>&1 || true
+  base=$(pg_user 'ls -1d /var/backups/sideroom/base/base-* | sort | tail -n 1' | tr -d '\r')
+  dc run --rm --no-deps -T --user root -v "$pitr_volume:/recovered" postgres chown postgres:postgres /recovered
+  dc run --rm --no-deps -T --user postgres -v "$pitr_volume:/recovered" postgres sh -ec "
+    sh /opt/sideroom/scripts/pitr-restore.sh '$base' /recovered/data /var/lib/postgresql/wal-archive
+    pg_ctl -D /recovered/data -o '-c listen_addresses= -k /tmp' -w -t 120 start
+    psql -X -A -t -v ON_ERROR_STOP=1 -h /tmp -U sideroom -d sideroom -c 'select count(*) from accounts'
+    pg_ctl -D /recovered/data -w stop"
+  docker volume rm "$pitr_volume" >/dev/null
 
   log "3/6 restore.sh into a second database"
   q postgres "drop database if exists sideroom_restored"

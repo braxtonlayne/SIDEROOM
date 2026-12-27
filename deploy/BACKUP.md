@@ -27,16 +27,43 @@ The nightly dump alone gives a recovery point of up to 24 hours. With WAL archiv
 
 Enable the nightly base backup on the host: copy `deploy/systemd/sideroom-basebackup.*` to `/etc/systemd/system/` and `systemctl enable --now sideroom-basebackup.timer`. The unit is for the Compose route only (no host form ships): it runs the script inside the postgres container over the local socket, so no password is involved.
 
-To recover (stop `sr-server` and the old Postgres first):
+To recover, on the Compose route. Every command keeps the old data until you delete it.
 
 ```
-# list base backups; pick the newest one that is older than the moment you want
-docker compose -f deploy/compose/prod.yml run --rm --no-deps --user postgres -v sideroom_recovered:/recovered postgres \
+cd /opt/sideroom/deploy/compose
+dc="docker compose -f prod.yml --env-file .env.prod"
+$dc stop sr-server postgres
+
+# 1. A new, empty volume for the recovered data, owned by postgres.
+$dc run --rm --no-deps --user root -v sideroom_recovered:/recovered postgres chown postgres:postgres /recovered
+
+# 2. List the base backups; pick the newest one that is older than the moment you want.
+$dc run --rm --no-deps --user postgres postgres ls /var/backups/sideroom/base
+
+# 3. Unpack it and write the recovery settings. Omit the time to replay the whole archive.
+$dc run --rm --no-deps --user postgres -v sideroom_recovered:/recovered postgres \
   sh /opt/sideroom/scripts/pitr-restore.sh /var/backups/sideroom/base/base-<stamp> /recovered/data \
   /var/lib/postgresql/wal-archive "2026-10-14 09:30:00+00"
+
+# 4. Switch over: set the old data aside in the new volume, then move the recovered data into the database volume.
+$dc run --rm --no-deps --user root -v sideroom_recovered:/recovered postgres sh -ec '
+  mkdir /recovered/old
+  cp -a /var/lib/postgresql/data/. /recovered/old/
+  find /var/lib/postgresql/data -mindepth 1 -delete
+  cp -a /recovered/data/. /var/lib/postgresql/data/'
+
+# 5. Start Postgres. It replays the archive (the postgres service has both mounts the recovery needs) and
+#    promotes itself at the target, on a new timeline. Wait for "database system is ready to accept connections",
+#    check the data, then start the server and rebuild the search index.
+$dc up -d postgres
+$dc logs -f postgres
+$dc up -d sr-server
+$dc run --rm --no-deps --entrypoint /usr/local/bin/sr-cli sr-server reindex
 ```
 
-then start a Postgres on that data directory (`pg_ctl -D <dir> start`, or point a fresh container at the volume), check the data, and switch `sr-server` over. Omit the time to replay the whole archive. The recovered server promotes itself at the target and continues on a new timeline. The base backups and the archive live on the same host as the database: copy both off the machine (rustic or restic over the `pg-backups` and `wal-archive` volumes) or a dead disk takes the backups with it.
+Then take a new base backup (`systemctl start sideroom-basebackup.service`). Once you no longer need the old data, `docker volume rm sideroom_recovered`. Base backups taken by a unit file from before this release belong to root: copy the new `sideroom-basebackup.service` and start it once, which hands them to postgres. On the plain-binary route run `pitr-restore.sh` as the Postgres user into an empty directory and start that directory with `pg_ctl`.
+
+The base backups and the archive live on the same host as the database: copy both off the machine (rustic or restic over the `pg-backups` and `wal-archive` volumes) or a dead disk takes the backups with it.
 
 `wal-drill.sh` runs weekly in `.github/workflows/backup-drill.yml` (job `wal-drill`) and by hand with the Postgres 17 binaries on `PATH`: `deploy/scripts/wal-drill.sh`.
 
