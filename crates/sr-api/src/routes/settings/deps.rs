@@ -9,11 +9,12 @@ use super::repo::DynRepo;
 use super::timeout::{MemberTimeouter, UnwiredMemberTimeouter};
 use crate::{AuthKind, error::ApiResult};
 use crate::{HttpError, Principal};
-use sr_chat::perms::{channel_permissions, guild_permissions};
-use sr_chat::repo::{ChatRepository, UserSummary};
+use sr_chat::perms::guild_permissions;
+use sr_chat::repo::{ChannelRepository, ChatRepository, RepoResult, UserSummary};
 use sr_chat::settings::SettingsError;
 use sr_chat::settings::SettingsService;
 use sr_chat::settings::repo::SettingsRepository;
+use sr_chat::threads::access::guild_channel_permissions;
 use sr_chat::{Channel, ChatError, Guild, Member, RepoError, Role};
 use sr_core::permissions::Permissions;
 use sr_core::{ApiError, ChannelId, Clock, ErrorCode, GuildId, SnowflakeGenerator, UserId};
@@ -213,14 +214,16 @@ impl SettingsDeps {
             .ok_or(ErrorCode::UnknownChannel)?;
         let gid = ch.guild_id.ok_or(ErrorCode::CannotExecuteOnDm)?;
         let guild = self.guild_access(user, gid).await?;
-        let overwrites = self.chat.get_overwrites(channel).await.map_err(re)?;
-        let perms = channel_permissions(
+        let perms = permissions_in(
+            &*self.chat,
             &guild.guild,
             &guild.member,
             &guild.roles,
-            &overwrites,
+            &ch,
             self.now_ms(),
-        );
+        )
+        .await
+        .map_err(re)?;
         if !perms.has(Permissions::VIEW_CHANNEL) {
             return Err(ErrorCode::MissingAccess.into());
         }
@@ -245,6 +248,29 @@ impl SettingsDeps {
         let found = self.chat.users(&ids).await.map_err(re)?;
         Ok(found.into_iter().map(|u| (u.id, u)).collect())
     }
+}
+
+/// `member`'s permissions in a guild `channel`, thread aware (row 85b): a thread takes its parent's overwrites
+/// and a private one needs membership or `MANAGE_THREADS`. A thread whose parent is gone, or is another
+/// server's, grants nothing; a failed read is an error. Any other channel is judged by its own overwrites.
+pub(crate) async fn permissions_in<R: ChannelRepository + ?Sized>(
+    repo: &R,
+    guild: &Guild,
+    member: &Member,
+    roles: &[Role],
+    channel: &Channel,
+    now_ms: i64,
+) -> RepoResult<Permissions> {
+    if channel.kind.is_thread()
+        && let Some(parent) = channel.parent_id
+        && repo
+            .get_channel(parent)
+            .await?
+            .is_none_or(|p| p.guild_id != channel.guild_id)
+    {
+        return Ok(Permissions::empty());
+    }
+    guild_channel_permissions(repo, guild, member, roles, channel, now_ms).await
 }
 
 /// Map a repository failure to a logged 500.
@@ -350,5 +376,93 @@ mod tests {
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(percent_decode("%zz"), "%zz");
         assert_eq!(percent_decode("%F0%9F%91%8D"), "\u{1F44D}");
+    }
+}
+
+#[cfg(test)]
+mod thread_access_tests {
+    use super::*;
+    use sr_chat::ChannelType;
+    use sr_chat::guild_rules::plan_new_guild;
+    use sr_chat::memory::MemoryBackend;
+    use sr_chat::repo::{ChannelRepository as _, GuildRepository as _};
+    use sr_chat::settings::memory::MemorySettingsRepo;
+    use sr_chat::threads::model::ThreadMember;
+    use sr_core::ManualClock;
+    use sr_core::permissions::{Overwrite, OverwriteKind};
+    use sr_storage::ObjectStoreStorage;
+
+    /// Row 85b: a thread id is judged like its parent channel, a private thread also by membership.
+    #[tokio::test]
+    async fn a_thread_is_open_only_to_those_its_parent_and_kind_let_in() {
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(1_800_000_000_000));
+        let backend = MemoryBackend::new();
+        let ids = SnowflakeGenerator::new(clock.clone(), 9, 9).unwrap();
+        let bp = plan_new_guild(UserId::new(1), "Club", 0, || ids.generate()).unwrap();
+        let (guild, general) = (bp.guild.id, bp.channels[2].id);
+        backend.insert_guild(&bp).await.unwrap();
+        // A member (a bot is one like any other here) who joined no thread.
+        let member = UserId::new(2);
+        backend.data().members.push(Member {
+            guild_id: guild,
+            user_id: member,
+            nick: None,
+            role_ids: vec![],
+            joined_at_ms: 0,
+            communication_disabled_until_ms: None,
+            pending: false,
+            avatar_key: None,
+            banner_key: None,
+            bio: None,
+            extras: Default::default(),
+        });
+        let hidden = ChannelId::new(ids.generate().get());
+        backend
+            .insert_channel(
+                &Channel::new(hidden, Some(guild), ChannelType::Text),
+                &[Overwrite {
+                    id: guild.snowflake(),
+                    kind: OverwriteKind::Role,
+                    allow: Permissions::empty(),
+                    deny: Permissions::VIEW_CHANNEL,
+                }],
+            )
+            .await
+            .unwrap();
+        let mut threads = Vec::new();
+        for (kind, parent) in [
+            (ChannelType::PublicThread, general),
+            (ChannelType::PrivateThread, general),
+            (ChannelType::PublicThread, hidden),
+            // The parent is gone.
+            (ChannelType::PublicThread, ChannelId::new(ids.generate().get())),
+        ] {
+            let id = ChannelId::new(ids.generate().get());
+            let mut t = Channel::new(id, Some(guild), kind);
+            t.parent_id = Some(parent);
+            backend.insert_channel(&t, &[]).await.unwrap();
+            threads.push(id);
+        }
+        let deps = SettingsDeps::new(
+            Arc::new(MemorySettingsRepo::default()),
+            Arc::new(backend.clone()),
+            Arc::new(ObjectStoreStorage::in_memory()),
+            clock,
+            Arc::new(|| 7),
+            1,
+            5,
+        )
+        .unwrap();
+        assert!(deps.channel_access(member, threads[0]).await.is_ok());
+        for t in &threads[1..] {
+            assert!(deps.channel_access(member, *t).await.is_err(), "{t:?}");
+        }
+        backend.data().thread_members.push(ThreadMember {
+            thread_id: threads[1],
+            user_id: member,
+            joined_at_ms: 0,
+            flags: 0,
+        });
+        assert!(deps.channel_access(member, threads[1]).await.is_ok());
     }
 }

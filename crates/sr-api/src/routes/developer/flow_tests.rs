@@ -1611,6 +1611,70 @@ async fn interactions_take_only_what_the_bot_offered() {
     assert_eq!((s, code_of(&v)), (StatusCode::FORBIDDEN, 50013), "{v}");
 }
 
+/// Row 85b: the bot routes judge a thread like its parent, and a private one by membership too.
+#[tokio::test]
+async fn a_thread_id_opens_nothing_its_parent_or_membership_does_not() {
+    use sr_chat::{Channel, ChannelType, threads::model::ThreadMember};
+    use sr_core::{ChannelId, UserId};
+    let f = fx().await;
+    let (public, private, under_hidden, hidden) = (
+        ChannelId::new(9_000_001),
+        ChannelId::new(9_000_002),
+        ChannelId::new(9_000_003),
+        ChannelId::new(9_000_004),
+    );
+    {
+        let mut data = f.e.backend.data();
+        for (id, kind, parent) in [
+            (public, ChannelType::PublicThread, f.e.ch),
+            (private, ChannelType::PrivateThread, f.e.ch),
+            (under_hidden, ChannelType::PublicThread, hidden),
+        ] {
+            let mut t = Channel::new(id, Some(f.e.guild), kind);
+            t.parent_id = Some(parent);
+            data.channels.insert(id, t);
+        }
+        data.channels.insert(
+            hidden,
+            Channel::new(hidden, Some(f.e.guild), ChannelType::Text),
+        );
+        data.overwrites.insert(
+            hidden,
+            vec![sr_core::permissions::Overwrite {
+                id: f.e.guild.snowflake(),
+                kind: sr_core::permissions::OverwriteKind::Role,
+                allow: Permissions::empty(),
+                deny: Permissions::VIEW_CHANNEL,
+            }],
+        );
+    }
+    let index = |c: ChannelId| format!("/channels/{}/application-commands", c.get());
+    let (s, _) = f.e.get(Who::Session(BOB), &index(public)).await;
+    assert_eq!(s, StatusCode::OK);
+    for c in [private, under_hidden] {
+        let (s, v) = f.e.get(Who::Session(BOB), &index(c)).await;
+        assert_eq!((s, code_of(&v)), (StatusCode::NOT_FOUND, 10003), "{v}");
+        let mut body = f.invoke_body("x");
+        body["channel_id"] = json!(c.get().to_string());
+        let (s, _) = f.e.post(Who::Session(BOB), "/interactions", body).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+    f.e.backend.data().thread_members.push(ThreadMember {
+        thread_id: private,
+        user_id: UserId::new(BOB as u64),
+        joined_at_ms: 0,
+        flags: 0,
+    });
+    // BOB is in the thread, the bot is not: it has no permissions there.
+    let mut bot_events = f.e.user_events(f.bot.parse().unwrap());
+    let mut body = f.invoke_body("x");
+    body["channel_id"] = json!(private.get().to_string());
+    let (s, v) = f.e.post(Who::Session(BOB), "/interactions", body).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let ev = next_named(&mut bot_events, "INTERACTION_CREATE").await;
+    assert_eq!(ev["app_permissions"], "0");
+}
+
 #[tokio::test]
 async fn responses_with_secrets_are_not_cacheable() {
     let e = env().await;

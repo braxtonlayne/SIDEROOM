@@ -953,25 +953,7 @@ pub async fn send(
         .await?;
     let gid = ca.channel.guild_id.ok_or_else(not_found)?;
     let module = gate(&gf.ctx.settings, gid).await?;
-    // `channel_access` reads the channel's own overwrites, and a thread has none.
-    let perms = if ca.channel.kind.is_thread() {
-        guild_channel_permissions(
-            &*settings.chat,
-            &ca.guild.guild,
-            &ca.guild.member,
-            &ca.guild.roles,
-            &ca.channel,
-            settings.now_ms(),
-        )
-        .await
-        .map_err(|e| internal("thread permissions", e.0))?
-    } else {
-        ca.perms
-    };
-    if !perms.contains(Permissions::VIEW_CHANNEL) {
-        return Err(ErrorCode::MissingAccess.into());
-    }
-    if !may_send(&module.cfg, &ca.guild, Some(perms)) {
+    if !may_send(&module.cfg, &ca.guild, Some(ca.perms)) {
         return Err(ErrorCode::MissingPermissions.into());
     }
     let src = load_source(&*settings.chat, &*sb.messages, gid, channel, message)
@@ -993,7 +975,7 @@ pub async fn send(
     let x = match outcome {
         ArchiveOutcome::Archived(x) | ArchiveOutcome::AlreadyArchived(x) => x,
     };
-    let manages = perms.contains(Permissions::MANAGE_MESSAGES);
+    let manages = ca.perms.contains(Permissions::MANAGE_MESSAGES);
     let mut reach = Reach::new();
     Ok(Json(
         entry_view(&x, &mut reach, &d, me, can_edit_entry(me, &x, manages)).await,

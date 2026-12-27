@@ -96,6 +96,7 @@ use crate::{
     routes::{
         guilds::dto::iso8601,
         messages::error::{MsgError, MsgResult},
+        settings::deps::permissions_in,
     },
     state::AppState,
 };
@@ -107,7 +108,7 @@ use axum::{
 use sr_apps::{AppsError, AppsService, error::FieldProblem};
 use sr_chat::{
     Guild, Member, RepoError, Role,
-    perms::{channel_permissions, guild_permissions},
+    perms::guild_permissions,
     repo::{ChatRepository, UserSummary},
 };
 use sr_core::{ApiError, ChannelId, Clock, ErrorCode, GuildId, Permissions, UserId};
@@ -317,14 +318,16 @@ impl DevDeps {
         let Some(acc) = self.guild_access(user, gid.get() as i64).await? else {
             return Ok(None);
         };
-        let overwrites = self.chat.get_overwrites(ch.id).await.map_err(re)?;
-        let perms = channel_permissions(
+        let perms = permissions_in(
+            &*self.chat,
             &acc.guild,
             &acc.member,
             &acc.roles,
-            &overwrites,
+            &ch,
             self.now_ms(),
-        );
+        )
+        .await
+        .map_err(re)?;
         if !perms.contains(Permissions::VIEW_CHANNEL) {
             return Ok(None);
         }

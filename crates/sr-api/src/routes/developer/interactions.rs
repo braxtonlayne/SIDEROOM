@@ -44,6 +44,7 @@ use sr_chat::{
     message::{Component, Embed},
     message_rules::EditMessageInput,
     repo::MessageRepository,
+    threads::access::overwrite_source,
 };
 use sr_core::{ApiError, ChannelId, ErrorCode, GuildId, MessageId, Permissions, UserId};
 use sr_events::DomainEvent;
@@ -246,10 +247,12 @@ pub async fn create(
         ));
     }
     let roles: Vec<i64> = acc.member.role_ids.iter().map(|r| r.get() as i64).collect();
+    // A thread takes the command permissions of its parent channel.
+    let rules_channel = overwrite_source(&channel).map_or(channel_id, |c| c.get() as i64);
     let invoker = Invoker {
         user_id: p.user_id,
         guild_id: guild,
-        channel_id,
+        channel_id: rules_channel,
         roles: &roles,
         permissions: perms,
     };
@@ -1350,16 +1353,18 @@ pub async fn command_index(
     Path(channel): Path<String>,
 ) -> MsgResult<Json<CommandIndex>> {
     let channel_id = parse_id(&channel, ErrorCode::UnknownChannel)?;
-    let (acc, _channel, perms) = deps
+    let (acc, channel, perms) = deps
         .channel_access(p.user_id, channel_id)
         .await?
         .ok_or(MsgError::Api(ApiError::new(ErrorCode::UnknownChannel)))?;
     let guild = acc.guild.id.get() as i64;
     let roles: Vec<i64> = acc.member.role_ids.iter().map(|r| r.get() as i64).collect();
+    // A thread takes the command permissions of its parent channel.
+    let rules_channel = overwrite_source(&channel).map_or(channel_id, |c| c.get() as i64);
     let invoker = Invoker {
         user_id: p.user_id,
         guild_id: guild,
-        channel_id,
+        channel_id: rules_channel,
         roles: &roles,
         permissions: perms,
     };
