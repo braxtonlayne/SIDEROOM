@@ -23,6 +23,7 @@ import { StudyAreas } from '../study/StudyAreas';
 import { useCurrentLinkInView } from '../study/useCurrentLinkInView';
 import { getMe } from '../settings/user/api';
 import { useOpenUserSettings } from '../settings/user/nav';
+import { ActivityNotice } from '../settings/user/ActivityNotice';
 import { keys } from './api';
 import { SearchOverlay } from './Search';
 
@@ -70,7 +71,12 @@ interface NavItem {
 }
 
 export const NAV: NavItem[] = [
-  { href: '/cinema', label: 'cinema.shell.navDiscover', exact: true },
+  {
+    href: '/cinema',
+    label: 'cinema.shell.navDiscover',
+    exact: true,
+    flag: 'storefrontCategories',
+  },
   { href: '/cinema/movies', label: 'cinema.shell.navMovies', flag: 'storefrontCategories' },
   { href: '/cinema/series', label: 'cinema.shell.navSeries', flag: 'storefrontCategories' },
   {
@@ -276,6 +282,7 @@ export function CinemaShell({ children }: { children?: ReactNode }) {
         onSearch={() => setSearch(true)}
         onMenu={mobile ? () => setDrawer(true) : undefined}
       />
+      <ActivityNotice />
       <main className="cin-main" id="cin-main">
         {children ?? <Outlet />}
       </main>

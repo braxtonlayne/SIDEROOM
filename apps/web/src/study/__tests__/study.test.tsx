@@ -41,6 +41,7 @@ describe('Study switches', () => {
     const gated = NAV.filter((i) => i.flag).map((i) => i.href);
     expect(gated).toEqual(
       expect.arrayContaining([
+        '/cinema',
         '/cinema/movies',
         '/cinema/series',
         '/cinema/anime',

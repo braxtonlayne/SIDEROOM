@@ -61,6 +61,15 @@ describe('cinema chrome', () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it('drops Discover from the nav while the storefront is off: the page only leads to Shelves', async () => {
+    switchStudySurfacesOn(['platform.storefront_categories']);
+    useCinemaApi();
+    renderAt('/cinema/my-list');
+    const nav = await screen.findByRole('navigation', { name: 'Cinema' });
+    expect(within(nav).queryByRole('link', { name: 'Discover' })).toBeNull();
+    expect(within(nav).getByRole('link', { name: 'My list' })).toBeInTheDocument();
+  });
+
   it('the avatar menu lists the cinema destinations', async () => {
     useCinemaApi();
     const user = userEvent.setup();
