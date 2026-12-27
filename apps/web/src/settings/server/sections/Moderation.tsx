@@ -275,6 +275,10 @@ function SafetyFields({
           <Radio key={l.value} value={String(l.value)} label={t(l.label)} description={t(l.hint)} />
         ))}
       </RadioGroup>
+      <p className="ss-sub">{t('settings.moderation.verifyExempt')}</p>
+      {draft.value.verification_level > 0 && (
+        <p className="ss-sub">{t('settings.moderation.verifyMailNote')}</p>
+      )}
       <RadioGroup
         legend={t('settings.moderation.contentFilter')}
         value={String(draft.value.explicit_content_filter)}

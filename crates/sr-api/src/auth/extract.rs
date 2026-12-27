@@ -345,7 +345,10 @@ impl FromRequestParts<AppState> for SessionOnly {
     ) -> Result<Self, Self::Rejection> {
         let p = Principal::resolve(parts, state).await?;
         match p.kind {
-            AuthKind::Session { .. } => Ok(Self(p)),
+            AuthKind::Session { .. } => {
+                restrict(state, parts, &p).await?;
+                Ok(Self(p))
+            }
             AuthKind::Bot { .. } => Err(ErrorCode::BotsCannotUseThisEndpoint.into()),
             AuthKind::Bearer { .. } => Err(ApiError::with_message(
                 ErrorCode::MissingAccess,

@@ -305,7 +305,9 @@ mod tests {
 
 /// MOD-GRD-001: the routes by which a member posts. A timeout or a case freeze in force on the account answers
 /// these with `SrAccountRestricted` (sign-in, reading and appealing stay open). Matched route templates without
-/// the version prefix. D-566 adds crossposting and poll votes. A message edit (`PATCH .../messages/{id}`) is gated
+/// the version prefix. D-566 adds crossposting and poll votes; D-1054 adds creating and editing a scheduled
+/// message, suggestions and status rings. Opening a ticket stays open, because it is how a restricted member
+/// reaches staff, and so does deleting a scheduled message. A message edit (`PATCH .../messages/{id}`) is gated
 /// by its body, in the handler (`Principal::ensure_may_post`), only when it carries new content; an edit of the
 /// flags only and deleting one's own message are never gated.
 pub fn posting_route(method: &Method, pattern: &str) -> bool {
@@ -317,7 +319,12 @@ pub fn posting_route(method: &Method, pattern: &str) -> bool {
                 | "/channels/{channel_id}/threads"
                 | "/channels/{channel_id}/messages/{message_id}/threads"
                 | "/channels/{channel_id}/messages/{message_id}/crosspost"
+                | "/channels/{channel_id}/scheduled-messages"
+                | "/guilds/{guild_id}/suggestions"
+                | "/users/@me/rings"
+                | "/users/@me/rings/media"
         ),
+        Method::PATCH => p == "/users/@me/scheduled-messages/{id}",
         Method::PUT => matches!(
             p,
             "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me"
@@ -371,6 +378,25 @@ mod restriction_tests {
             &Method::PATCH,
             "/channels/{channel_id}/messages/{message_id}"
         ));
+        // D-1054: what else publishes for a member, and what stays open.
+        for p in [
+            "/api/v1/channels/{channel_id}/scheduled-messages",
+            "/api/v1/guilds/{guild_id}/suggestions",
+            "/api/v1/users/@me/rings",
+            "/api/v1/users/@me/rings/media",
+        ] {
+            assert!(posting_route(&Method::POST, p), "{p}");
+        }
+        assert!(posting_route(
+            &Method::PATCH,
+            "/api/v1/users/@me/scheduled-messages/{id}"
+        ));
+        assert!(!posting_route(
+            &Method::DELETE,
+            "/users/@me/scheduled-messages/{id}"
+        ));
+        assert!(!posting_route(&Method::GET, "/guilds/{guild_id}/suggestions"));
+        assert!(!posting_route(&Method::POST, "/guilds/{guild_id}/tickets"));
         assert!(!posting_route(&Method::POST, "/moderation/appeals"));
         assert!(!posting_route(
             &Method::POST,
