@@ -126,7 +126,7 @@ describe('Activity Privacy (#131, #132, #223)', () => {
   it('drops the switches that did nothing and the note that denied sharing', async () => {
     openSettings('activity');
     expect(
-      await screen.findByRole('switch', { name: 'Pause sharing what I watch and read' }),
+      await screen.findByRole('switch', { name: /^Pause sharing what I watch and read/ }),
     ).toBeInTheDocument();
     expect(screen.queryByRole('switch', { name: /as my status|detected activities/ })).toBeNull();
     expect(screen.queryByRole('switch', { name: /live TV/ })).toBeNull();

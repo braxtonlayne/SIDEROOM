@@ -482,7 +482,8 @@ export class RtcVoiceEngine implements VoiceEngine {
         this.socketRetries = 0;
         this.startHeartbeat(d.heartbeat_interval || 13_750);
         this.applyParticipants(d);
-        this.enqueue(() => this.resumeOffer());
+        if (this.offerPending || this.reoffer) this.enqueue(() => this.resumeOffer());
+        else if (this.pc?.connectionState === 'connected') this.setStatus('connected');
         break;
       }
       case VoiceOp.HEARTBEAT_ACK:

@@ -428,7 +428,8 @@ export function MessageList({
   // Read state (Q128): the newest message is on screen when the viewer is at the bottom of the live window,
   // with the tab in front and, on a phone, the chat pane shown. Store-side, acks are throttled to one per
   // second per channel. This is not "Mark as read": it covers only what is loaded and keeps a Mark Unread.
-  const mock = useContext(LoungeDataContext);
+  // Only whether it is there: the mock data is a new object after every action, marking read included.
+  const mock = useContext(LoungeDataContext) !== null;
   const pageVisible = usePageVisible();
   const paneShown = useContext(ChatPaneShown);
   const ackId = lastSent && (atLatest ?? true) ? lastSent.id : undefined;

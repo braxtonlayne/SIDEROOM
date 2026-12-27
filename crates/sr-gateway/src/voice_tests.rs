@@ -1793,7 +1793,9 @@ async fn a_mute_toggle_racing_a_disconnect_does_not_bring_the_member_back() {
         channel: Some(None),
         ..ModPatch::default()
     };
-    e.gw.moderate_voice(u(MOD), G, u(MEMBER), out).await.unwrap();
+    e.gw.moderate_voice(u(MOD), G, u(MEMBER), out)
+        .await
+        .unwrap();
     stall.resume.notify_one();
 
     assert_eq!(a.event("SR_VOICE_ERROR").await["code"], "not_in_voice");

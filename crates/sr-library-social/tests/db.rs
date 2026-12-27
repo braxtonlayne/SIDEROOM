@@ -219,6 +219,13 @@ async fn ratings_aggregate_per_scope() {
     );
     e.befriend(me.user_id, friend.user_id).await;
     e.share_server(&[me.user_id, neighbour.user_id]).await;
+    // A server mate's reading counts only once they share it with everyone (D-229).
+    set_blob(
+        &e,
+        neighbour.user_id,
+        json!({"library": {"share_reading": "everyone"}}),
+    )
+    .await;
     let s = e.series("Berserk", false).await;
 
     assert!(e.svc.rate(me, s, 0).await.is_err());
