@@ -1,6 +1,18 @@
 # Upgrading
 
-Releases are semantic-versioned. Migrations are forward-only and each release must work with the previous release's binary for one version (expand/contract, doc 12 section 6), so a rollback of one version is safe.
+Releases are semantic-versioned. Migrations are forward-only and each release must work with the previous release's binary for one version (expand/contract, doc 12 section 6), so a rollback of one version is safe. **The wave 116 release is an exception: read the next section before you touch anything.**
+
+## Read this first: the wave 116 release (2026-12-26)
+
+**Stop the old server before you migrate, and never run the old and new server together. Do not go back to the old binary on the new schema.** The channels table is renamed behind a view, and the old server does not know about the new hold records: it reaps a deleted server too early (or fails every run on a held message), and its holds can be released in a way that unfreezes other content. So in the routine upgrade below, stop the old server after the backup and before step 6 (`$dc stop sr-server`, or `systemctl stop sr-server`); several servers must all be stopped. To go back, restore the pre-upgrade dump into an empty database (the second case under "Rolling back").
+
+- **Upgrade transcode workers together with the server.** The worker now probes uploads and an older one is never given that job. Videos that failed because the server had no `ffprobe` need "Probe again".
+- **Check each server's existing onboarding questions for powerful roles.** Saving onboarding now needs the right to assign each role it adds, but answers saved earlier are not re-checked.
+- **Withdrawn submissions older than 14 days have their files purged** by the first sweep after the upgrade.
+- **Push subscriptions are cleared** and each row is now tied to a sign-in. Devices register for notifications again by themselves the next time the app is opened; a browser that only subscribes from a click, or one that cleared its site data at sign-out, has to turn them on again.
+- Pending account deletion requests made with the staff button appear in the data request queue.
+- Bridges that mirror a whole Discord server are paused at start unless you set `SR_BRIDGE__ALLOW_WHOLE_SERVER=true`. Leave it unset: that mode has known faults. "Only bridge these" is not affected.
+- An account, a bot included, is now limited to 25 live gateway sessions, so a bot with more than 25 shards cannot connect.
 
 `sr-cli upgrade` does the database half in one command: it compares the database with this release's migrations, refuses a database that is newer than the program or has a failed migration, takes a pre-upgrade backup (`sr-cli backup`, needs `pg_dump`; `--no-backup` skips it) and applies what is pending. `sr-cli upgrade --dry-run` only lists it. Steps 2 and 6 below are that command; the rest stay manual.
 
@@ -30,7 +42,7 @@ dc="docker compose -f prod.yml --env-file .env.prod"
    $dc run --rm --no-deps --entrypoint /usr/local/bin/sr-cli sr-server upgrade --no-backup
    ```
 
-   The old server keeps running during this; the previous binary tolerates the new schema by the one-version rule.
+   The old server keeps running during this; the previous binary tolerates the new schema by the one-version rule (not for the wave 116 release: stop it first, see the top of this page).
 7. Restart: `$dc up -d --force-recreate sr-server` (this also gives it the new web folder) or `systemctl restart sr-server`. The server drains for up to 25 s, then jobs for another 25 s, so allow a minute. The search index is on the `search-index` volume (Compose) or in `/var/lib/sideroom/search` (systemd) and survives an upgrade; an install made before this release kept it inside the old container, so after the first upgrade run `sr-cli reindex` once (it queues the job; the server does the work). With the `monitoring` profile on, also run `$dc up -d prometheus`: Prometheus lives in the server container's network namespace and must follow a recreated server.
 8. Check readiness, the Grafana overview, and the error ratio for ten minutes. Caddy answers `/readyz` with 404 (it lists dependency errors; the shipped `Caddyfile.prod` has a `handle /readyz` block for this), so ask the server itself: `$dc exec sr-server /usr/local/bin/sr-server healthcheck` (exit 0 = ready; `$dc ps` shows the same probe as the container health), or `curl -fsS http://127.0.0.1:8080/readyz` on a plain-binary install. `https://<domain>/healthz` through Caddy must answer too.
 
@@ -38,7 +50,7 @@ dc="docker compose -f prod.yml --env-file .env.prod"
 
 Two cases, in this order of preference.
 
-**The migration ran and the new release is bad.** Roll back the binary and web build to the previous release, and leave the database alone: the previous binary tolerates the new schema by the one-version rule. With Compose, put the old `SR_IMAGE` back in `.env.prod` (and the old deploy files and web build if the release changed them) and run `$dc up -d sr-server`.
+**The migration ran and the new release is bad.** (Never for the wave 116 release: use the second case.) Roll back the binary and web build to the previous release, and leave the database alone: the previous binary tolerates the new schema by the one-version rule. With Compose, put the old `SR_IMAGE` back in `.env.prod` (and the old deploy files and web build if the release changed them) and run `$dc up -d sr-server`.
 
 **The migration itself failed, or the previous binary cannot read the new schema** (a release note will say so; migration 0803 below is one). Go back to the pre-upgrade dump from step 2. Restore it into an *empty* database, not over the upgraded one: `SR_RESTORE_FORCE=1` only drops the objects the dump contains, so tables a newer migration added stay behind and the next upgrade then stops on "already exists". With Compose, using the dump path step 2 printed:
 

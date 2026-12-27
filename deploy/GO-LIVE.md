@@ -82,7 +82,7 @@ Sign in as the Owner (the one-time link printed by `bootstrap` is single use and
 - **Discord row (Compose).** It goes green after the Discord client id is in the server's env file (`/etc/sideroom/server.env`) as `SR_DISCORD__CLIENT_ID`, `SR_DISCORD__CLIENT_SECRET_FILE` is set there to `/run/secrets/sideroom/discord_client_secret`, and the owner has typed the secret into `/etc/sideroom/secrets/discord_client_secret` (owner 65532, mode 0400; OPERATOR.md "Voice (configuration file or environment, not Admin)"), and the server is recreated with `docker compose -f deploy/compose/prod.yml --env-file deploy/compose/.env.prod up -d sr-server`; otherwise mark the row waived.
 - **Done when.** Every row of the checklist (object storage, wallet, limits, second staff member, SMTP, Discord, voice and TURN) is green or consciously waived: limits goes green only after you change a value, and the staff row needs a second appointment. Separately: the storage and email test buttons on Admin > System have been pressed, and the Owner has turned on a second factor.
 
-- **Cinema and Library uploads.** Uploads are off. Turn on Submissions in Admin > Features (`platform.ingest_queues`). Cinema also requires a transcode worker ([TRANSCODER.md](TRANSCODER.md)): without one an uploaded video is never made playable.
+- **Cinema and Library uploads.** Uploads are off. Turn on Submissions in Admin > Features (`platform.ingest_queues`). Cinema also needs a connected transcode worker ([TRANSCODER.md](TRANSCODER.md)): it probes every upload as well as encoding it, so without one an uploaded video waits and is never made playable. `SR_FFPROBE` is optional: set it only to have the server probe with its own ffprobe.
 
 ## 8. Lawyer settings
 
