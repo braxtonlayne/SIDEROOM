@@ -2,6 +2,7 @@
  * Search box helpers (LNG-SRC-004/005/006): filter suggestions for the token being typed, grouping of hits
  * by channel, sort options and the recent-query history. Pure or tiny-state, so they are unit-tested.
  */
+import { SEARCH_HISTORY_KEY } from './drafts';
 
 export type SearchSort = 'new' | 'old' | 'relevant';
 
