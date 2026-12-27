@@ -103,6 +103,7 @@ describe('buildLiveSnapshot', () => {
       createInvite: false,
       moderate: false,
       manageMessages: false,
+      manageThreads: false,
       mentionEveryone: false,
       pinMessages: false,
       createEvents: false,

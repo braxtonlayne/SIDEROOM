@@ -63,6 +63,9 @@ export const PERM = {
   SEND_TTS_MESSAGES: 1n << 12n,
   CREATE_PUBLIC_THREADS: 1n << 35n,
   MANAGE_EVENTS: 1n << 33n,
+  MANAGE_THREADS: 1n << 34n,
+  SEND_MESSAGES_IN_THREADS: 1n << 38n,
+  BYPASS_SLOWMODE: 1n << 52n,
   CREATE_EVENTS: 1n << 44n,
 } as const;
 
@@ -101,6 +104,7 @@ export function toGuildPermissions(base: bigint): GuildPermissions {
     createInvite: has(PERM.CREATE_INSTANT_INVITE),
     moderate: has(PERM.MODERATE_MEMBERS),
     manageMessages: has(PERM.MANAGE_MESSAGES),
+    manageThreads: has(PERM.MANAGE_THREADS),
     mentionEveryone: has(PERM.MENTION_EVERYONE),
     pinMessages: has(PERM.PIN_MESSAGES),
     createEvents: has(PERM.CREATE_EVENTS),
@@ -178,6 +182,9 @@ function permissionsFromBits(bits: bigint): ChannelPermissions {
     createInvite: has(PERM.CREATE_INSTANT_INVITE),
     sendTts: has(PERM.SEND_TTS_MESSAGES),
     createThreads: has(PERM.CREATE_PUBLIC_THREADS),
+    manageThreads: has(PERM.MANAGE_THREADS),
+    sendInThreads: has(PERM.SEND_MESSAGES_IN_THREADS),
+    bypassSlowmode: has(PERM.BYPASS_SLOWMODE),
     connect: has(PERM.CONNECT),
     speak: has(PERM.SPEAK),
     useVad: has(PERM.USE_VAD),
