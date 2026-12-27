@@ -2122,6 +2122,7 @@ async fn discord_sign_in(h: &H, discord_id: &str, next: Option<&str>) -> (String
         discord_id,
         next,
         "sr_oauth_state=; Max-Age=0".into(),
+        "198.51.100.7",
     )
     .await
     .unwrap_or_else(|_| panic!("sign-in failed"));
@@ -2742,7 +2743,8 @@ async fn this_wasnt_me_cancels_a_pending_change() {
         .post("/api/v1/sr/auth/email/cancel", json!({"token": cancel}))
         .send()
         .await;
-    assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["outcome"], "cancelled");
     // The confirmation link no longer works and the address is unchanged.
     let late = h
         .post("/api/v1/sr/auth/verify-email", json!({"token": confirm}))
@@ -2772,7 +2774,7 @@ async fn this_wasnt_me_cancels_a_pending_change() {
 }
 
 #[tokio::test]
-async fn this_wasnt_me_after_completion_revokes_every_session() {
+async fn this_wasnt_me_after_completion_restores_and_revokes_every_session() {
     let h = harness();
     h.add_account(1, "alice", "alice@x.test", AccountState::Active);
     let s = h.login("alice").await;
@@ -2791,12 +2793,6 @@ async fn this_wasnt_me_after_completion_revokes_every_session() {
     assert_eq!(done.status, StatusCode::NO_CONTENT);
     let mails = h.wait_mail(3).await;
     assert_eq!(mails[2].to, "alice@x.test");
-    // The notice sent with the request was superseded by the one sent on completion.
-    let stale = h
-        .post("/api/v1/sr/auth/email/cancel", json!({"token": old_cancel}))
-        .send()
-        .await;
-    assert_eq!(stale.status, StatusCode::BAD_REQUEST);
     let r = h
         .post(
             "/api/v1/sr/auth/email/cancel",
@@ -2804,7 +2800,21 @@ async fn this_wasnt_me_after_completion_revokes_every_session() {
         )
         .send()
         .await;
-    assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["outcome"], "restored");
+    assert_eq!(r.body["email"], "alice@x.test");
+    assert_eq!(h.account(1).email, "alice@x.test");
+    // The address that was taken off is told, and gets no link.
+    let mails = h.wait_mail(4).await;
+    assert_eq!(mails[3].to, "new@x.test");
+    assert!(!mails[3].text.contains("token="));
+    // The notice sent with the request was not voided by the later one; it now finds nothing
+    // left to restore.
+    let older = h
+        .post("/api/v1/sr/auth/email/cancel", json!({"token": old_cancel}))
+        .send()
+        .await;
+    assert_eq!(older.body["outcome"], "signed_out", "{:?}", older.body);
     for session in [&s, &other] {
         assert_eq!(
             h.get("/api/v1/sr/auth/sessions")
@@ -2819,10 +2829,11 @@ async fn this_wasnt_me_after_completion_revokes_every_session() {
         h.store
             .audit_rows()
             .iter()
-            .any(|(_, action, _)| action == "account.email_change_revoked")
+            .any(|(_, action, _)| action == "account.email_restore")
     );
 }
 
+mod history_and_undo;
 mod passkeys;
 
 #[tokio::test]

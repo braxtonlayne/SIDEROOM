@@ -25,6 +25,10 @@ pub enum EmailTokenPurpose {
     /// email change starts or completes (D-167, 7 days). Cancels a pending change,
     /// or revokes every session once the change has completed.
     CancelEmailChange,
+    /// The "This wasn't me" link of a change the member made themself (D-1089, 7 days). Its row
+    /// remembers the address it was sent to: once the account has another address, the link puts
+    /// this one back. Links do not supersede one another.
+    RevertEmailChange,
 }
 
 impl EmailTokenPurpose {
@@ -35,6 +39,7 @@ impl EmailTokenPurpose {
             Self::LoginLink => "sideroom/email-token/login-link/v1",
             Self::ChangeEmail => "sideroom/email-token/change-email/v1",
             Self::CancelEmailChange => "sideroom/email-token/cancel-email-change/v1",
+            Self::RevertEmailChange => "sideroom/email-token/revert-email-change/v1",
         }
     }
 
@@ -44,7 +49,7 @@ impl EmailTokenPurpose {
             Self::VerifyEmail | Self::ChangeEmail => 24 * 3600,
             Self::ResetPassword => 30 * 60,
             Self::LoginLink => 3600,
-            Self::CancelEmailChange => 7 * 24 * 3600,
+            Self::CancelEmailChange | Self::RevertEmailChange => 7 * 24 * 3600,
         }
     }
 }

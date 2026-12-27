@@ -205,6 +205,19 @@ pub async fn reset_2fa(pool: &PgPool, account_id: i64) -> DbResult<Reset2fa> {
 
 /// The same inside the caller's transaction (admin actions record their audit row in it).
 pub async fn reset_2fa_in(tx: &mut sqlx::PgConnection, account_id: i64) -> DbResult<Reset2fa> {
+    // A pending address change does not survive a security reset. The row lock makes a change
+    // request in flight finish first, so its row is seen.
+    sqlx::query("SELECT id FROM accounts WHERE id = $1 FOR UPDATE")
+        .bind(account_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    sqlx::query(
+        "DELETE FROM email_tokens WHERE account_id = $1 \
+         AND purpose = 'change_email'::email_token_purpose AND used_at IS NULL",
+    )
+    .bind(account_id)
+    .execute(&mut *tx)
+    .await?;
     let totp = sqlx::query("DELETE FROM mfa_totp WHERE account_id = $1")
         .bind(account_id)
         .execute(&mut *tx)

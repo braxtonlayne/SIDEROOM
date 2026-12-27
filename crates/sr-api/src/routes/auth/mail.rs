@@ -260,21 +260,32 @@ pub fn change_email_notice(
     to: &str,
     new_email: &str,
     cancel_link: &str,
+    restores: bool,
     locale: &str,
 ) -> OutgoingMail {
+    let kind = if restores {
+        MailKind::ChangeEmailNotice
+    } else {
+        MailKind::ChangeEmailNoticeNoRestore
+    };
     render(
         to,
         locale,
-        MailKind::ChangeEmailNotice,
+        kind,
         Some(cancel_link),
         &[("new_email", new_email)],
     )
 }
 
-/// Sent to the old address once an email change is confirmed. The link signs every
-/// device out (D-167).
-pub fn email_changed(to: &str, cancel_link: &str, locale: &str) -> OutgoingMail {
-    render(to, locale, MailKind::EmailChanged, Some(cancel_link), &[])
+/// Sent to the old address once an email change is confirmed. `restores` says whether
+/// the link can put `to` back (D-1089) or only signs devices out.
+pub fn email_changed(to: &str, cancel_link: &str, restores: bool, locale: &str) -> OutgoingMail {
+    let kind = if restores {
+        MailKind::EmailChanged
+    } else {
+        MailKind::EmailChangedNoRestore
+    };
+    render(to, locale, kind, Some(cancel_link), &[])
 }
 
 /// Sent to the old address when a staff member changed the account's email (D-561). The link
@@ -287,6 +298,11 @@ pub fn email_changed_by_staff(to: &str, cancel_link: &str, locale: &str) -> Outg
         Some(cancel_link),
         &[],
     )
+}
+
+/// Sent to the address a "This wasn't me" link took off an account (D-1089). No link.
+pub fn email_removed(to: &str, locale: &str) -> OutgoingMail {
+    render(to, locale, MailKind::EmailRemoved, None, &[])
 }
 
 /// Sent after a signed-in password change.
@@ -383,7 +399,7 @@ mod tests {
 
     #[test]
     fn every_message_is_built_from_the_catalog() {
-        let n = change_email_notice("o@x.test", "n@x.test", "https://x.test/c", "en");
+        let n = change_email_notice("o@x.test", "n@x.test", "https://x.test/c", true, "en");
         assert!(n.text.contains("to n@x.test."));
         assert!(n.html.contains("This wasn't me"));
         let p = password_changed("a@b.c", "en");
@@ -392,7 +408,7 @@ mod tests {
         let t = two_factor_reset("a@b.c", "en");
         assert!(t.text.contains("recovery codes"));
         assert!(
-            email_changed("a@b.c", "https://x.test/c", "en")
+            email_changed("a@b.c", "https://x.test/c", true, "en")
                 .text
                 .contains("https://x.test/c")
         );

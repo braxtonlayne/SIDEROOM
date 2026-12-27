@@ -466,6 +466,7 @@ fn purpose_sql(p: EmailTokenPurpose) -> &'static str {
         EmailTokenPurpose::LoginLink => "login_link",
         EmailTokenPurpose::ChangeEmail => "change_email",
         EmailTokenPurpose::CancelEmailChange => "cancel_email_change",
+        EmailTokenPurpose::RevertEmailChange => "revert_email_change",
     }
 }
 
@@ -480,15 +481,21 @@ impl EmailTokenRepository for PgAuthRepo {
         expires_at: i64,
     ) -> Result<(), Self::Error> {
         let mut tx = self.pool.begin().await?;
-        // Supersede earlier unconsumed tokens of the same purpose.
-        sqlx::query(
-            "DELETE FROM email_tokens WHERE account_id = $1 \
-             AND purpose = $2::email_token_purpose AND used_at IS NULL",
-        )
-        .bind(user_id)
-        .bind(purpose_sql(purpose))
-        .execute(&mut *tx)
-        .await?;
+        // Supersede earlier unconsumed tokens of the same purpose. "This wasn't me" links are
+        // never superseded (D-1089): a second change must not void the first one's link.
+        if !matches!(
+            purpose,
+            EmailTokenPurpose::CancelEmailChange | EmailTokenPurpose::RevertEmailChange
+        ) {
+            sqlx::query(
+                "DELETE FROM email_tokens WHERE account_id = $1 \
+                 AND purpose = $2::email_token_purpose AND used_at IS NULL",
+            )
+            .bind(user_id)
+            .bind(purpose_sql(purpose))
+            .execute(&mut *tx)
+            .await?;
+        }
         let r = sqlx::query(
             "INSERT INTO email_tokens (id, account_id, purpose, email, token_hash, expires_at) \
              SELECT $1, a.id, $3::email_token_purpose, a.email, $4, to_timestamp($5::float8) \

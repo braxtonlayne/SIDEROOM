@@ -24,9 +24,13 @@ use super::{
 use crate::openapi::ErrorBody;
 use crate::{auth::UserOnly, state::AppState};
 use axum::{Json, extract::State, http::StatusCode};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sr_auth::email_token::{EmailToken, EmailTokenPurpose};
+use sr_auth::{
+    email_token::{EmailToken, EmailTokenPurpose},
+    session::TokenHash,
+    store::{EmailChangeRequest, EmailRevert, EmailRevertOutcome, UndoLinks, is_held_address},
+};
 use sr_core::{ApiError, ErrorCode};
 use utoipa::{OpenApi, ToSchema};
 
@@ -132,6 +136,8 @@ pub async fn change_password(
         svc.notify_sessions_revoked(account.id).await;
         svc.store.trusted_devices_revoke_all(account.id).await?;
     }
+    // A pending address change dies with the old password.
+    svc.store.email_change_cancel(account.id).await?;
     svc.store
         .audit(
             account.id,
@@ -365,16 +371,44 @@ impl std::fmt::Debug for CancelEmailChangeBody {
     }
 }
 
+/// What a "This wasn't me" link did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CancelEmailOutcome {
+    /// The pending change was cancelled; the address never moved.
+    Cancelled,
+    /// Every session and trusted device was signed out.
+    SignedOut,
+    /// The old address is back, everything is signed out, the password no longer works and
+    /// sign-in methods that could be someone else's are removed.
+    Restored,
+    /// As `restored`, except that another account now holds the old address.
+    AddressTaken,
+}
+
+/// Answer of `POST /sr/auth/email/cancel`.
+#[derive(Serialize, ToSchema)]
+pub struct CancelEmailChangeResult {
+    /// What was done.
+    outcome: CancelEmailOutcome,
+    /// The address that is back (`restored` only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    email: Option<String>,
+}
+
 /// `POST /sr/auth/email/cancel {token}`: the "This wasn't me" link of an email-change
-/// notice. No login needed. While the change is still pending it is cancelled; once it
-/// has completed, every session and trusted device is revoked instead. The token works
+/// notice. No login needed. While the change is still pending it is cancelled. Once the
+/// account has another address than the one the link was sent to, the old address is put
+/// back, every device is signed out, the password stops working and passkeys, the Discord
+/// sign-in and connected apps are removed (D-1089, D-1110). A link from a staff change, or for
+/// a never-verified address, signs devices out and cancels a waiting change. The token works
 /// once, within 7 days.
 #[utoipa::path(
     post,
     path = "/sr/auth/email/cancel",
     request_body = CancelEmailChangeBody,
     responses(
-        (status = 204, description = "Pending change cancelled, or all sessions revoked"),
+        (status = 200, body = CancelEmailChangeResult),
         (status = 400, body = ErrorBody),
         (status = 429, body = ErrorBody),
     )
@@ -383,7 +417,7 @@ pub async fn cancel_change_email(
     State(state): State<AppState>,
     Svc { svc, ip }: Svc,
     Json(body): Json<CancelEmailChangeBody>,
-) -> R<StatusCode> {
+) -> R<Json<CancelEmailChangeResult>> {
     let now = state.now_secs();
     svc.ip_limits
         .hit(
@@ -396,6 +430,14 @@ pub async fn cancel_change_email(
             }],
         )
         .map_err(|retry_after| AuthRouteError::Throttled { retry_after })?;
+    let revert = EmailToken::parse(EmailTokenPurpose::RevertEmailChange, &body.token)
+        .ok_or_else(invalid_link)?;
+    if let Some(used) = svc.store.email_revert(&revert.hash(), now).await? {
+        return Ok(Json(finish_revert(&svc, now, used).await));
+    }
+    // A notice for a staff change, or for an address that was never verified, restores nothing:
+    // it signs every device out and cancels a waiting change. Sessions first, so whoever holds
+    // one cannot ask again in between.
     let token = EmailToken::parse(EmailTokenPurpose::CancelEmailChange, &body.token)
         .ok_or_else(invalid_link)?;
     let user_id = svc
@@ -403,31 +445,79 @@ pub async fn cancel_change_email(
         .email_token_consume(EmailTokenPurpose::CancelEmailChange, &token.hash(), now)
         .await?
         .ok_or_else(invalid_link)?;
-    if svc.store.email_change_cancel(user_id).await? {
-        svc.store
-            .audit(
-                user_id,
-                "account.email_change_cancel",
-                Some(user_id),
-                "pending email change cancelled",
-                now,
+    svc.store.revoke_sessions_except(user_id, None).await?;
+    svc.notify_sessions_revoked(user_id).await;
+    svc.store.trusted_devices_revoke_all(user_id).await?;
+    svc.store.email_change_cancel(user_id).await?;
+    svc.store
+        .audit(
+            user_id,
+            "account.email_change_revoked",
+            Some(user_id),
+            "all sessions revoked from the email-change notice",
+            now,
+        )
+        .await?;
+    Ok(Json(CancelEmailChangeResult {
+        outcome: CancelEmailOutcome::SignedOut,
+        email: None,
+    }))
+}
+
+/// The follow-up of a used revert link: close sockets, tell the removed address, audit.
+/// The link is already spent, so nothing here can fail the request.
+async fn finish_revert(
+    svc: &std::sync::Arc<AuthService>,
+    now: i64,
+    used: EmailRevert,
+) -> CancelEmailChangeResult {
+    let user_id = used.account_id;
+    let (outcome, email, action, note) = match used.outcome {
+        EmailRevertOutcome::Cancelled => (
+            CancelEmailOutcome::Cancelled,
+            None,
+            "account.email_change_cancel",
+            "pending email change cancelled",
+        ),
+        EmailRevertOutcome::SignedOut => (
+            CancelEmailOutcome::SignedOut,
+            None,
+            "account.email_change_revoked",
+            "all sessions revoked from the email-change notice",
+        ),
+        EmailRevertOutcome::Restored { removed, restored } => {
+            let notice = mail::email_removed(&removed, &used.locale);
+            let svc2 = svc.clone();
+            tokio::spawn(async move {
+                if let Err(e) = svc2.mailer.send(notice).await {
+                    tracing::warn!("removed-address notice not sent: {e}");
+                }
+            });
+            (
+                CancelEmailOutcome::Restored,
+                Some(restored),
+                "account.email_restore",
+                "previous address restored from the email-change notice",
             )
-            .await?;
-    } else {
-        svc.store.revoke_sessions_except(user_id, None).await?;
+        }
+        EmailRevertOutcome::AddressTaken => (
+            CancelEmailOutcome::AddressTaken,
+            None,
+            "account.email_restore_blocked",
+            "previous address is in use; signed out and password cleared",
+        ),
+    };
+    if outcome != CancelEmailOutcome::Cancelled {
         svc.notify_sessions_revoked(user_id).await;
-        svc.store.trusted_devices_revoke_all(user_id).await?;
-        svc.store
-            .audit(
-                user_id,
-                "account.email_change_revoked",
-                Some(user_id),
-                "all sessions revoked from the email-change notice",
-                now,
-            )
-            .await?;
     }
-    Ok(StatusCode::NO_CONTENT)
+    if let Err(e) = svc
+        .store
+        .audit(user_id, action, Some(user_id), note, now)
+        .await
+    {
+        tracing::error!(error = %e, action, "could not audit a used email link");
+    }
+    CancelEmailChangeResult { outcome, email }
 }
 
 /// `POST /sr/auth/email/change {new_email, password, mfa?}`: start an email change. A
@@ -480,14 +570,32 @@ pub async fn change_email(
         return Ok(StatusCode::NO_CONTENT);
     }
     let token = EmailToken::generate(EmailTokenPurpose::ChangeEmail)?;
-    svc.store
-        .email_change_put(
-            account.id,
-            &new,
-            &token.hash(),
-            token.expires_at_in(now, svc.cfg.verify_ttl_secs),
-        )
+    // The old address learns of the request and can cancel it (D-167). Only a verified address
+    // gets a link that can restore it: an unverified one was never shown to be the member's (a
+    // mistyped address would hand the account to a stranger).
+    let undo = EmailToken::generate(if account.email_verified {
+        EmailTokenPurpose::RevertEmailChange
+    } else {
+        EmailTokenPurpose::CancelEmailChange
+    })?;
+    let stored = svc
+        .store
+        .email_change_request(&EmailChangeRequest {
+            user_id: account.id,
+            session_id: sid,
+            old_email: &account.email,
+            old_verified: account.email_verified,
+            new_email: &new,
+            hash: token.hash(),
+            expires_at: token.expires_at_in(now, svc.cfg.verify_ttl_secs),
+            undo_hash: undo.hash(),
+            undo_expires_at: undo.expires_at(now),
+        })
         .await?;
+    // The session was signed out, or the address moved, while this request was running.
+    if !stored {
+        return Err(ErrorCode::Unauthorized.into());
+    }
     let link = svc.link("verify-email", token.expose());
     svc.mailer
         .send(mail::change_email(&new, &link, &account.locale))
@@ -496,20 +604,11 @@ pub async fn change_email(
             tracing::warn!("email change mail not sent: {e}");
             AuthRouteError::internal("email change mail")
         })?;
-    // The old address learns of the request and can cancel it (D-167).
-    let cancel = EmailToken::generate(EmailTokenPurpose::CancelEmailChange)?;
-    svc.store
-        .email_token_put(
-            account.id,
-            EmailTokenPurpose::CancelEmailChange,
-            &cancel.hash(),
-            cancel.expires_at(now),
-        )
-        .await?;
     let notice = mail::change_email_notice(
         &account.email,
         &new,
-        &svc.cancel_email_link(cancel.expose()),
+        &svc.cancel_email_link(undo.expose()),
+        account.email_verified,
         &account.locale,
     );
     if let Err(e) = svc.mailer.send(notice).await {
@@ -518,18 +617,29 @@ pub async fn change_email(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Apply a consumed change-email token: swap the address (verified), audit it and
-/// tell the old address. `Ok(false)` when the new address was taken in the meantime.
+/// Confirm the pending address change behind `hash` and tell the old address, with a second
+/// "This wasn't me" link good for 7 days from now (the one from the request stays valid too).
+/// `Ok(None)` when the token is unknown, used, expired or cancelled; `Ok(Some(false))` when the
+/// new address was taken in the meantime.
 pub(super) async fn apply_email_change(
     svc: &std::sync::Arc<super::common::AuthService>,
     now: i64,
-    user_id: i64,
-    new_email: &str,
-) -> R<bool> {
-    let account = current_account(svc, user_id).await?;
-    if !svc.store.set_email(user_id, new_email).await? {
-        return Ok(false);
+    hash: &TokenHash,
+) -> R<Option<bool>> {
+    let restore = EmailToken::generate(EmailTokenPurpose::RevertEmailChange)?;
+    let cancel = EmailToken::generate(EmailTokenPurpose::CancelEmailChange)?;
+    let undo = UndoLinks {
+        restore: restore.hash(),
+        cancel: cancel.hash(),
+        expires_at: restore.expires_at(now),
+    };
+    let Some(applied) = svc.store.email_change_apply(hash, now, &undo).await? else {
+        return Ok(None);
+    };
+    if applied.taken {
+        return Ok(Some(false));
     }
+    let user_id = applied.account_id;
     svc.store
         .audit(
             user_id,
@@ -539,21 +649,16 @@ pub(super) async fn apply_email_change(
             now,
         )
         .await?;
-    // A fresh token (superseding the one from the request) so the notice's link now
-    // signs every device out.
-    let cancel = EmailToken::generate(EmailTokenPurpose::CancelEmailChange)?;
-    svc.store
-        .email_token_put(
-            user_id,
-            EmailTokenPurpose::CancelEmailChange,
-            &cancel.hash(),
-            cancel.expires_at(now),
-        )
-        .await?;
+    let token = if applied.old_verified {
+        &restore
+    } else {
+        &cancel
+    };
     let notice = mail::email_changed(
-        &account.email,
-        &svc.cancel_email_link(cancel.expose()),
-        &account.locale,
+        &applied.old_email,
+        &svc.cancel_email_link(token.expose()),
+        applied.old_verified,
+        &applied.locale,
     );
     let svc2 = svc.clone();
     tokio::spawn(async move {
@@ -561,7 +666,7 @@ pub(super) async fn apply_email_change(
             tracing::warn!("email change notice not sent: {e}");
         }
     });
-    Ok(true)
+    Ok(Some(true))
 }
 
 /// The address and locale of an account before a staff member changes its email (D-561).
@@ -591,6 +696,10 @@ impl AuthService {
         old: &EmailContact,
         now: i64,
     ) -> Result<(), AuthRouteError> {
+        // A held placeholder (D-1110) reaches nobody.
+        if is_held_address(&old.email) {
+            return Ok(());
+        }
         let cancel = EmailToken::generate(EmailTokenPurpose::CancelEmailChange)?;
         self.store
             .email_token_put(
@@ -778,6 +887,8 @@ pub async fn delete_account(
         ChangeEmailBody,
         MfaProof,
         CancelEmailChangeBody,
+        CancelEmailChangeResult,
+        CancelEmailOutcome,
         DeleteAccountBody,
         super::account::AgeConfirmationObject
     ))

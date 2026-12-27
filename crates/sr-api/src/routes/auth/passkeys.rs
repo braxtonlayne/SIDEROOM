@@ -833,6 +833,12 @@ pub async fn login_finish(
     .await?
     else {
         svc.ip_lock.fail(&ip, now);
+        // A refused assertion for a credential we know is an attempt on that account.
+        if let Some(raw_id) = b64(&body.credential.raw_id)
+            && let Some(known) = svc.store.passkey_find(&raw_id).await?
+        {
+            svc.record_failed_login(known.account_id, &ip, now);
+        }
         return Err(no_match());
     };
     let account = svc
@@ -840,6 +846,9 @@ pub async fn login_finish(
         .find_by_id(rec.account_id)
         .await?
         .ok_or_else(no_match)?;
+    if account.state != AccountState::Active {
+        svc.record_failed_login(account.id, &ip, now);
+    }
     match account.state {
         AccountState::Active => {}
         AccountState::Deactivated => return Err(ErrorCode::SrAccountDeactivated.into()),
@@ -847,7 +856,12 @@ pub async fn login_finish(
         AccountState::Deleted => return Err(no_match()),
     }
     let (_, cookie) = svc
-        .start_session_mfa(&state, account.id, super::common::user_agent(&headers))
+        .start_session_mfa(
+            &state,
+            account.id,
+            super::common::user_agent(&headers),
+            &ip,
+        )
         .await?;
     let secure = state.settings().secure_cookies;
     Ok((

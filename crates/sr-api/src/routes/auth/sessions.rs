@@ -61,6 +61,8 @@ pub async fn logout_all(
     session_id(&p)?;
     svc.store.revoke_sessions_except(p.user_id, None).await?;
     svc.notify_sessions_revoked(p.user_id).await;
+    // "Sign out everywhere" also voids a pending address change someone else may have asked for.
+    svc.store.email_change_cancel(p.user_id).await?;
     Ok((
         StatusCode::NO_CONTENT,
         AppendHeaders([
