@@ -14,6 +14,7 @@ import { usePortalTarget } from '../../theme/ThemeProvider';
 import { cx } from '../../util/cx';
 import { useUiStrings } from '../../util/uiStrings';
 import { observeRectWithFallback } from '../../util/virtual';
+import { useOverlayStack } from '../Overlay/overlayStack';
 import { useFloating } from '../Overlay/useFloating';
 import styles from './Select.module.css';
 
@@ -203,6 +204,8 @@ function Core({
     timer: undefined as ReturnType<typeof setTimeout> | undefined,
   });
   const floating = useFloating({ open, anchor: wrap, placement: 'bottom-start', offset: 4 });
+  // An open list is the topmost overlay: Escape closes it (in `onKeyDown`), not the dialog around it.
+  useOverlayStack({ open, passTab: true });
 
   const byValue = useMemo(() => new Map(options.map((o) => [o.value, o])), [options]);
   const visible = useMemo(
@@ -423,7 +426,12 @@ function Core({
           }}
           type="button"
           className={styles.trigger}
-          onClick={() => (open ? doClose() : doOpen())}
+          onClick={() => {
+            // Safari does not focus a clicked button; without focus here Escape would not reach the list.
+            ctrl.current?.focus();
+            if (open) doClose();
+            else doOpen();
+          }}
         >
           {summary ? (
             <span className={styles.value}>{summary}</span>

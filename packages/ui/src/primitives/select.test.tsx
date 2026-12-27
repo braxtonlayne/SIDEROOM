@@ -2,6 +2,8 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Modal } from './Modal/Modal';
+import { Popover } from './Overlay/Overlay';
 import { Combobox, MultiSelect, Select, type SelectOption } from './Select/Select';
 
 const fruit: SelectOption[] = [
@@ -179,5 +181,55 @@ describe('Select row height (D-1022)', () => {
     phone(true);
     await open(52);
     expect(rows()[0]).toBe('52px');
+  });
+});
+
+describe('Escape and Tab with a list open inside a dialog', () => {
+  it('Escape closes only the list, and a second Escape closes the dialog', async () => {
+    const onClose = vi.fn();
+    render(
+      <Modal open title="T" onClose={onClose}>
+        <input aria-label="Name" />
+        <Select aria-label="Fruit" options={fruit} />
+      </Modal>,
+    );
+    await userEvent.type(screen.getByLabelText('Name'), 'kept');
+    await userEvent.click(screen.getByRole('combobox'));
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Name')).toHaveValue('kept');
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('Tab from an open list stays inside the dialog', async () => {
+    render(
+      <>
+        <button type="button">outside</button>
+        <Modal open title="T" onClose={() => {}}>
+          <Select aria-label="Fruit" options={fruit} />
+        </Modal>
+      </>,
+    );
+    await userEvent.click(screen.getByRole('combobox'));
+    await userEvent.tab();
+    expect(screen.getByRole('button', { name: /close/i })).toHaveFocus();
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('Escape in a popover inside a dialog closes only the popover', async () => {
+    const onClose = vi.fn();
+    render(
+      <Modal open title="T" onClose={onClose}>
+        <Popover label="Filters" trigger={<button type="button">Filter</button>}>
+          <p>inside</p>
+        </Popover>
+      </Modal>,
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Filter' }));
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Filters' })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
