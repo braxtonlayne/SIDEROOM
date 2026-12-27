@@ -213,9 +213,21 @@ impl ChannelRepository for MemoryBackend {
             .data()
             .channels
             .values()
-            .filter(|c| c.guild_id == Some(guild))
+            .filter(|c| c.guild_id == Some(guild) && !c.kind.is_thread())
             .cloned()
             .collect())
+    }
+
+    async fn list_guild_threads(&self, guild: GuildId) -> RepoResult<Vec<Channel>> {
+        let mut v: Vec<Channel> = self
+            .data()
+            .channels
+            .values()
+            .filter(|c| c.guild_id == Some(guild) && c.kind.is_thread())
+            .cloned()
+            .collect();
+        v.sort_by_key(|c| c.id);
+        Ok(v)
     }
 
     async fn get_threads(&self, ids: &[ChannelId]) -> RepoResult<Vec<Channel>> {

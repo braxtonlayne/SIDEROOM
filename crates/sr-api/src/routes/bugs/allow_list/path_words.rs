@@ -365,6 +365,7 @@ pub const PATH_WORDS: &[&str] = &[
     "relist",
     "reminders",
     "removals",
+    "remove",
     "rename",
     "reopen",
     "replies",

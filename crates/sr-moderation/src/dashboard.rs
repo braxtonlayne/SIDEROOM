@@ -423,7 +423,7 @@ impl Moderation {
             cases_waiting: waiting,
             closed,
             reopened,
-            reopen_rate: (closed > 0).then(|| reopened as f64 / closed as f64),
+            reopen_rate: (closed > 0).then_some(reopened as f64 / closed as f64),
             appeal_outcomes,
             appeals_open,
         })

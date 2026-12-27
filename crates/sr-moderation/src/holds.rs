@@ -154,8 +154,7 @@ pub async fn place_hold_in(
         already_held: 0,
     };
     // Rows in scope, whether this hold froze them or an earlier one had.
-    let covered: i64;
-    match req.scope {
+    let covered: i64 = match req.scope {
         HoldScope::Message(id) => {
             let m = freeze(conn, "messages", "id", id, hold_id).await?;
             if m.covered == 0 {
@@ -164,7 +163,7 @@ pub async fn place_hold_in(
             out.messages = m.frozen;
             let a = freeze(conn, "attachments", "message_id", id, hold_id).await?;
             out.attachments = a.frozen;
-            covered = m.covered + a.covered;
+            m.covered + a.covered
         }
         HoldScope::Attachment(id) => {
             let a = freeze(conn, "attachments", "id", id, hold_id).await?;
@@ -172,7 +171,7 @@ pub async fn place_hold_in(
                 return Err(ModError::NotFound("attachment"));
             }
             out.attachments = a.frozen;
-            covered = a.covered;
+            a.covered
         }
         HoldScope::Submission(id) => {
             let s = freeze(conn, "submissions", "id", id, hold_id).await?;
@@ -180,7 +179,7 @@ pub async fn place_hold_in(
                 return Err(ModError::NotFound("submission"));
             }
             out.submissions = s.frozen;
-            covered = s.covered;
+            s.covered
         }
         HoldScope::LibrarySeries(id) => {
             let s = freeze(conn, "reading_series", "id", id, hold_id).await?;
@@ -189,7 +188,7 @@ pub async fn place_hold_in(
             }
             let c = freeze(conn, "reading_chapters", "series_id", id, hold_id).await?;
             out.catalog_rows = s.frozen + c.frozen;
-            covered = s.covered + c.covered;
+            s.covered + c.covered
         }
         HoldScope::LibraryChapter(id) => {
             let c = freeze(conn, "reading_chapters", "id", id, hold_id).await?;
@@ -197,7 +196,7 @@ pub async fn place_hold_in(
                 return Err(ModError::NotFound("chapter"));
             }
             out.catalog_rows = c.frozen;
-            covered = c.covered;
+            c.covered
         }
         HoldScope::StatusRing(id) => {
             let r = freeze(conn, "status_rings", "id", id, hold_id).await?;
@@ -205,7 +204,7 @@ pub async fn place_hold_in(
                 return Err(ModError::NotFound("ring"));
             }
             out.catalog_rows = r.frozen;
-            covered = r.covered;
+            r.covered
         }
         HoldScope::CinemaTitle(id) => {
             let t = freeze(conn, "video_titles", "id", id, hold_id).await?;
@@ -214,7 +213,7 @@ pub async fn place_hold_in(
             }
             let e = freeze(conn, "video_episodes", "title_id", id, hold_id).await?;
             out.catalog_rows = t.frozen + e.frozen;
-            covered = t.covered + e.covered;
+            t.covered + e.covered
         }
         HoldScope::CinemaEpisode(id) => {
             let e = freeze(conn, "video_episodes", "id", id, hold_id).await?;
@@ -222,7 +221,7 @@ pub async fn place_hold_in(
                 return Err(ModError::NotFound("episode"));
             }
             out.catalog_rows = e.frozen;
-            covered = e.covered;
+            e.covered
         }
         HoldScope::UserMessages {
             account_id,
@@ -295,9 +294,9 @@ pub async fn place_hold_in(
             .await?
             .rows_affected();
             out.attachments = i64::try_from(a).unwrap_or(0);
-            covered = i64::try_from(m + am).unwrap_or(0);
+            i64::try_from(m + am).unwrap_or(0)
         }
-    }
+    };
 
     let frozen = out.messages + out.attachments + out.submissions + out.catalog_rows;
     out.already_held = (covered - frozen).max(0);

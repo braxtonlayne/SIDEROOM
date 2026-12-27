@@ -595,7 +595,7 @@ async fn report_to_case_to_hold_to_release_over_http() {
     assert_eq!(s, StatusCode::OK, "{st}");
     assert_eq!(st["state"], "investigating");
 
-    // Hold the message for the case; the same message again is a conflict; list; release needs a reason.
+    // Hold the message for the case; a second hold on it stacks; list; release needs a reason.
     let hold_body = json!({"kind": "message", "id": mid.to_string(), "reason": "evidence"});
     let (s, h) = e
         .call(
@@ -607,7 +607,7 @@ async fn report_to_case_to_hold_to_release_over_http() {
         .await;
     assert_eq!(s, StatusCode::CREATED, "{h}");
     let hold = h["hold_id"].as_str().unwrap().to_owned();
-    let (s, _) = e
+    let (s, second) = e
         .call(
             Some(CASE_STAFF),
             Method::POST,
@@ -615,12 +615,13 @@ async fn report_to_case_to_hold_to_release_over_http() {
             Some(hold_body),
         )
         .await;
-    assert_eq!(s, StatusCode::CONFLICT);
+    assert_eq!(s, StatusCode::CREATED, "{second}");
+    assert_ne!(second["hold_id"], h["hold_id"]);
     let (s, list) = e
         .call(Some(CASE_STAFF), Method::GET, "/moderation/holds", None)
         .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list.as_array().unwrap().len(), 2);
     let (s, _) = e
         .call(
             Some(CASE_STAFF),

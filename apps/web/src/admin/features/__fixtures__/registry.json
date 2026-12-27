@@ -370,7 +370,7 @@
   {
     "client_visible": false,
     "default_enabled": false,
-    "description": "Repost messages that collect enough of one reaction into a showcase channel, with a live count.",
+    "description": "Repost messages that collect enough of one reaction into a showcase channel, with a live count. Messages from private channels are never posted.",
     "gated_by": null,
     "id": "lounge.starboard",
     "name": "Starboard",

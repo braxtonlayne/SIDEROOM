@@ -2421,6 +2421,11 @@ stranger",
         .execute(&pool)
         .await
         .unwrap();
+        sqlx::query("INSERT INTO thread_metadata (channel_id) VALUES ($1)")
+            .bind(thread as i64)
+            .execute(&pool)
+            .await
+            .unwrap();
         let thread = ChannelId::new(thread);
         let deny = |id, allow, deny| Overwrite {
             id,

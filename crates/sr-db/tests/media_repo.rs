@@ -2935,11 +2935,14 @@ async fn the_sweep_reads_past_the_first_5000_assets() {
         .transition_asset(a.id, &[AssetState::Uploaded], AssetState::Removed, None)
         .await
         .unwrap();
-    sqlx::query("UPDATE video_assets SET ended_at = now() - interval '60 days' WHERE id = $1")
-        .bind(a.id)
-        .execute(&w.pool)
-        .await
-        .unwrap();
+    // The service clock is fixed in 2023.
+    sqlx::query(
+        "UPDATE video_assets SET ended_at = to_timestamp(1700000000 - 5184000) WHERE id = $1",
+    )
+    .bind(a.id)
+    .execute(&w.pool)
+    .await
+    .unwrap();
     let report = w.svc.sweep().await.unwrap();
     assert_eq!(report.originals_deleted, 1);
 }

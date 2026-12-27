@@ -626,7 +626,7 @@ async fn rotating_the_secret_key_covers_every_sealed_column() {
         .unwrap();
     sqlx::query(
         "INSERT INTO bridges (guild_id, discord_guild_id, bot_user_id, bot_token_enc, created_by) \
-         VALUES ($1, 2, 3, $2, $4)",
+         VALUES ($1, 2, 3, $2, $3)",
     )
     .bind(guild)
     .bind(a.seal(&bridge_bot_aad(guild), b"bot-token").unwrap())
