@@ -1335,7 +1335,7 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> anyhow::Res
             },
             unfurl_policy_for_feeds.clone(),
         )
-        .with_public_origin(&cfg.server.public_url)
+        .with_public_origin(&sr_api::state::public_origin(&cfg.server.public_url))
         .with_resolver(mount_resolver.clone())
         .with_facts(scope_facts.clone())
         .with_standing(scope_facts.clone())

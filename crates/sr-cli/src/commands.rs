@@ -257,7 +257,7 @@ async fn package_seed(
 /// replaces the configuration, so a second run sends the same document.
 async fn ensure_cors(cfg: &Config, origins: &[String]) -> Result<()> {
     let origins: Vec<String> = if origins.is_empty() {
-        vec![cfg.server.public_url.clone()]
+        vec![sr_api::state::public_origin(&cfg.server.public_url)]
     } else {
         origins.to_vec()
     };
@@ -1365,7 +1365,7 @@ async fn ensure_mounts_cors(
     let origin = origins
         .first()
         .cloned()
-        .unwrap_or_else(|| cfg.server.public_url.clone());
+        .unwrap_or_else(|| sr_api::state::public_origin(&cfg.server.public_url));
     let which = match (mount, all) {
         (Some(id), false) => Which::One(id),
         (None, true) => Which::All,
