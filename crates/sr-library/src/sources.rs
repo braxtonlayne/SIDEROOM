@@ -1154,7 +1154,13 @@ impl SourceScanner {
                     if let Some(up) = upload_id {
                         let _ = self.library.abort_upload(actor, up).await;
                     }
-                    let _ = ops.delete_chapter(&submission, owner, chapter.id).await;
+                    // Deleted directly: the chapter was made a few lines up and may not have
+                    // become an item yet, which the member-facing ops require (LC-1).
+                    let cleanup = Actor {
+                        permissions: P::PUBLISH_READING | P::DELETE_CONTENT,
+                        ..actor
+                    };
+                    let _ = self.library.delete_chapter(cleanup, chapter.id).await;
                     let _ = self.review.unregister_item(owner, sub_id, chapter.id).await;
                     return Err(e);
                 }

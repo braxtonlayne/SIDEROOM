@@ -494,6 +494,16 @@ impl LibraryService {
             self.fail_upload(&rec, &msg, &[]).await;
             return Err(LibraryError::Invalid(msg));
         }
+        // The presigned PUT does not bind the length, and the daily allowance was charged for the
+        // announced size, so the stored file must be exactly that (LC-3).
+        if i64::try_from(info.size).ok() != Some(rec.size_bytes) {
+            let msg = format!(
+                "the uploaded file is {} bytes, not the {} announced",
+                info.size, rec.size_bytes
+            );
+            self.fail_upload(&rec, &msg, &[]).await;
+            return Err(LibraryError::Invalid(msg));
+        }
         let queued = self
             .repo
             .transition_upload(id, &[UploadStatus::AwaitingUpload], UploadStatus::Queued)

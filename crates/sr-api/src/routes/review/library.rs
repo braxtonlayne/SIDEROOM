@@ -12,7 +12,7 @@ use sr_library::model::*;
 use sr_library::multipart::UploadParts;
 use sr_library::submissions::LibraryDraftOps;
 use sr_review::EditAs;
-use sr_review::model::Submission;
+use sr_review::model::{Submission, SubmissionItem};
 use sr_review::repo::NewItem;
 
 use crate::error::HttpError;
@@ -103,6 +103,12 @@ fn library_kind(s: Submission) -> Result<Submission, HttpError> {
     }
 }
 
+/// The items of a submission the caller was already let into. Every route that names a chapter
+/// or an upload passes them to the ops, which answer 404 for anything else (LC-1).
+async fn items(ctx: &MemberCtx, s: &Submission) -> Result<Vec<SubmissionItem>, HttpError> {
+    ctx.svc().items_of(s.id).await.map_err(map_err)
+}
+
 /// Edit the metadata of the draft series (`library.series` submissions). A cover cannot be
 /// set by a member; reviewers can.
 #[utoipa::path(
@@ -139,8 +145,9 @@ pub async fn chapters(
     Path(submission_id): Path<String>,
 ) -> ApiResult<Json<ChapterList>> {
     let s = readable(&ctx, &submission_id).await?;
+    let mine = items(&ctx, &s).await?;
     ops(&ctx)?
-        .chapters(&s, ctx.user())
+        .chapters(&s, ctx.user(), &mine)
         .await
         .map(Json)
         .map_err(map_err)
@@ -196,8 +203,9 @@ pub async fn update_chapter(
     Json(b): Json<ChapterInput>,
 ) -> ApiResult<Json<Chapter>> {
     let (s, who) = editable_any(&ctx, &submission_id).await?;
+    let mine = items(&ctx, &s).await?;
     let ch = ops(&ctx)?
-        .update_chapter(&s, ctx.user(), id(&chapter_id, "chapter")?, b)
+        .update_chapter(&s, ctx.user(), &mine, id(&chapter_id, "chapter")?, b)
         .await
         .map_err(map_err)?;
     // The review item carries the chapter's number and title: a rename (REV-ED-001) refreshes its label.
@@ -231,8 +239,9 @@ pub async fn delete_chapter(
 ) -> ApiResult<StatusCode> {
     let (s, who) = editable_any(&ctx, &submission_id).await?;
     let cid = id(&chapter_id, "chapter")?;
+    let mine = items(&ctx, &s).await?;
     ops(&ctx)?
-        .delete_chapter(&s, ctx.user(), cid)
+        .delete_chapter(&s, ctx.user(), &mine, cid)
         .await
         .map_err(map_err)?;
     ctx.svc()
@@ -256,8 +265,9 @@ pub async fn pages(
     Path((submission_id, chapter_id)): Path<(String, String)>,
 ) -> ApiResult<Json<PageManifest>> {
     let s = own(&ctx, &submission_id).await?;
+    let mine = items(&ctx, &s).await?;
     ops(&ctx)?
-        .pages(&s, ctx.user(), id(&chapter_id, "chapter")?)
+        .pages(&s, ctx.user(), &mine, id(&chapter_id, "chapter")?)
         .await
         .map(Json)
         .map_err(map_err)
@@ -281,17 +291,23 @@ pub async fn begin_upload(
 ) -> ApiResult<(StatusCode, Json<UploadSlot>)> {
     let s = editable(&ctx, &submission_id).await?;
     let size = b.size_bytes;
+    let mine = items(&ctx, &s).await?;
     let slot = ops(&ctx)?
-        .begin_upload(&s, ctx.user(), id(&chapter_id, "chapter")?, b)
+        .begin_upload(&s, ctx.user(), &mine, id(&chapter_id, "chapter")?, b)
         .await
         .map_err(map_err)?;
     // The file passed the Library checks; now count it against the daily allowance (50 GB
-    // for members, staff exempt). Refused here, the slot is never handed out and its
-    // reservation lapses with the upload expiry.
-    ctx.svc()
-        .charge_upload(ctx.caller, size)
-        .await
-        .map_err(map_err)?;
+    // for members, staff exempt). Refused here, the slot is never handed out and is given up
+    // at once, so the chapter does not show an upload in progress (LC-4).
+    if let Err(e) = ctx.svc().charge_upload(ctx.caller, size).await {
+        if let Err(abort) = ops(&ctx)?
+            .abort_upload(&s, ctx.user(), &mine, slot.upload.id)
+            .await
+        {
+            tracing::warn!(upload = slot.upload.id, error = %abort, "giving up a refused slot");
+        }
+        return Err(map_err(e));
+    }
     Ok((StatusCode::CREATED, Json(slot)))
 }
 
@@ -308,8 +324,9 @@ pub async fn uploads(
     Path((submission_id, chapter_id)): Path<(String, String)>,
 ) -> ApiResult<Json<UploadList>> {
     let s = own(&ctx, &submission_id).await?;
+    let mine = items(&ctx, &s).await?;
     ops(&ctx)?
-        .chapter_uploads(&s, ctx.user(), id(&chapter_id, "chapter")?)
+        .chapter_uploads(&s, ctx.user(), &mine, id(&chapter_id, "chapter")?)
         .await
         .map(Json)
         .map_err(map_err)
@@ -329,8 +346,9 @@ pub async fn complete_upload(
     Path((submission_id, upload_id)): Path<(String, String)>,
 ) -> ApiResult<(StatusCode, Json<Upload>)> {
     let s = editable(&ctx, &submission_id).await?;
+    let mine = items(&ctx, &s).await?;
     let up = ops(&ctx)?
-        .complete_upload(&s, ctx.user(), id(&upload_id, "upload")?)
+        .complete_upload(&s, ctx.user(), &mine, id(&upload_id, "upload")?)
         .await
         .map_err(map_err)?;
     Ok((StatusCode::ACCEPTED, Json(up)))
@@ -350,8 +368,9 @@ pub async fn upload_parts(
     Path((submission_id, upload_id)): Path<(String, String)>,
 ) -> ApiResult<Json<UploadParts>> {
     let s = editable(&ctx, &submission_id).await?;
+    let mine = items(&ctx, &s).await?;
     ops(&ctx)?
-        .upload_parts(&s, ctx.user(), id(&upload_id, "upload")?)
+        .upload_parts(&s, ctx.user(), &mine, id(&upload_id, "upload")?)
         .await
         .map(Json)
         .map_err(map_err)
@@ -371,8 +390,9 @@ pub async fn abort_upload(
     Path((submission_id, upload_id)): Path<(String, String)>,
 ) -> ApiResult<Json<Upload>> {
     let s = editable(&ctx, &submission_id).await?;
+    let mine = items(&ctx, &s).await?;
     ops(&ctx)?
-        .abort_upload(&s, ctx.user(), id(&upload_id, "upload")?)
+        .abort_upload(&s, ctx.user(), &mine, id(&upload_id, "upload")?)
         .await
         .map(Json)
         .map_err(map_err)
@@ -391,8 +411,9 @@ pub async fn upload_status(
     Path((submission_id, upload_id)): Path<(String, String)>,
 ) -> ApiResult<Json<Upload>> {
     let s = own(&ctx, &submission_id).await?;
+    let mine = items(&ctx, &s).await?;
     ops(&ctx)?
-        .upload_status(&s, ctx.user(), id(&upload_id, "upload")?)
+        .upload_status(&s, ctx.user(), &mine, id(&upload_id, "upload")?)
         .await
         .map(Json)
         .map_err(map_err)
@@ -419,7 +440,8 @@ pub async fn review_pages(
         .await
         .map_err(map_err)?;
     let s = library_kind(s)?;
-    ops.pages(&s, ctx.caller().user_id, id(&chapter_id, "chapter")?)
+    let mine = ctx.svc().items_of(s.id).await.map_err(map_err)?;
+    ops.pages(&s, ctx.caller().user_id, &mine, id(&chapter_id, "chapter")?)
         .await
         .map(Json)
         .map_err(map_err)
@@ -476,8 +498,9 @@ pub async fn inspect_upload(
     Path((submission_id, upload_id)): Path<(String, String)>,
 ) -> ApiResult<Json<sr_library::ingest::inspect::ArchiveReport>> {
     let s = own(&ctx, &submission_id).await?;
+    let mine = items(&ctx, &s).await?;
     ops(&ctx)?
-        .inspect_upload(&s, ctx.user(), id(&upload_id, "upload")?)
+        .inspect_upload(&s, ctx.user(), &mine, id(&upload_id, "upload")?)
         .await
         .map(Json)
         .map_err(map_err)

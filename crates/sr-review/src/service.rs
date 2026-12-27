@@ -590,6 +590,9 @@ impl ReviewService {
     pub async fn editable_mine(&self, user: i64, id: i64) -> ReviewResult<Submission> {
         let s = self.load_own(user, id).await?;
         if machine::editable(s.state) {
+            // Every content route of a kind comes through here, and most leave no timeline
+            // event: count it as activity so a draft being worked on is not abandoned.
+            self.repo.touch(id).await?;
             Ok(s)
         } else {
             Err(ReviewError::Conflict(format!(
@@ -597,6 +600,12 @@ impl ReviewService {
                 s.state.as_str().replace('_', " ")
             )))
         }
+    }
+
+    /// The items registered on a submission. The caller must have authorized the access first
+    /// (`own`, `readable_for`, `reviewable`, `editable_mine` or `editable_for`).
+    pub async fn items_of(&self, id: i64) -> ReviewResult<Vec<SubmissionItem>> {
+        self.repo.items(id).await
     }
 
     /// The submission when the caller may edit its draft metadata as a reviewer (D-255): it is
@@ -1582,8 +1591,9 @@ impl ReviewService {
 
     /// One pass of the housekeeping job: warn members whose draft has been idle for
     /// [`STALE_WARN_DAYS`], abandon drafts idle for [`ABANDON_DAYS`] (only after a warning at
-    /// least [`ABANDON_GRACE_DAYS`] old), and purge the content of submissions rejected more
-    /// than [`PURGE_DAYS`] ago. Every step is idempotent, so a crashed run is simply repeated.
+    /// least [`ABANDON_GRACE_DAYS`] old and newer than the draft's last activity), and purge the
+    /// content of submissions rejected or withdrawn more than [`PURGE_DAYS`] ago. Every step is
+    /// idempotent, so a crashed run is simply repeated.
     pub async fn housekeeping(&self) -> ReviewResult<SweepReport> {
         let now = self.now();
         let mut report = SweepReport::default();
@@ -1592,7 +1602,7 @@ impl ReviewService {
             .idle_drafts(now - ABANDON_DAYS * DAY_MS, SWEEP_BATCH)
             .await?
         {
-            let warned = self.repo.last_event_ms(s.id, "stale_warning").await?;
+            let warned = self.current_warning(&s).await?;
             match warned {
                 Some(w) if now - w >= ABANDON_GRACE_DAYS * DAY_MS => match self.abandon(&s).await {
                     Ok(true) => report.abandoned += 1,
@@ -1614,12 +1624,7 @@ impl ReviewService {
             .idle_drafts(now - STALE_WARN_DAYS * DAY_MS, SWEEP_BATCH)
             .await?
         {
-            if self
-                .repo
-                .last_event_ms(s.id, "stale_warning")
-                .await?
-                .is_none()
-            {
+            if self.current_warning(&s).await?.is_none() {
                 self.warn_stale(&s).await?;
                 report.warned += 1;
             }
@@ -1632,12 +1637,31 @@ impl ReviewService {
             match self.purge(&s).await {
                 Ok(()) => report.purged += 1,
                 Err(e) => {
-                    tracing::warn!(submission = s.id, error = %e, "purging a rejected submission failed");
+                    tracing::warn!(submission = s.id, error = %e, "purging a rejected or withdrawn submission failed");
                     report.failed += 1;
                 }
             }
         }
         Ok(report)
+    }
+
+    /// When the draft was last warned as stale, if nothing has happened on it since: a warning
+    /// from before the member came back says nothing about the current idle spell.
+    async fn current_warning(&self, s: &Submission) -> ReviewResult<Option<i64>> {
+        let Some(warned) = self.repo.last_event_ms(s.id, "stale_warning").await? else {
+            return Ok(None);
+        };
+        let active = self
+            .repo
+            .events(s.id)
+            .await?
+            .iter()
+            .filter(|e| e.kind != "stale_warning")
+            .map(|e| e.created_at_ms)
+            .max()
+            .unwrap_or(0)
+            .max(s.updated_at_ms);
+        Ok((warned > active).then_some(warned))
     }
 
     async fn warn_stale(&self, s: &Submission) -> ReviewResult<()> {
