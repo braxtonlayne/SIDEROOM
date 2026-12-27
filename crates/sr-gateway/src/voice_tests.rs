@@ -1372,3 +1372,70 @@ async fn a_resync_keeps_the_voice_state_of_the_session() {
             .map(|v| v.session_id.clone());
     assert_eq!(held, Some(sid), "the member is still in the call");
 }
+
+/// D-1102: a timeout or case freeze ends the call at once and says why.
+#[tokio::test]
+async fn a_restriction_ends_the_call() {
+    use sr_events::Topic;
+    let e = env();
+    let mut a = client(&e, MEMBER).await;
+    a.voice(1, Some(LOBBY.get()), false, false).await;
+    a.event("VOICE_SERVER_UPDATE").await;
+    e.dir.restricted_accounts.lock().unwrap().push(u(MEMBER));
+    e.bus
+        .publish(
+            Topic::User(u(MEMBER)),
+            DomainEvent::CallRestricted { user: u(MEMBER) },
+        )
+        .await
+        .unwrap();
+    let err = a.event("SR_VOICE_ERROR").await;
+    assert_eq!(err["code"], "account_restricted");
+    assert_eq!(
+        err["message"],
+        "You were removed from the call because your account is restricted."
+    );
+    assert!(e.gw.voice_state(u(MEMBER)).is_none());
+}
+
+/// D-1102: the sweep ends the call when the event never came.
+#[tokio::test]
+async fn the_sweep_ends_the_call_of_a_restricted_account() {
+    let e = env();
+    let mut a = client(&e, MEMBER).await;
+    a.voice(1, Some(LOBBY.get()), false, false).await;
+    a.event("VOICE_SERVER_UPDATE").await;
+    e.gw.sweep().await;
+    assert!(e.gw.voice_state(u(MEMBER)).is_some());
+    e.dir.restricted_accounts.lock().unwrap().push(u(MEMBER));
+    e.gw.sweep().await;
+    assert!(e.gw.voice_state(u(MEMBER)).is_none());
+}
+
+/// D-1102: a revoked session's call ends at once; another session's revocation leaves it.
+#[tokio::test]
+async fn a_revoked_session_leaves_its_call_without_the_grace() {
+    let e = env();
+    let mut a = client(&e, MEMBER).await;
+    a.voice(1, Some(LOBBY.get()), false, false).await;
+    let joined = a.event("VOICE_STATE_UPDATE").await;
+    let sid = joined["session_id"].as_str().unwrap().to_owned();
+    e.gw.voice_session_revoked(u(MEMBER), "another").await;
+    assert!(e.gw.voice_state(u(MEMBER)).is_some());
+    e.gw.voice_session_revoked(u(MEMBER), &sid).await;
+    assert!(e.gw.voice_state(u(MEMBER)).is_none());
+}
+
+/// Someone who sees only the old channel learns that the member left it, not where they went.
+#[tokio::test]
+async fn a_move_to_a_hidden_channel_names_it_only_to_those_who_see_it() {
+    let e = env();
+    let mut a = client(&e, MEMBER).await;
+    let mut friend = client(&e, FRIEND).await;
+    a.voice(1, Some(LOBBY.get()), false, false).await;
+    assert_eq!(friend.event("VOICE_STATE_UPDATE").await["channel_id"], "20");
+    a.voice(1, Some(STAFF_VOICE.get()), false, false).await;
+    let seen = friend.event("VOICE_STATE_UPDATE").await;
+    assert_eq!(seen["user_id"], "1");
+    assert!(seen["channel_id"].is_null(), "{seen}");
+}

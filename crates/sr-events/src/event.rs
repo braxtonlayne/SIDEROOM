@@ -389,6 +389,11 @@ pub enum DomainEvent {
     SessionsRevoked {
         user: UserId,
     },
+    /// A timeout or a case freeze was just imposed on `user` (MOD-GRD-001, D-1102). Published on their own
+    /// `Topic::User`; the gateway ends the call they are in. Never sent to a client.
+    CallRestricted {
+        user: UserId,
+    },
     /// A user's chosen presence changed (status via `PATCH /users/@me/presence`,
     /// custom status). Published on the user's own `Topic::User`; the gateway, which
     /// knows the live sessions, merges it with them (open question 119) and raises
@@ -696,7 +701,9 @@ impl DomainEvent {
             }
             Self::ThreadMemberUpdated { user, .. } => vec![Topic::User(*user)],
             Self::UserScoped { users, .. } => users.iter().map(|u| Topic::User(*u)).collect(),
-            Self::PresenceChanged { user, .. } | Self::SessionsRevoked { user } => {
+            Self::PresenceChanged { user, .. }
+            | Self::SessionsRevoked { user }
+            | Self::CallRestricted { user } => {
                 vec![Topic::User(*user)]
             }
             Self::FeatureSettingsChanged { .. }
@@ -984,6 +991,15 @@ mod tests {
             payload: p,
         };
         assert_eq!(m.topics(), vec![Topic::User(UserId::new(9))]);
+    }
+    #[test]
+    fn a_call_restriction_goes_to_the_user_only() {
+        let e = DomainEvent::CallRestricted {
+            user: UserId::new(9),
+        };
+        assert_eq!(e.topics(), vec![Topic::User(UserId::new(9))]);
+        let s = serde_json::to_string(&e).unwrap();
+        assert_eq!(serde_json::from_str::<DomainEvent>(&s).unwrap(), e);
     }
     #[test]
     fn serde_roundtrip() {

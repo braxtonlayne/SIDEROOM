@@ -45,6 +45,8 @@ struct FakeDir {
     /// Test hook: the next `guild_payload` reads its payload, signals `entered`, waits for `gate` and then returns
     /// what it read (a snapshot that goes stale while it is being built). Taken by the first call.
     payload_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    /// The statuses chosen over REST.
+    stored: Mutex<HashMap<UserId, PresenceUpdate>>,
 }
 
 #[async_trait]
@@ -88,12 +90,54 @@ impl GuildDirectory for FakeDir {
                     .is_none_or(|id| !hidden.contains(&(user, ChannelId::new(id))))
             });
         }
+        // Nor the threads of one they cannot.
+        if let Some(threads) = body.get_mut("threads").and_then(Value::as_array_mut) {
+            let hidden = self.hidden.lock().unwrap();
+            threads.retain(|t| {
+                t["parent_id"]
+                    .as_str()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .is_none_or(|id| !hidden.contains(&(user, ChannelId::new(id))))
+            });
+        }
         let hook = self.payload_gate.lock().unwrap().take();
         if let Some((entered, gate)) = hook {
             entered.notify_one();
             gate.notified().await;
         }
         body
+    }
+    async fn stored_presence(&self, user: UserId) -> Option<PresenceUpdate> {
+        self.stored.lock().unwrap().get(&user).cloned()
+    }
+    async fn channel_views(&self, guild: GuildId, users: &[UserId]) -> Option<ChannelViews> {
+        let body = self.payloads.lock().unwrap().get(&guild).cloned()?;
+        let number = |v: &Value| v.as_str().and_then(|s| s.parse::<u64>().ok());
+        let mut out = ChannelViews::default();
+        for c in body["channels"].as_array().into_iter().flatten() {
+            if let Some(id) = number(&c["id"]) {
+                out.channels.insert(ChannelId::new(id), c.clone());
+            }
+        }
+        let hidden = self.hidden.lock().unwrap();
+        for &user in users {
+            let listed: HashSet<ChannelId> = out
+                .channels
+                .keys()
+                .copied()
+                .filter(|id| !hidden.contains(&(user, *id)))
+                .collect();
+            let mut allowed = listed.clone();
+            for t in body["threads"].as_array().into_iter().flatten() {
+                if let (Some(id), Some(parent)) = (number(&t["id"]), number(&t["parent_id"]))
+                    && listed.contains(&ChannelId::new(parent))
+                {
+                    allowed.insert(ChannelId::new(id));
+                }
+            }
+            out.views.insert(user, ChannelView { listed, allowed });
+        }
+        Some(out)
     }
     async fn guilds_for_user(&self, user: UserId) -> Vec<GuildId> {
         self.guilds
@@ -3493,4 +3537,252 @@ async fn typing_is_unchanged_when_nobody_is_blocked() {
     emit(&e.bus, typing_by(1, 10)).await;
     a.expect_event("TYPING_START").await;
     b.expect_event("TYPING_START").await;
+}
+
+fn channel_payload() -> Value {
+    let channel =
+        |id: &str, name: &str| json!({ "id": id, "guild_id": "1", "type": 0, "name": name });
+    json!({
+        "id": "1",
+        "channels": [channel("10", "open"), channel("11", "secret")],
+        "threads": [{ "id": "30", "guild_id": "1", "parent_id": "11", "type": 11 }],
+    })
+}
+
+fn channel_updated(id: u64) -> DomainEvent {
+    DomainEvent::ChannelUpdated {
+        guild: G1,
+        channel: ChannelId::new(id),
+        payload: json!({ "id": id.to_string(), "guild_id": "1", "type": 0, "name": "secret" }),
+    }
+}
+
+/// D-1056: gaining access to a channel sends `CHANNEL_CREATE`, losing it `CHANNEL_DELETE` with nothing about
+/// the channel but its id.
+#[tokio::test]
+async fn access_changes_create_and_delete_the_channel() {
+    let e = env();
+    e.dir.payloads.lock().unwrap().insert(G1, channel_payload());
+    let mut a = connect(&e);
+    a.identify("bot:1", GUILDS_MSGS, 1).await;
+    let mut b = connect(&e);
+    b.recv().await;
+    b.send(json!({"op": 2, "d": {"token": "bot:2", "intents": GUILDS_MSGS}}))
+        .await;
+    b.expect_event("READY").await;
+    let gc = b.expect_event("GUILD_CREATE").await;
+    assert_eq!(channel_ids(&gc), ["10"], "{gc}");
+
+    // An overwrite lets user 2 in.
+    e.dir.hidden.lock().unwrap().remove(&(u(2), SECRET));
+    emit(&e.bus, channel_updated(11)).await;
+    let created = b.expect_event("CHANNEL_CREATE").await;
+    assert_eq!(created["d"]["id"], "11");
+    assert_eq!(created["d"]["name"], "secret");
+    b.expect_event("CHANNEL_UPDATE").await;
+    a.expect_event("CHANNEL_UPDATE").await;
+    a.silent().await;
+
+    // A role change takes it away again.
+    e.dir.hidden.lock().unwrap().insert((u(2), SECRET));
+    emit(
+        &e.bus,
+        DomainEvent::RoleUpdated {
+            guild: G1,
+            role: sr_core::RoleId::new(9),
+            payload: json!({"guild_id": "1", "role": {"id": "9"}}),
+        },
+    )
+    .await;
+    b.expect_event("GUILD_ROLE_UPDATE").await;
+    let deleted = b.expect_event("CHANNEL_DELETE").await;
+    assert_eq!(deleted["d"]["id"], "11");
+    assert_eq!(deleted["d"]["name"], "");
+    b.silent().await;
+    // Nothing changed for user 1.
+    a.expect_event("GUILD_ROLE_UPDATE").await;
+    a.silent().await;
+}
+
+/// D-1056: a thread goes with its parent.
+#[tokio::test]
+async fn losing_a_channel_takes_its_threads_first() {
+    let e = env();
+    e.dir.payloads.lock().unwrap().insert(G1, channel_payload());
+    let mut a = connect(&e);
+    a.identify("bot:1", GUILDS_MSGS, 1).await;
+    e.dir.hidden.lock().unwrap().insert((u(1), SECRET));
+    emit(
+        &e.bus,
+        DomainEvent::RoleDeleted {
+            guild: G1,
+            role: sr_core::RoleId::new(9),
+            payload: json!({"guild_id": "1", "role_id": "9"}),
+        },
+    )
+    .await;
+    a.expect_event("GUILD_ROLE_DELETE").await;
+    assert_eq!(a.expect_event("THREAD_DELETE").await["d"]["id"], "30");
+    assert_eq!(a.expect_event("CHANNEL_DELETE").await["d"]["id"], "11");
+    a.silent().await;
+}
+
+/// D-1056: in a large server `members` is the viewer alone, which says nothing about who is online.
+#[tokio::test]
+async fn a_large_guild_with_only_the_viewers_row_gets_no_presences() {
+    let e = env();
+    e.dir.payloads.lock().unwrap().insert(
+        G1,
+        json!({ "id": "1", "member_count": 60, "members": [{ "user": { "id": "1" } }] }),
+    );
+    let mut a = connect(&e);
+    a.recv().await;
+    a.send(json!({"op": 2, "d": {"token": "bot:1", "intents": GUILDS_MSGS}}))
+        .await;
+    a.expect_event("READY").await;
+    let gc = a.expect_event("GUILD_CREATE").await;
+    assert!(gc["d"].get("presences").is_none(), "{gc}");
+}
+
+/// GWS-2: the status chosen over REST holds for a session created after the gateway forgot the account.
+#[tokio::test]
+async fn a_new_session_keeps_the_stored_status() {
+    let e = env();
+    e.dir.stored.lock().unwrap().insert(
+        u(2),
+        PresenceUpdate {
+            status: "invisible".into(),
+            ..PresenceUpdate::default()
+        },
+    );
+    let mut a = connect(&e);
+    a.identify("user:1", intents::GUILDS | intents::GUILD_PRESENCES, 1)
+        .await;
+    a.drain().await;
+    let mut b = connect(&e);
+    b.identify("user:2", GUILDS_MSGS, 1).await;
+    let seen = a.presence_updates_of("2").await;
+    assert!(seen.iter().all(|p| p["status"] == "offline"), "{seen:?}");
+}
+
+/// Identify `token` on a new connection; the close code when it is refused.
+async fn try_identify(e: &Env, token: &str) -> (Client, Option<u16>) {
+    let mut c = connect(e);
+    c.recv().await;
+    c.send(json!({"op": 2, "d": {"token": token, "intents": GUILDS_MSGS}}))
+        .await;
+    let code = match c.frame().await {
+        Frame::Close { code, .. } => Some(code),
+        _ => None,
+    };
+    (c, code)
+}
+
+/// D-1058: 25 sessions per account; a disconnected one makes room, connected ones do not.
+#[tokio::test]
+async fn an_account_holds_at_most_twenty_five_sessions() {
+    let e = env();
+    let mut held = Vec::new();
+    for _ in 0..25 {
+        let (c, code) = try_identify(&e, "bot:5").await;
+        assert_eq!(code, None);
+        held.push(c);
+    }
+    let (_c, code) = try_identify(&e, "bot:5").await;
+    assert_eq!(code, Some(close::RATE_LIMITED));
+    // Refused retries are not counted against the rate, or they would lock the account out.
+    for _ in 0..10 {
+        let (_c, code) = try_identify(&e, "bot:5").await;
+        assert_eq!(code, Some(close::RATE_LIMITED));
+    }
+    // Another account is not affected.
+    let (_other, code) = try_identify(&e, "bot:6").await;
+    assert_eq!(code, None);
+    held.pop();
+    settle().await;
+    let (_c, code) = try_identify(&e, "bot:5").await;
+    assert_eq!(code, None, "the disconnected session made room");
+}
+
+/// D-1058: 30 IDENTIFYs in 60 seconds.
+#[tokio::test]
+async fn an_account_identifies_at_most_thirty_times_a_minute() {
+    let e = env();
+    for _ in 0..30 {
+        let (c, code) = try_identify(&e, "bot:5").await;
+        assert_eq!(code, None);
+        drop(c);
+        settle().await;
+    }
+    let (_c, code) = try_identify(&e, "bot:5").await;
+    assert_eq!(code, Some(close::RATE_LIMITED));
+}
+
+/// GWS-6: someone removed while their session is being built does not keep the server.
+#[tokio::test]
+async fn a_kick_during_identify_is_not_lost() {
+    let e = env();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *e.dir.payload_gate.lock().unwrap() = Some((entered.clone(), gate.clone()));
+    let mut a = connect(&e);
+    a.recv().await;
+    a.send(json!({"op": 2, "d": {"token": "bot:1", "intents": GUILDS_MSGS}}))
+        .await;
+    entered.notified().await;
+    e.dir.guilds.lock().unwrap().insert(u(1), vec![]);
+    emit(
+        &e.bus,
+        DomainEvent::MemberLeft {
+            guild: G1,
+            user: u(1),
+        },
+    )
+    .await;
+    gate.notify_one();
+    a.expect_event("READY").await;
+    a.expect_event("GUILD_CREATE").await;
+    assert_eq!(a.expect_event("GUILD_DELETE").await["d"]["id"], "1");
+    emit(&e.bus, msg(G1, OPEN, 900)).await;
+    a.silent().await;
+}
+
+/// A change of access made while the only member of an idle server is connecting is not lost.
+#[tokio::test]
+async fn an_access_change_during_identify_is_not_lost() {
+    let e = env();
+    e.dir.payloads.lock().unwrap().insert(G1, channel_payload());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *e.dir.payload_gate.lock().unwrap() = Some((entered.clone(), gate.clone()));
+    let mut a = connect(&e);
+    a.recv().await;
+    a.send(json!({"op": 2, "d": {"token": "user:1", "intents": GUILDS_MSGS}}))
+        .await;
+    entered.notified().await;
+    e.dir.hidden.lock().unwrap().insert((u(1), SECRET));
+    emit(&e.bus, channel_updated(11)).await;
+    settle().await;
+    gate.notify_one();
+    a.expect_event("READY").await;
+    assert_eq!(channel_ids(&a.expect_event("GUILD_CREATE").await), ["10", "11"]);
+    assert_eq!(channel_ids(&a.expect_event("GUILD_CREATE").await), ["10"]);
+}
+
+/// Bots get no resync after lost events, so they are told what they lost directly.
+#[tokio::test]
+async fn a_lagged_guild_topic_still_takes_lost_channels_from_bots() {
+    let l = Lagging::new();
+    l.e.dir
+        .payloads
+        .lock()
+        .unwrap()
+        .insert(G1, channel_payload());
+    let mut a = connect(&l.e);
+    a.identify("bot:1", GUILDS_MSGS, 1).await;
+    settle().await;
+    a.drain().await;
+    l.e.dir.hidden.lock().unwrap().insert((u(1), SECRET));
+    flood_guild(&l.e).await;
+    assert_eq!(a.next_event("CHANNEL_DELETE").await["d"]["id"], "11");
 }
