@@ -179,10 +179,7 @@ impl LibraryDraftOps {
         }
         input.cover_key = None;
         let series = self.draft_series(s, user).await?;
-        Ok(self
-            .svc
-            .update_series(sponsor(user), series, input)
-            .await?)
+        Ok(self.svc.update_series(sponsor(user), series, input).await?)
     }
 
     /// Set the cover of the draft series from an image the member uploaded (G-78): one JPEG or
@@ -682,9 +679,9 @@ impl SubmissionKind for LibraryKind {
         let series = series_of(s)?;
         let detail = self.svc.admin_series(sponsor(0), series).await?;
         let chapters = self.chapters_of(series).await?;
-        // The chapters this submission registered (for new chapters of a live series, the unpublished
-        // ones). Another member's pending chapters for the same series are theirs, not this
-        // submission's, for both kinds and also once the series is published (SEC-AUD-034, LC-1).
+        // The chapters this submission registered (for new chapters of a live series, only the
+        // unpublished ones). Another member's pending chapters for the same series are theirs, not
+        // this submission's, for both kinds and also once it is published (SEC-AUD-034, LC-1).
         let items = chapters
             .iter()
             .filter(|c| owns(mine, c.id) && (self.new_series || !c.published))

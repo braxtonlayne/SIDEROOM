@@ -232,8 +232,7 @@ pub trait SubmissionRepository: Send + Sync {
     async fn touch(&self, submission: i64) -> ReviewResult<()>;
     /// Submissions rejected (by decision time) or withdrawn (by withdrawal time) before
     /// `before_ms` that were not purged yet and are under no hold (D-1066).
-    async fn rejected_unpurged(&self, before_ms: i64, limit: u32)
-    -> ReviewResult<Vec<Submission>>;
+    async fn rejected_unpurged(&self, before_ms: i64, limit: u32) -> ReviewResult<Vec<Submission>>;
     /// When the latest event of `kind` was recorded.
     async fn last_event_ms(&self, submission: i64, kind: &str) -> ReviewResult<Option<i64>>;
 }

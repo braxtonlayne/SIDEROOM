@@ -714,11 +714,7 @@ impl SubmissionRepository for MemoryReviewRepo {
             .collect())
     }
 
-    async fn rejected_unpurged(
-        &self,
-        before_ms: i64,
-        limit: u32,
-    ) -> ReviewResult<Vec<Submission>> {
+    async fn rejected_unpurged(&self, before_ms: i64, limit: u32) -> ReviewResult<Vec<Submission>> {
         let ended = |s: &Submission| match s.state {
             SubmissionState::Rejected => s.decided_at_ms,
             SubmissionState::Withdrawn => Some(s.updated_at_ms),

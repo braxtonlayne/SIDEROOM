@@ -871,11 +871,7 @@ impl SubmissionRepository for PgReviewRepo {
         rows.iter().map(sub_from).collect()
     }
 
-    async fn rejected_unpurged(
-        &self,
-        before_ms: i64,
-        limit: u32,
-    ) -> ReviewResult<Vec<Submission>> {
+    async fn rejected_unpurged(&self, before_ms: i64, limit: u32) -> ReviewResult<Vec<Submission>> {
         // A withdrawn submission's decided_at (if any) is older than its withdrawal, so it is
         // dated by updated_at, which the withdrawal set.
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
