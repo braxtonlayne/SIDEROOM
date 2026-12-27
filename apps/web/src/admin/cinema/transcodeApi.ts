@@ -99,6 +99,8 @@ export interface AssetTranscode {
   duration_ms?: number | null;
   profile_version?: number | null;
   jobs: TranscodeJob[];
+  /** Set while a probe job waits: whether a worker that can take it is connected (D-1074). */
+  probe_worker_connected?: boolean | null;
 }
 export interface QueueCounts {
   queued: number;
@@ -194,6 +196,7 @@ export const getAssetTranscode = async (assetId: string): Promise<AssetTranscode
       profile_version?: number | null;
     };
     jobs: WireJob[];
+    probe_worker_connected?: boolean | null;
   }>(`/admin/cinema/assets/${enc(assetId)}`);
   return {
     asset_id: r.asset.id,
@@ -201,6 +204,7 @@ export const getAssetTranscode = async (assetId: string): Promise<AssetTranscode
     duration_ms: r.asset.duration_ms ?? null,
     profile_version: r.asset.profile_version ?? null,
     jobs: r.jobs.map(toJob),
+    probe_worker_connected: r.probe_worker_connected ?? null,
   };
 };
 export const retranscodeAsset = (assetId: string, reason?: string) =>

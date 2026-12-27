@@ -202,6 +202,11 @@ export function AssetTranscodeStatus({ assetId }: { assetId: string }) {
           </>
         )}
       </dl>
+      {a.jobs.some((j) => j.kind === 'probe' && j.state === 'queued') && (
+        <Notice variant="info" role="status" title={t('admin.assetPanel.waitingForWorker')}>
+          {a.probe_worker_connected === false ? t('admin.assetPanel.noWorkerConnected') : null}
+        </Notice>
+      )}
       {a.jobs.length === 0 ? (
         <p className="ss-na">{t('admin.assetPanel.noJobs')}</p>
       ) : (
