@@ -3,7 +3,7 @@
  * are read from a `<video>` element and encoded by sr-tools-wasm (the `gif` crate's encoder with our own
  * quantiser). 15 s and 20 MB caps. Nothing is uploaded; the GIF is offered as a download.
  */
-import { Button, Icon, ProgressBar } from '@sideroom/ui';
+import { Button, DraftInput, Icon, ProgressBar } from '@sideroom/ui';
 import { useEffect, useRef, useState } from 'react';
 import { announce } from '../../a11y/announcer';
 import { useT } from '../../i18n';
@@ -18,6 +18,22 @@ function fmtBytes(n: number): string {
   return n < 1024 * 1024
     ? `${Math.max(1, Math.round(n / 1024))} KB`
     : `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** The number in a box, or `undefined` while there is none (empty, or half typed). */
+function typed(text: string): number | undefined {
+  const n = Number(text);
+  return text.trim() === '' || !Number.isFinite(n) ? undefined : n;
+}
+/** A finished entry, held inside its limits; `undefined` keeps the previous value. */
+function held(text: string, min: number, max: number): number | undefined {
+  const n = typed(text);
+  return n === undefined ? undefined : Math.min(max, Math.max(min, n));
+}
+/** Committed while typing only when already inside the limits: `1` may be the start of `15`. */
+function within(text: string, min: number, max: number): number | undefined {
+  const n = typed(text);
+  return n !== undefined && n >= min && n <= max ? n : undefined;
 }
 
 export default function GifTool() {
@@ -174,45 +190,59 @@ export default function GifTool() {
         <div className="sr-st-panel">
           <label className="sr-st-field">
             <span>{t('studio.gif.start')}</span>
-            <input
-              type="number"
-              min={0}
-              max={Math.max(0, meta.duration - 0.1)}
-              step={0.1}
+            <DraftInput
               value={start}
-              onChange={(e) => setStart(Math.max(0, Number(e.target.value) || 0))}
-            />
+              format={String}
+              parse={(v) => within(v, 0, Infinity)}
+              finish={(v) => held(v, 0, Infinity)}
+              onCommit={setStart}
+            >
+              {(box) => (
+                <input
+                  type="number"
+                  min={0}
+                  max={Math.max(0, meta.duration - 0.1)}
+                  step={0.1}
+                  {...box}
+                />
+              )}
+            </DraftInput>
           </label>
           <label className="sr-st-field">
             <span>{t('studio.gif.length')}</span>
-            <input
-              type="number"
-              min={0.1}
-              max={maxLength}
-              step={0.1}
+            <DraftInput
               value={Math.min(length, maxLength)}
-              onChange={(e) => setLength(Math.max(0.1, Number(e.target.value) || 1))}
-            />
+              format={String}
+              parse={(v) => within(v, 0.1, Infinity)}
+              finish={(v) => held(v, 0.1, Infinity)}
+              onCommit={setLength}
+            >
+              {(box) => <input type="number" min={0.1} max={maxLength} step={0.1} {...box} />}
+            </DraftInput>
           </label>
           <label className="sr-st-field">
             <span>{t('studio.gif.width')}</span>
-            <input
-              type="number"
-              min={16}
-              max={Math.min(1024, meta.width)}
+            <DraftInput
               value={width}
-              onChange={(e) => setWidth(Number(e.target.value) || 320)}
-            />
+              format={String}
+              parse={(v) => within(v, 16, 1024)}
+              finish={(v) => held(v, 16, 1024)}
+              onCommit={setWidth}
+            >
+              {(box) => <input type="number" min={16} max={Math.min(1024, meta.width)} {...box} />}
+            </DraftInput>
           </label>
           <label className="sr-st-field">
             <span>{t('studio.gif.fps')}</span>
-            <input
-              type="number"
-              min={2}
-              max={25}
+            <DraftInput
               value={fps}
-              onChange={(e) => setFps(Math.min(25, Math.max(2, Number(e.target.value) || 10)))}
-            />
+              format={String}
+              parse={(v) => within(v, 2, 25)}
+              finish={(v) => held(v, 2, 25)}
+              onCommit={setFps}
+            >
+              {(box) => <input type="number" min={2} max={25} {...box} />}
+            </DraftInput>
           </label>
           <Button size="sm" onClick={() => void make()} disabled={busy}>
             {t('studio.gif.make')}

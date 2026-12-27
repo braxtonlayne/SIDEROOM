@@ -47,6 +47,7 @@ export function MetadataEditor({ detail, onSaved }: { detail: ShelfDetail; onSav
   const [picked, setPicked] = useState<LookupCandidate | null>(null);
   const [matches, setMatches] = useState<LookupCandidate[] | null>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [badYear, setBadYear] = useState(false);
   const lookupSection = section === 'cinema' ? 'cinema' : 'library';
 
   const providers = useQuery({
@@ -78,7 +79,10 @@ export function MetadataEditor({ detail, onSaved }: { detail: ShelfDetail; onSav
   const adopt = (c: LookupCandidate) => {
     setPicked(c);
     setTitle(c.title);
-    if (c.year) setYear(String(c.year));
+    if (c.year) {
+      setYear(String(c.year));
+      setBadYear(false);
+    }
     if (c.synopsis) setSynopsis(c.synopsis);
     if (c.genres.length) setGenres(c.genres.join(', '));
     setMatches(null);
@@ -124,6 +128,12 @@ export function MetadataEditor({ detail, onSaved }: { detail: ShelfDetail; onSav
       className="shv-editor"
       onSubmit={(e) => {
         e.preventDefault();
+        // Not a number would be sent as `null`, which erases the stored year.
+        if (!/^\d{0,4}$/.test(year.trim())) {
+          setBadYear(true);
+          setMessage(null);
+          return;
+        }
         save.mutate();
       }}
     >
@@ -136,7 +146,11 @@ export function MetadataEditor({ detail, onSaved }: { detail: ShelfDetail; onSav
         label={t('shelves.editor.year')}
         inputMode="numeric"
         value={year}
-        onChange={(e) => setYear(e.target.value)}
+        error={badYear ? t('p116h.shelves.badYear') : undefined}
+        onChange={(e) => {
+          setYear(e.target.value);
+          setBadYear(false);
+        }}
       />
       {section === 'music' ? (
         <>

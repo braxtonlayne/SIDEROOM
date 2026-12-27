@@ -1,3 +1,4 @@
+import { DraftInput } from '@sideroom/ui';
 import { useEffect, useState } from 'react';
 import { useT } from '../../i18n';
 import type { ToolProps } from '../registry';
@@ -11,6 +12,15 @@ import {
 } from './timerCore';
 import { useFocusTimer } from './useFocusTimer';
 import VoiceSyncControl from './VoiceSyncControl';
+
+const inMinutes = (text: string) => {
+  const m = Number(text);
+  return Number.isFinite(m) && m >= 1 && m <= 180 ? m : undefined;
+};
+const heldMinutes = (text: string) => {
+  const m = Number(text);
+  return text.trim() === '' || !Number.isFinite(m) ? undefined : Math.min(180, Math.max(1, m));
+};
 
 /** The face shared by the pomodoro, stopwatch and countdown tools. */
 export default function TimerPanel({ kind }: { kind: TimerKind } & Partial<ToolProps>) {
@@ -150,16 +160,15 @@ export default function TimerPanel({ kind }: { kind: TimerKind } & Partial<ToolP
           ).map(([key, label]) => (
             <label key={key} className="ud-field ud-field-narrow">
               <span>{t(label)}</span>
-              <input
-                type="number"
-                min={1}
-                max={180}
+              <DraftInput
                 value={Math.round(timer.config[key] / 60_000)}
-                onChange={(e) => {
-                  const m = Math.min(180, Math.max(1, Number(e.target.value) || 1));
-                  timer.setConfig({ [key]: m * 60_000 });
-                }}
-              />
+                format={String}
+                parse={inMinutes}
+                finish={heldMinutes}
+                onCommit={(m) => timer.setConfig({ [key]: m * 60_000 })}
+              >
+                {(box) => <input type="number" min={1} max={180} {...box} />}
+              </DraftInput>
             </label>
           ))}
         </fieldset>

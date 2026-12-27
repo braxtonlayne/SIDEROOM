@@ -247,7 +247,15 @@ describe('ColorPicker', () => {
     const hex = screen.getByLabelText('Hex');
     await userEvent.clear(hex);
     await userEvent.type(hex, '#0af');
+    // Three digits may be the start of six: taken only when typing is over.
+    expect(hex).toHaveValue('#0af');
+    await userEvent.tab();
     expect(onValueChange).toHaveBeenLastCalledWith('#00aaff');
+    expect(hex).toHaveValue('#00aaff');
+    await userEvent.clear(hex);
+    await userEvent.type(hex, '#abcdef');
+    expect(hex).toHaveValue('#abcdef');
+    expect(onValueChange).toHaveBeenLastCalledWith('#abcdef');
     await userEvent.clear(hex);
     await userEvent.type(hex, 'zzz');
     expect(hex).toHaveAttribute('aria-invalid', 'true');

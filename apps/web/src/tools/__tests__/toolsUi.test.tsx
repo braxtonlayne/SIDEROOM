@@ -271,6 +271,18 @@ describe('timers', () => {
     expect(clock()).toBe('25:00');
   });
 
+  it('a pomodoro length can be emptied and typed again', () => {
+    render(<PomodoroTool {...props} />);
+    const focus = screen.getByRole('spinbutton', { name: 'Focus' });
+    fireEvent.change(focus, { target: { value: '' } });
+    expect(focus).toHaveValue(null);
+    fireEvent.change(focus, { target: { value: '5' } });
+    fireEvent.change(focus, { target: { value: '50' } });
+    fireEvent.blur(focus);
+    expect(focus).toHaveValue(50);
+    expect(screen.getByRole('timer').textContent).toBe('50:00');
+  });
+
   it('a countdown takes a typed length and announces the end', async () => {
     vi.useFakeTimers({
       toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'],

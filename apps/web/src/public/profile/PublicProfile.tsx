@@ -9,6 +9,7 @@ import { ApiError, apiFetch } from '../../api/client';
 import { EntranceShell } from '../../components/EntranceShell';
 import { useT } from '../../i18n/react';
 import { cdnAddress } from './cdn';
+import './public-profile.css';
 
 /**
  * The public profile page (PRF-PRO-001, D-382, D-385). It renders exactly what `GET /public/profiles/{handle}`
@@ -147,7 +148,7 @@ export function PublicProfile({ handle }: { handle: string }) {
   };
   return (
     <BlocksEnv t={t} cdn={cdnAddress}>
-      <main id="main">
+      <main id="main" className="pp-public">
         <ProfileRenderer
           page={data.page}
           bannerUrl={cdnAddress('avatars', data.page.user.id, data.page.user.banner, 1024)}

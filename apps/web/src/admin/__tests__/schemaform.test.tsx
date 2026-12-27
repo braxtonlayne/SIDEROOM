@@ -83,3 +83,36 @@ describe('SchemaForm lists', () => {
     expect(screen.getAllByRole('group', { name: /Panels \d/ })).toHaveLength(1);
   });
 });
+
+describe('SchemaForm comma lists', () => {
+  const lists: SchemaField[] = [
+    { key: 'hosts', label: 'Hosts', type: 'list', item: { type: 'text' } },
+    { key: 'ids', label: 'Channels', type: 'channel_picker', multi: true },
+  ];
+
+  it('keeps the commas and spaces typed key by key', async () => {
+    let last: SettingsValues = {};
+    function Lists() {
+      const [values, setValues] = useState<SettingsValues>({});
+      return (
+        <SchemaForm
+          fields={lists}
+          values={values}
+          onChange={(v) => {
+            setValues(v);
+            last = v;
+          }}
+        />
+      );
+    }
+    render(<Lists />);
+    const hosts = screen.getByRole('textbox', { name: 'Hosts' });
+    await userEvent.type(hosts, 'a.com, b.com');
+    expect(hosts).toHaveValue('a.com, b.com');
+    expect(last.hosts).toEqual(['a.com', 'b.com']);
+    const ids = screen.getByRole('textbox', { name: 'Channels' });
+    await userEvent.type(ids, '11, 22');
+    expect(ids).toHaveValue('11, 22');
+    expect(last.ids).toEqual(['11', '22']);
+  });
+});

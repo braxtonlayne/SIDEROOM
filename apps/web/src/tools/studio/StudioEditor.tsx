@@ -3,7 +3,7 @@
  * drag selects a region for crop and redaction, and a panel per mode holds the options. Nothing in this file
  * (or the session) sends the image anywhere: "Use the edited image" hands a Blob to the caller, which decides.
  */
-import { Button, Icon, NativeSelect } from '@sideroom/ui';
+import { Button, DraftInput, Icon, NativeSelect } from '@sideroom/ui';
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { announce } from '../../a11y/announcer';
 import { useT } from '../../i18n';
@@ -46,6 +46,17 @@ function fmtBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** The number in a box held inside its limits, or `undefined` (keep the previous value) when there is none. */
+function held(text: string, min: number, max = Infinity): number | undefined {
+  const n = Number(text);
+  return text.trim() === '' || !Number.isFinite(n) ? undefined : Math.min(max, Math.max(min, n));
+}
+/** Committed while typing only when already inside the limits: `1` may be the start of `12`. */
+function within(text: string, min: number, max = Infinity): number | undefined {
+  const n = Number(text);
+  return held(text, min, max) === n ? n : undefined;
 }
 
 export function StudioEditor({
@@ -328,23 +339,27 @@ export function StudioEditor({
           <>
             <label className="sr-st-field">
               <span>{t('studio.resize.width')}</span>
-              <input
-                type="number"
-                min={1}
-                max={4096}
+              <DraftInput
                 value={w}
-                onChange={(e) => setWidth(Number(e.target.value) || 1)}
-              />
+                format={String}
+                parse={(v) => within(v, 1)}
+                finish={(v) => held(v, 1)}
+                onCommit={setWidth}
+              >
+                {(box) => <input type="number" min={1} max={4096} {...box} />}
+              </DraftInput>
             </label>
             <label className="sr-st-field">
               <span>{t('studio.resize.height')}</span>
-              <input
-                type="number"
-                min={1}
-                max={4096}
+              <DraftInput
                 value={h}
-                onChange={(e) => setHeight(Number(e.target.value) || 1)}
-              />
+                format={String}
+                parse={(v) => within(v, 1)}
+                finish={(v) => held(v, 1)}
+                onCommit={setHeight}
+              >
+                {(box) => <input type="number" min={1} max={4096} {...box} />}
+              </DraftInput>
             </label>
             <label className="sr-st-check">
               <input type="checkbox" checked={lock} onChange={(e) => setLock(e.target.checked)} />
@@ -379,13 +394,15 @@ export function StudioEditor({
           <>
             <label className="sr-st-field">
               <span>{t('studio.pad.amount')}</span>
-              <input
-                type="number"
-                min={0}
-                max={2048}
+              <DraftInput
                 value={border}
-                onChange={(e) => setBorder(Math.max(0, Number(e.target.value) || 0))}
-              />
+                format={String}
+                parse={(v) => within(v, 0)}
+                finish={(v) => held(v, 0)}
+                onCommit={setBorder}
+              >
+                {(box) => <input type="number" min={0} max={2048} {...box} />}
+              </DraftInput>
             </label>
             <label className="sr-st-field">
               <span>{t('studio.pad.colour')}</span>
@@ -531,13 +548,15 @@ export function StudioEditor({
           <>
             <label className="sr-st-field">
               <span>{t('studio.palette.count')}</span>
-              <input
-                type="number"
-                min={2}
-                max={16}
+              <DraftInput
                 value={count}
-                onChange={(e) => setCount(Math.min(16, Math.max(2, Number(e.target.value) || 6)))}
-              />
+                format={String}
+                parse={(v) => within(v, 2, 16)}
+                finish={(v) => held(v, 2, 16)}
+                onCommit={setCount}
+              >
+                {(box) => <input type="number" min={2} max={16} {...box} />}
+              </DraftInput>
             </label>
             <Button size="sm" onClick={() => void extract()}>
               {t('studio.palette.extract')}
