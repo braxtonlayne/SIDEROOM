@@ -741,6 +741,28 @@ pub async fn revoke_guest_link(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Revoke every guest link of a running Activity without their tokens (D-1090): the lobby host revokes all of
+/// them, another participant only their own.
+#[utoipa::path(
+    delete, path = "/activity-instances/{instance_id}/guest-links", tag = "activities",
+    params(("instance_id" = String, Path, description = INSTANCE)),
+    responses((status = 204), (status = 404, body = ErrorBody)),
+    security(("session" = []))
+)]
+pub async fn revoke_guest_links(
+    UserOnly(p): UserOnly,
+    Ext(deps): Ext<ActivitiesDeps>,
+    Path(instance): Path<String>,
+) -> MsgResult<StatusCode> {
+    deps.require_enabled()?;
+    let instance = id(&instance, sr_not_found())?;
+    deps.service
+        .revoke_guest_links(p.user_id, instance)
+        .await
+        .map_err(act)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// The address a request comes from, for the guest join limiter: the last `X-Forwarded-For` entry behind a
 /// trusted proxy, otherwise the socket peer.
 fn peer_ip(

@@ -139,6 +139,7 @@ fn setup(recheck_ms: u64, seats: usize) -> (GuestGateway, Arc<World>) {
             recheck: Duration::from_millis(recheck_ms),
             allowed_origins: vec!["https://chat.example".into()],
             max_connections: 100,
+            max_waiting_per_ip: 2,
         },
     );
     (gg, world)
@@ -393,5 +394,31 @@ fn a_guest_or_lobby_token_is_not_a_voice_join_token() {
         String::new(),
     ] {
         assert!(signer.verify(&t, 0).is_err(), "{t}");
+    }
+}
+
+#[tokio::test]
+async fn one_address_holds_only_a_few_sockets_that_have_not_been_seated() {
+    let (gg, w) = setup(5000, 8);
+    add_guest(&w, "srg_a", &lobby_token(1), "Amber Otter 42");
+    let from = |ip: &str| ConnectParams {
+        peer: Some(ip.parse().unwrap()),
+        ..ConnectParams::default()
+    };
+    // Two sockets that say nothing fill the address's places; the third is turned away at once.
+    let _first = Client::connect(&gg, from("192.0.2.1"));
+    let _second = Client::connect(&gg, from("192.0.2.1"));
+    tokio::task::yield_now().await;
+    let mut third = Client::connect(&gg, from("192.0.2.1"));
+    assert_eq!(third.closed_with().await, CLOSE_FULL);
+    // Another address is not affected, and a seated socket no longer counts.
+    let mut seated = Vec::new();
+    for _ in 0..3 {
+        let mut other = Client::connect(&gg, from("192.0.2.2"));
+        other
+            .send(json!({"op": "hello", "guest_token": "srg_a"}))
+            .await;
+        assert_eq!(other.json().await["op"], "ready");
+        seated.push(other);
     }
 }

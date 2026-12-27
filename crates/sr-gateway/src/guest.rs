@@ -35,21 +35,23 @@
 //! * [`CLOSE_BAD_FRAME`] 4400: not JSON, or a frame without an `op`.
 //! * [`CLOSE_UNAUTHORIZED`] 4401: no or a bad credential, or no hello in time.
 //! * [`CLOSE_FORBIDDEN`] 4403: a second topic, an unknown op, a binary frame, a frame before hello: the "403/Drop".
-//! * [`CLOSE_FULL`] 4409: the lobby has no free seat.
+//! * [`CLOSE_FULL`] 4409: the lobby has no free seat, or the address holds too many unseated sockets.
 //! * [`CLOSE_GONE`] 4410: the link was revoked, expired, or the Activity ended (also announced as `closed`).
 //! * [`CLOSE_TOO_LARGE`] 4413: a frame over [`MAX_FRAME`].
 //!
 //! The credential is checked again every [`GuestConfig::recheck`], so a revoked link, an expired session or an
 //! ended Activity disconnects the seat within that time.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use axum::Router;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State};
+use axum::extract::{Extension, Query, State};
 use axum::http::header::{COOKIE, ORIGIN};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -66,7 +68,7 @@ use tokio::sync::mpsc;
 
 use crate::conn::{ConnectParams, Frame};
 use crate::traits::Authenticator;
-use crate::ws::SESSION_COOKIE;
+use crate::ws::{PeerIp, SESSION_COOKIE};
 
 pub const CLOSE_BAD_FRAME: u16 = 4400;
 pub const CLOSE_UNAUTHORIZED: u16 = 4401;
@@ -117,6 +119,9 @@ pub struct GuestConfig {
     pub allowed_origins: Vec<String>,
     /// Sockets open at once (all lobbies).
     pub max_connections: usize,
+    /// Sockets one client address may hold that have not been seated yet (P2-AUTH-NET-5). The address comes
+    /// from [`PeerIp`]; without one there is no per-address cap.
+    pub max_waiting_per_ip: usize,
 }
 
 impl Default for GuestConfig {
@@ -126,6 +131,7 @@ impl Default for GuestConfig {
             recheck: Duration::from_secs(5),
             allowed_origins: Vec::new(),
             max_connections: 2000,
+            max_waiting_per_ip: 16,
         }
     }
 }
@@ -136,6 +142,51 @@ struct Inner {
     hub: LobbyHub,
     cfg: GuestConfig,
     open: AtomicUsize,
+    /// Unseated sockets per client address.
+    waiting: Mutex<HashMap<IpAddr, usize>>,
+}
+
+impl Inner {
+    fn waiting(&self) -> MutexGuard<'_, HashMap<IpAddr, usize>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A socket's place in its address's count while it is not seated; dropping it gives the place back.
+struct WaitingSlot {
+    inner: Arc<Inner>,
+    peer: Option<IpAddr>,
+}
+
+impl WaitingSlot {
+    /// `None` when `peer` already holds [`GuestConfig::max_waiting_per_ip`] unseated sockets.
+    fn take(inner: &Arc<Inner>, peer: Option<IpAddr>) -> Option<Self> {
+        if let Some(ip) = peer {
+            let mut by_ip = inner.waiting();
+            let n = by_ip.get(&ip).copied().unwrap_or(0);
+            if n >= inner.cfg.max_waiting_per_ip {
+                return None;
+            }
+            by_ip.insert(ip, n + 1);
+        }
+        Some(Self {
+            inner: inner.clone(),
+            peer,
+        })
+    }
+}
+
+impl Drop for WaitingSlot {
+    fn drop(&mut self) {
+        let Some(ip) = self.peer else { return };
+        let mut by_ip = self.inner.waiting();
+        if let Some(n) = by_ip.get_mut(&ip) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                by_ip.remove(&ip);
+            }
+        }
+    }
 }
 
 /// The guest socket's state: the lobby relay and the two seams. Cheap to clone.
@@ -158,6 +209,7 @@ impl GuestGateway {
                 hub,
                 cfg,
                 open: AtomicUsize::new(0),
+                waiting: Mutex::default(),
             }),
         }
     }
@@ -197,6 +249,7 @@ pub async fn guest_handler(
     State(gg): State<GuestGateway>,
     Query(q): Query<GuestQuery>,
     headers: HeaderMap,
+    peer: Option<Extension<PeerIp>>,
     ws: WebSocketUpgrade,
 ) -> Response {
     if q.v != Some(1) {
@@ -220,8 +273,7 @@ pub async fn guest_handler(
             .get(ORIGIN)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned),
-        // The guest socket keeps its own limits (one per lobby seat).
-        peer: None,
+        peer: peer.map(|Extension(PeerIp(ip))| ip),
     };
     ws.max_message_size(MAX_FRAME)
         .on_upgrade(move |socket| serve_socket(gg, params, socket))
@@ -317,7 +369,10 @@ async fn run_guest_inner(
     tx: &mpsc::Sender<Frame>,
 ) {
     let cfg = &gg.inner.cfg;
-    // 1. hello, in time.
+    // 1. hello, in time. Until it is seated the socket counts against its address.
+    let Some(waiting) = WaitingSlot::take(&gg.inner, params.peer) else {
+        return close(tx, CLOSE_FULL, "too many sockets").await;
+    };
     let first = match tokio::time::timeout(cfg.hello_timeout, rx.recv()).await {
         Ok(Some(f)) => f,
         Ok(None) => return,
@@ -363,6 +418,7 @@ async fn run_guest_inner(
         gg.inner.hub.detach(lobby, seat);
         return;
     }
+    drop(waiting);
     // 4. the loop.
     let mut recheck = tokio::time::interval(cfg.recheck);
     recheck.tick().await;

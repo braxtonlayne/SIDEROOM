@@ -2,6 +2,9 @@ name: Rust
 on:
   push: { branches: [main] }
   pull_request:
+  # Advisories are published whether or not anybody pushes: main is checked every day (DEPLOY-7).
+  schedule:
+    - cron: "17 5 * * *"
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
@@ -13,12 +16,24 @@ env:
   # The Postgres-backed suites (#[ignore]d unless this is set) run in their own step below.
   SR_TEST_DATABASE_URL: postgres://sideroom:sideroom_ci@localhost:5432/sideroom
 concurrency:
-  group: rust-${{ github.ref }}
+  group: rust-${{ github.ref }}-${{ github.event_name == 'schedule' && 'advisories' || 'build' }}
   cancel-in-progress: true
 permissions:
   contents: read
 jobs:
+  # The daily run does this and nothing else.
+  advisories:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with: { tool: "cargo-deny" }
+      - run: cargo deny check
   fmt-clippy-test:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 80
     services:

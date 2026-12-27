@@ -3,6 +3,7 @@
 //! URL is accepted by a fake that checks its query like a real service would (it only checks the
 //! shape: verifying the signature is covered by the AWS documentation vectors in the unit tests).
 
+use sr_storage::s3admin::S3Admin;
 use sr_storage::s3multipart::S3Multipart;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -376,7 +377,8 @@ async fn a_pinned_client_connects_to_the_checked_address_and_never_looks_the_nam
         "topsecretvalue",
     )
     .unwrap()
-    .pinned(&[addr]);
+    .pinned(&[addr])
+    .unwrap();
     m.delete_object("k/o.bin").await.unwrap();
     let seen = server.await.unwrap();
     assert!(
@@ -397,4 +399,81 @@ async fn a_pinned_client_connects_to_the_checked_address_and_never_looks_the_nam
     )
     .unwrap();
     assert!(unpinned.delete_object("k/o.bin").await.is_err());
+}
+
+/// A store that answers with a redirect must not move our request to another address (the bucket may
+/// belong to a member, and the target may be inside the network).
+#[tokio::test]
+async fn a_redirect_from_the_store_is_not_followed() {
+    let inside = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = format!("http://{}/inside", inside.local_addr().unwrap());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let bucket = tokio::spawn(async move {
+        let resp = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nlocation: {target}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        );
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut chunk = [0u8; 4096];
+            let _ = sock.read(&mut chunk).await;
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+
+    let endpoint = format!("http://127.0.0.1:{port}");
+    let multipart = S3Multipart::new(&endpoint, "sideroom", "garage", "GKexample", "not-a-secret")
+        .unwrap()
+        .with_timeout(Duration::from_secs(5));
+    assert!(multipart.delete_object("k/o.bin").await.is_err());
+    let admin = S3Admin::new(&endpoint, "sideroom", "garage", "GKexample", "not-a-secret").unwrap();
+    assert!(
+        admin
+            .put_bucket_cors(&["https://app.example.test".to_owned()])
+            .await
+            .is_err()
+    );
+
+    // A followed redirect would have connected here before either call returned.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), inside.accept())
+            .await
+            .is_err(),
+        "the redirect target was contacted"
+    );
+    bucket.abort();
+}
+
+/// The pin is registered under the name the HTTP client asks for, however the endpoint spells it.
+#[tokio::test]
+async fn every_spelling_of_a_pinned_host_reaches_the_pinned_address() {
+    for (host, path_style) in [
+        ("Rebind.SHELF.Invalid", true),
+        ("rebind.shelf.invalid.", true),
+        ("b\u{fc}cher.invalid", true),
+        ("B\u{dc}CHER.invalid", false),
+        ("user@rebind.shelf.invalid", true),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(fake_s3(
+            listener,
+            vec![("HTTP/1.1 204 No Content", String::new())],
+        ));
+        let multipart = S3Multipart::new(
+            &format!("http://{host}:{}", addr.port()),
+            "sideroom",
+            "garage",
+            "GKexample",
+            "not-a-secret",
+        )
+        .unwrap()
+        .with_path_style(path_style)
+        .pinned(&[addr])
+        .unwrap();
+        multipart.delete_object("k/o.bin").await.expect(host);
+        server.await.unwrap();
+    }
 }

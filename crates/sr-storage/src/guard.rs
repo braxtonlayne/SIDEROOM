@@ -11,7 +11,7 @@
 //! own `reqwest` and has no resolver hook. Those paths re-check the endpoint through the guard immediately
 //! before the call, which narrows the window to the milliseconds between the check and the connect.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 
 use async_trait::async_trait;
 
@@ -23,37 +23,85 @@ pub trait EndpointGuard: Send + Sync {
     async fn validated_addrs(&self, url: &str) -> Result<Vec<SocketAddr>, String>;
 }
 
-/// The host name of a `scheme://host[:port]` base URL when it is a name (an IP literal needs no pinning).
-pub(crate) fn pin_host(base_url: &str) -> Option<String> {
-    let rest = base_url.split_once("://").map_or(base_url, |(_, r)| r);
-    let authority = rest.split('/').next().unwrap_or(rest);
-    let host = match authority.rsplit_once(':') {
-        Some((h, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => h,
-        _ => authority,
-    };
-    let host = host.trim_matches(|c| c == '[' || c == ']');
-    if host.is_empty() || host.parse::<IpAddr>().is_ok() {
-        return None;
+/// Refuses every name: a pinned client reaches the pinned host and no other.
+struct NoLookup;
+
+impl reqwest::dns::Resolve for NoLookup {
+    fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let refused: Box<dyn std::error::Error + Send + Sync> =
+            "host is not pinned to a checked address".into();
+        Box::pin(std::future::ready(Err::<reqwest::dns::Addrs, _>(refused)))
     }
-    Some(host.to_owned())
+}
+
+/// `builder` pinned to `addrs` for the host of `base_url`, with every other name refused. The host comes from
+/// the URL parser `reqwest` itself uses, so it is exactly the name it will ask for (punycode, lower case, a
+/// trailing dot kept). An IP literal needs no pin. A URL with no readable host is an error: never an
+/// unpinned client.
+pub(crate) fn pin(
+    builder: reqwest::ClientBuilder,
+    base_url: &str,
+    addrs: &[SocketAddr],
+) -> Result<reqwest::ClientBuilder, &'static str> {
+    let url = reqwest::Url::parse(base_url).map_err(|_| "the endpoint is not a URL")?;
+    if url.host_str().is_none() {
+        return Err("the endpoint has no host");
+    }
+    let builder = builder.dns_resolver(NoLookup);
+    Ok(match url.domain() {
+        Some(name) => builder.resolve_to_addrs(name, addrs),
+        None => builder,
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::pin_host;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::pin;
+
+    /// A server on loopback that answers every request with 204.
+    async fn server() -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut chunk = [0u8; 4096];
+                let _ = sock.read(&mut chunk).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
+                    .await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn a_pinned_client_refuses_another_name_and_an_unpinned_one_is_unchanged() {
+        let addr = server().await;
+        let other = format!("http://localhost:{}/", addr.port());
+        let builder = reqwest::Client::builder().no_proxy();
+        let pinned = pin(builder, "http://shelf.invalid", &[addr])
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(pinned.get(&other).send().await.is_err());
+
+        // The operator's own storage is never pinned and keeps normal name lookup.
+        let plain = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert_eq!(plain.get(&other).send().await.unwrap().status(), 204);
+    }
 
     #[test]
-    fn only_names_are_pinned() {
-        assert_eq!(
-            pin_host("https://s3.example.test").as_deref(),
-            Some("s3.example.test")
-        );
-        assert_eq!(
-            pin_host("http://shelf.s3.example.test:3900/x").as_deref(),
-            Some("shelf.s3.example.test")
-        );
-        assert_eq!(pin_host("http://127.0.0.1:3900"), None);
-        assert_eq!(pin_host("http://[::1]:3900"), None);
-        assert_eq!(pin_host(""), None);
+    fn a_pin_without_a_readable_host_is_an_error() {
+        let builder = || reqwest::Client::builder();
+        for bad in ["", "s3.example.test", "http://", "data:text/plain,x"] {
+            assert!(pin(builder(), bad, &[]).is_err(), "{bad}");
+        }
+        assert!(pin(builder(), "http://127.0.0.1:3900", &[]).is_ok());
+        assert!(pin(builder(), "http://[::1]:3900", &[]).is_ok());
     }
 }

@@ -74,3 +74,15 @@ jobs:
         run: node e2e/sdk-compat/open-issue.mjs --report "e2e/sdk-compat/report/${{ matrix.library }}.xml" --create
         env:
           GH_TOKEN: ${{ github.token }}
+      # A build or `cargo deny` failure happens before there is a report: the issue must still be opened.
+      - name: Open or update the failure issue (no report)
+        if: failure() && hashFiles(format('e2e/sdk-compat/report/{0}.xml', matrix.library)) == ''
+        run: |
+          title="SDK compat: $LIBRARY did not reach the walk"
+          body="The run failed before writing a report (build, cargo deny or server start): $RUN_URL"
+          number="$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then gh issue comment "$number" --body "$body"; else gh issue create --title "$title" --body "$body"; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIBRARY: ${{ matrix.library }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

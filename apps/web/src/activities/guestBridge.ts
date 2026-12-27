@@ -31,11 +31,20 @@ export interface BridgeOptions {
   /** This member's own user id (their frame's messages go to the lobby under it). */
   selfId: string;
   room: ActivityDataBridge;
+  /** The relay refused the link for good (revoked, expired, the Activity ended). */
+  onGone?: () => void;
   /** Test seam. */
   open?: typeof openLobby;
 }
 
 type GuestListener = (instance: string, from: string, bytes: Uint8Array) => void;
+
+/** Close codes that mean the link no longer works; anything else is a lost connection worth another try. */
+const LINK_GONE = new Set([4401, 4403, 4410]);
+/** Waits before the next try after a lost connection; the last one repeats. */
+const RETRY_MS = [1000, 2000, 5000, 10_000, 30_000];
+/** The only ids a relayed guest message may claim. */
+const GUEST_ID = /^g\d+$/;
 
 /** Who is in each instance's lobby as a guest, by callsign; the game's participant list adds them (D-397). */
 const guestRoster = new Map<string, Participant[]>();
@@ -61,6 +70,8 @@ const guestListeners = new Set<GuestListener>();
 export class GuestBridge {
   private lobby: Lobby | null = null;
   private offRoom: (() => void) | null = null;
+  private retry: ReturnType<typeof setTimeout> | undefined;
+  private failures = 0;
   private stopped = false;
   /** The host the guests are told about (D-388: it moves when the host leaves a `host_handoff` game). */
   private hostId: string;
@@ -73,10 +84,19 @@ export class GuestBridge {
     this.hostId = o.hostId;
   }
 
-  /** Seat in the lobby and start relaying. Resolves once the relay seated us. */
+  /** Seat in the lobby and start relaying. A lost connection is opened again until `stop`. */
   async start(): Promise<void> {
     const key = await importGameKey(this.o.gameKey);
     if (this.stopped) return;
+    // room -> lobby. A message that is itself a relayed guest message is not sent back to the lobby.
+    this.offRoom = this.o.room.onMessage((inst, sender, bytes) => {
+      if (inst !== this.o.instanceId || unwrapFromRoom(bytes)) return;
+      void this.lobby?.publish(encodeRelayed(sender, bytes));
+    });
+    this.connect(key);
+  }
+
+  private connect(key: CryptoKey): void {
     const lobby = (this.o.open ?? openLobby)({
       url: guestSocketUrl(),
       hello: { lobby_token: this.o.lobbyToken },
@@ -84,7 +104,24 @@ export class GuestBridge {
       key,
     });
     this.lobby = lobby;
-    await lobby.seated;
+    lobby.onEnd((code) => this.ended(key, lobby, code));
+    // lobby -> room. Only guests' own data; a member seat's payload is never re-broadcast.
+    lobby.onMessage((m) => {
+      if (m.role !== 'guest') return;
+      const d = decodeLobby(m.seat, m.role, m.bytes);
+      if (!d || d.kind !== 'data') return;
+      for (const l of [...guestListeners]) l(this.o.instanceId, d.from, d.bytes);
+      void this.o.room.send(this.o.instanceId, wrapForRoom(d.from, d.bytes));
+    });
+    void lobby.seated.then(
+      () => this.seated(lobby),
+      () => undefined, // `onEnd` hears of it too
+    );
+  }
+
+  private seated(lobby: Lobby): void {
+    if (this.stopped || this.lobby !== lobby) return;
+    this.failures = 0;
     const roster = () =>
       setRoster(
         this.o.instanceId,
@@ -111,19 +148,21 @@ export class GuestBridge {
       if (now.some((p) => !known.has(p.seat) && p.role === 'guest')) announce();
       known = new Set(now.map((p) => p.seat));
     });
-    // room -> lobby. A message that is itself a relayed guest message is not sent back to the lobby.
-    this.offRoom = this.o.room.onMessage((inst, sender, bytes) => {
-      if (inst !== this.o.instanceId || unwrapFromRoom(bytes)) return;
-      void lobby.publish(encodeRelayed(sender, bytes));
-    });
-    // lobby -> room. Only guests' own data; a member seat's payload is never re-broadcast.
-    lobby.onMessage((m) => {
-      if (m.role !== 'guest') return;
-      const d = decodeLobby(m.seat, m.role, m.bytes);
-      if (!d || d.kind !== 'data') return;
-      for (const l of [...guestListeners]) l(this.o.instanceId, d.from, d.bytes);
-      void this.o.room.send(this.o.instanceId, wrapForRoom(d.from, d.bytes));
-    });
+  }
+
+  private ended(key: CryptoKey, lobby: Lobby, code: number): void {
+    if (this.stopped || this.lobby !== lobby) return;
+    this.lobby = null;
+    this.announceHost = null;
+    setRoster(this.o.instanceId, []);
+    if (LINK_GONE.has(code)) {
+      stopBridge(this.instanceId);
+      this.o.onGone?.();
+      return;
+    }
+    const wait = RETRY_MS[Math.min(this.failures, RETRY_MS.length - 1)];
+    this.failures += 1;
+    this.retry = setTimeout(() => this.connect(key), wait);
   }
 
   private announceHost: (() => void) | null = null;
@@ -140,13 +179,9 @@ export class GuestBridge {
     void this.lobby?.publish(encodeRelayed(this.o.selfId, bytes));
   }
 
-  /** The relay ended the lobby (revoked, expired, ended). */
-  onEnd(cb: (code: number) => void): () => void {
-    return this.lobby ? this.lobby.onEnd(cb) : () => undefined;
-  }
-
   stop(): void {
     this.stopped = true;
+    clearTimeout(this.retry);
     this.offRoom?.();
     this.offRoom = null;
     this.lobby?.close();
@@ -166,7 +201,7 @@ export function startBridge(o: BridgeOptions): GuestBridge {
   const b = new GuestBridge(o);
   bridges.set(o.instanceId, b);
   void b.start().catch(() => {
-    // The relay refused the seat (the link was revoked, the instance ended): nothing to bridge.
+    // The game key could not be read: nothing to bridge.
     if (bridges.get(o.instanceId) === b) bridges.delete(o.instanceId);
     b.stop();
   });
@@ -182,8 +217,13 @@ export function stopBridge(instanceId: string): void {
  * The data bridge an Activity frame gets: the room's channel, plus, when this member bridges a guest link, the guest
  * messages (already tagged `g<seat>`) and their own sends going to the guests. Messages from other members' bridges
  * (a guest's, wrapped for the room) are unwrapped here so every member's game sees the guest under its id.
+ * `linkCreators` names the members who made the instance's working links (none when the game takes no guests):
+ * only they bridge, so a wrapper from anybody else, or one claiming a member's id, stays that sender's data.
  */
-export function guestAwareData(room: ActivityDataBridge): ActivityDataBridge {
+export function guestAwareData(
+  room: ActivityDataBridge,
+  linkCreators: (instance: string) => readonly string[],
+): ActivityDataBridge {
   return {
     join: (i) => room.join(i),
     leave: (i) => room.leave(i),
@@ -195,7 +235,8 @@ export function guestAwareData(room: ActivityDataBridge): ActivityDataBridge {
     onMessage(cb) {
       const offRoom = room.onMessage((inst, sender, bytes) => {
         const wrapped = unwrapFromRoom(bytes);
-        if (wrapped) cb(inst, wrapped.from, wrapped.bytes);
+        if (wrapped && GUEST_ID.test(wrapped.from) && linkCreators(inst).includes(sender))
+          cb(inst, wrapped.from, wrapped.bytes);
         else cb(inst, sender, bytes);
       });
       // This member's own bridge hands their frame the guests' messages directly (the room never echoes to the sender).

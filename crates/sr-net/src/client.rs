@@ -40,6 +40,18 @@ pub fn is_redirect(status: u16) -> bool {
     matches!(status, 301 | 302 | 303 | 307 | 308)
 }
 
+/// Refuses every lookup. The pinned host is an override applied on top of this, so a name
+/// without a pin fails instead of reaching the system resolver.
+struct NoLookup;
+
+impl reqwest::dns::Resolve for NoLookup {
+    fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let refused: Box<dyn std::error::Error + Send + Sync> =
+            "host is not pinned to a checked address".into();
+        Box::pin(std::future::ready(Err::<reqwest::dns::Addrs, _>(refused)))
+    }
+}
+
 /// A reqwest builder that is safe for one hop: no redirects, no environment proxies, no
 /// idle pooling, and the host resolved only to the validated `addrs`. Every transport in
 /// the workspace that talks to an untrusted URL must start from this.
@@ -50,9 +62,12 @@ pub fn pinned_builder(user_agent: &str, url: &Url, addrs: &[SocketAddr]) -> reqw
         .no_proxy()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(TOTAL_TIMEOUT)
-        .pool_max_idle_per_host(0);
+        .pool_max_idle_per_host(0)
+        .dns_resolver(NoLookup);
     if let Some(Host::Domain(d)) = url.host() {
-        builder = builder.resolve_to_addrs(d.trim_end_matches('.'), addrs);
+        // Registered exactly as the URL has it: reqwest matches the name it connects to
+        // byte for byte, a trailing dot included.
+        builder = builder.resolve_to_addrs(d, addrs);
     }
     builder
 }
@@ -1057,5 +1072,42 @@ mod tests {
                 .is_err()
         );
         assert_eq!(script.0.lock().unwrap().len(), 1);
+    }
+
+    /// Answer one HTTP request on a local port.
+    async fn one_reply() -> SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut chunk = [0u8; 4096];
+            let _ = sock.read(&mut chunk).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
+                .await;
+            let _ = sock.shutdown().await;
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn a_trailing_dot_host_still_uses_the_pinned_address() {
+        let addr = one_reply().await;
+        // `.invalid` never resolves, so only the pin can make this connect.
+        let url = Url::parse(&format!("http://rebind.invalid.:{}/", addr.port())).unwrap();
+        let client = pinned_builder("test", &url, &[addr]).build().unwrap();
+        let resp = client.get(url).send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 204);
+    }
+
+    #[tokio::test]
+    async fn a_host_without_a_pin_is_never_looked_up() {
+        let addr = one_reply().await;
+        let pinned = Url::parse("http://pinned.invalid/").unwrap();
+        let client = pinned_builder("test", &pinned, &[addr]).build().unwrap();
+        // The system resolver would answer `localhost` and reach the listener.
+        let other = format!("http://localhost:{}/", addr.port());
+        assert!(client.get(&other).send().await.is_err());
     }
 }

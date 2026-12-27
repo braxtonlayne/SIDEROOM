@@ -377,7 +377,7 @@ impl S3MountIo {
                     .validated_addrs(&c.base_url())
                     .await
                     .map_err(|e| StorageError::Backend(format!("endpoint refused: {e}")))?;
-                Ok(c.pinned(&addrs))
+                c.pinned(&addrs)
             }
         }
     }

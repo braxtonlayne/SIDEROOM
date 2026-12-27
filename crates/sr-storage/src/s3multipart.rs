@@ -104,8 +104,8 @@ pub struct S3Multipart {
     /// Path-style (`endpoint/bucket/key`) or virtual-hosted (`bucket.endpoint-host/key`) addressing.
     path_style: bool,
     timeout: Duration,
-    /// Addresses the host name is pinned to (see [`crate::guard`]); empty means the system resolver.
-    pin: Vec<std::net::SocketAddr>,
+    /// Addresses the host name is pinned to (see [`crate::guard`]); `None` means the system resolver.
+    pin: Option<Vec<std::net::SocketAddr>>,
     client: reqwest::Client,
 }
 
@@ -157,6 +157,7 @@ impl S3Multipart {
     ) -> Result<Self> {
         let client = reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| StorageError::Backend(e.to_string()))?;
@@ -168,22 +169,25 @@ impl S3Multipart {
             secret_key: secret_key.to_owned(),
             path_style: true,
             timeout: Duration::from_secs(60),
-            pin: Vec::new(),
+            pin: None,
             client,
         })
     }
 
-    /// Rebuild the HTTP client from the timeout and the pin.
-    fn rebuild(&mut self) {
-        let mut b = reqwest::Client::builder().no_proxy().timeout(self.timeout);
-        if !self.pin.is_empty()
-            && let Some(host) = crate::guard::pin_host(&self.base())
-        {
-            b = b.resolve_to_addrs(&host, &self.pin);
+    /// Rebuild the HTTP client from the timeout and the pin. On error the old client stays.
+    fn rebuild(&mut self) -> Result<()> {
+        let mut b = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(self.timeout);
+        if let Some(addrs) = &self.pin {
+            b = crate::guard::pin(b, &self.base(), addrs)
+                .map_err(|e| StorageError::Backend(e.into()))?;
         }
-        if let Ok(c) = b.build() {
-            self.client = c;
-        }
+        self.client = b
+            .build()
+            .map_err(|e| StorageError::Backend(e.to_string()))?;
+        Ok(())
     }
 
     /// The `scheme://host` requests go to (for [`crate::guard::EndpointGuard`]).
@@ -193,11 +197,10 @@ impl S3Multipart {
 
     /// Connect only to `addrs` (resolved and checked once by an [`crate::guard::EndpointGuard`]) instead of
     /// looking the host name up again.
-    #[must_use]
-    pub fn pinned(mut self, addrs: &[std::net::SocketAddr]) -> Self {
-        self.pin = addrs.to_vec();
-        self.rebuild();
-        self
+    pub fn pinned(mut self, addrs: &[std::net::SocketAddr]) -> Result<Self> {
+        self.pin = Some(addrs.to_vec());
+        self.rebuild()?;
+        Ok(self)
     }
 
     /// Choose the addressing style (default path-style). Virtual-hosted puts the bucket in the host name,
@@ -205,6 +208,10 @@ impl S3Multipart {
     #[must_use]
     pub fn with_path_style(mut self, path_style: bool) -> Self {
         self.path_style = path_style;
+        // The host may have changed. If the pin cannot follow, the old client refuses the new name.
+        if self.pin.is_some() {
+            let _ = self.rebuild();
+        }
         self
     }
 
@@ -212,7 +219,8 @@ impl S3Multipart {
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
-        self.rebuild();
+        // A failed rebuild keeps the old client, pin included.
+        let _ = self.rebuild();
         self
     }
 
