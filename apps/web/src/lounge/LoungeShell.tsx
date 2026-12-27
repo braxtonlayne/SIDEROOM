@@ -65,6 +65,7 @@ import {
 import { usePrefsStore } from '../settings/user/prefs';
 import { RIGHT_PANEL_MAX, RIGHT_PANEL_MIN, useLoungeUi } from './store';
 import { UserPanel } from './UserPanel';
+import { ChatPaneShown } from './watched';
 import { ScrapbookGallery } from './scrapbook/Gallery';
 import { EventAlerts } from './events/EventAlerts';
 import './lounge.css';
@@ -381,7 +382,9 @@ function Shell() {
             id="lounge-main"
             inert={isMobile && pane !== 'chat'}
           >
-            <Main isMobile={isMobile} onBack={goList} onShowMembers={showMembers} />
+            <ChatPaneShown.Provider value={!isMobile || pane === 'chat'}>
+              <Main isMobile={isMobile} onBack={goList} onShowMembers={showMembers} />
+            </ChatPaneShown.Provider>
           </main>
           {showRight && (
             <>
