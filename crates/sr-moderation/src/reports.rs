@@ -293,8 +293,7 @@ impl Moderation {
 
         let mut routing = rules::route(req.target_kind, target.guild_id, req.category);
         // D-1063: a moderator never works their own case; with nobody else to, it is platform business.
-        let has_subject =
-            target.subject_person_id.is_some() || target.subject_account_id.is_some();
+        let has_subject = target.subject_person_id.is_some() || target.subject_account_id.is_some();
         if let (Routing::Guild, Some(guild), true) = (routing, target.guild_id, has_subject)
             && !another_server_moderator(
                 &mut tx,

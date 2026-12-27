@@ -109,7 +109,8 @@ pub(crate) async fn load(
     // D-1063: nobody opens or acts on a case about themselves.
     let subject_person_id = row.try_get("subject_person_id")?;
     let subject_account_id = row.try_get("subject_account_id")?;
-    let own = self_cases::is_about(conn, who.user_id(), subject_person_id, subject_account_id).await?;
+    let own =
+        self_cases::is_about(conn, who.user_id(), subject_person_id, subject_account_id).await?;
     if own {
         if !self_cases::sole_case_staff(conn, who).await? {
             return Err(ModError::NotFound("case"));

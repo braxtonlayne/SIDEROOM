@@ -411,9 +411,7 @@ pub async fn record_action(
             .ok_or_else(|| map_err(ModError::Invalid("unknown action".into())))?;
         // Suspending an account is a second-factor action wherever it starts. The path cannot be listed in
         // `SENSITIVE_ACTIONS`: server moderators use it for their own actions.
-        if action == sr_moderation::PerformedAction::SuspendAccount
-            && matches!(who, Who::Staff(_))
-        {
+        if action == sr_moderation::PerformedAction::SuspendAccount && matches!(who, Who::Staff(_)) {
             a.staff_only()?.require_reauth().await?;
         }
         let attachment_id = b

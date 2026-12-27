@@ -851,10 +851,7 @@ function CaseDialogs({
         confirmLabel={t('admin.moderation.case.removeRing')}
         onCancel={close}
         onConfirm={async (reason) =>
-          done(
-            () => api.removeCaseRing(id, reason),
-            t('admin.moderation.case.ringRemovedNotice'),
-          )()
+          done(() => api.removeCaseRing(id, reason), t('admin.moderation.case.ringRemovedNotice'))()
         }
       />
       <ReasonDialog
@@ -865,10 +862,7 @@ function CaseDialogs({
         reasonOptional
         onCancel={close}
         onConfirm={async (reason) =>
-          done(
-            () => api.escalateCase(id, reason),
-            t('admin.moderation.case.escalatedNotice'),
-          )()
+          done(() => api.escalateCase(id, reason), t('admin.moderation.case.escalatedNotice'))()
         }
       />
       <ReasonDialog
