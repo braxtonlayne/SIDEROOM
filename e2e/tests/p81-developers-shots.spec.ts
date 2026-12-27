@@ -440,6 +440,7 @@ test('Developers rows, the authorize picker and the plan tabs', async ({ browser
                 platform_on: true,
                 module_on: true,
                 connected: true,
+                whole_server_available: true,
                 bridge: {
                   discord_guild_id: '123456789012345678',
                   discord_guild_name: 'Fake Discord',
