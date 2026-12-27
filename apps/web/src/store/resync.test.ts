@@ -188,3 +188,72 @@ describe('READY and servers that are gone', () => {
     expect(s.windows.c1?.stale).toBe(true);
   });
 });
+
+describe('a new session replaces what may have changed while away', () => {
+  const ready = (extra: object = {}) => ({
+    user: me,
+    guilds: [{ id: 'g1' }],
+    private_channels: [],
+    ...extra,
+  });
+
+  it('forgets who was online, who was a member and direct messages that are gone', () => {
+    dispatch(
+      'READY',
+      ready({
+        private_channels: [{ id: 'd1', type: 3, recipients: [bob] }],
+        presences: [{ user: { id: '2' }, status: 'online', activities: [] }],
+      }),
+    );
+    dispatch('GUILD_CREATE', {
+      id: 'g1',
+      channels: [],
+      roles: [],
+      members: [
+        { user: me, roles: ['r1'] },
+        { user: bob, roles: [] },
+      ],
+    });
+    dispatch('READY', ready());
+    const s = useStore.getState();
+    expect(s.presences['2']).toBeUndefined();
+    expect(s.members['g1:2']).toBeUndefined();
+    expect(s.memberIdsByGuild.g1).toBeUndefined();
+    // The viewer's own row stays: channel permissions are computed from it.
+    expect(s.members['g1:1']?.roles).toEqual(['r1']);
+    expect(s.channels.d1).toBeUndefined();
+    expect(s.channelIdsByGuild['@me']).toEqual([]);
+  });
+
+  it('marks a list started by a member event, or holding only the viewer, as not the roster', () => {
+    dispatch('READY', ready());
+    dispatch('GUILD_MEMBER_ADD', { guild_id: 'g1', user: bob, roles: [] });
+    expect(useStore.getState().partialMemberLists.g1).toBe(true);
+    dispatch('GUILD_MEMBERS_CHUNK', { guild_id: 'g1', members: [{ user: cat, roles: [] }] });
+    expect(useStore.getState().partialMemberLists.g1).toBeUndefined();
+
+    dispatch('READY', ready());
+    dispatch('GUILD_CREATE', {
+      id: 'g1',
+      channels: [],
+      roles: [],
+      members: [{ user: me, roles: [] }],
+    });
+    expect(useStore.getState().partialMemberLists.g1).toBe(true);
+  });
+});
+
+describe('group DM members', () => {
+  it('appear and disappear as the events arrive', () => {
+    dispatch('READY', {
+      user: me,
+      guilds: [],
+      private_channels: [{ id: 'd1', type: 3, recipients: [bob] }],
+    });
+    const ids = () => useStore.getState().channels.d1?.recipients?.map((u) => u.id);
+    dispatch('CHANNEL_RECIPIENT_ADD', { channel_id: 'd1', user: cat });
+    expect(ids()).toEqual(['2', '3']);
+    dispatch('CHANNEL_RECIPIENT_REMOVE', { channel_id: 'd1', user: bob });
+    expect(ids()).toEqual(['3']);
+  });
+});

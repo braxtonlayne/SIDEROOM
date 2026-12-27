@@ -5,6 +5,7 @@ import { createAppRouter } from '../../router';
 import { resetStore, useStore } from '../../store';
 import { buildLiveSnapshot, type SnapshotInput } from '../live';
 import { toLoungeMessage } from '../liveMap';
+import type { PermEngine } from '../permEngine';
 import { drafts } from '../drafts';
 import { useLoungeUi } from '../store';
 import type * as S from '../../store/types';
@@ -353,5 +354,50 @@ describe('store in-flight loads', () => {
     const { loadMembers } = useStore.getState();
     await Promise.all([loadMembers('g9'), loadMembers('g9'), loadMembers('g9')]);
     expect(hits).toBe(1);
+  });
+});
+
+describe('channels the viewer may not see (D-1056)', () => {
+  // Stands in for the permission engine: an @everyone overwrite's deny comes off the base bits.
+  const engine: PermEngine = {
+    compute: (i) => (BigInt(i.everyone) & ~BigInt(i.overwrites[0]?.deny ?? '0')).toString(),
+  };
+  const hide = [{ id: 'g1', type: 0, allow: '0', deny: '1024' }];
+  const channel = (id: string, type: number, extra: object = {}) => ({
+    id,
+    type,
+    guild_id: 'g1',
+    name: id,
+    position: 0,
+    last_message_id: type === 0 ? '900' : null,
+    ...extra,
+  });
+  const withPrivate = (extra: Partial<SnapshotInput> = {}) =>
+    input({
+      engine,
+      channels: {
+        open: channel('open', 0),
+        cat: channel('cat', 4, { permission_overwrites: hide }),
+        secret: channel('secret', 0, { parent_id: 'cat', permission_overwrites: hide }),
+      },
+      channelIdsByGuild: { g1: ['open', 'cat', 'secret'] },
+      readStates: {
+        open: { channel_id: 'open', last_message_id: '900', mention_count: 0 },
+        secret: { channel_id: 'secret', last_message_id: '1', mention_count: 3 },
+      },
+      ...extra,
+    });
+
+  it('leaves them and their emptied category out, with no unread or mention from them', () => {
+    const snap = buildLiveSnapshot(withPrivate());
+    expect(snap.channelsByGuild.g1!.map((c) => c.id)).toEqual(['open']);
+    expect(snap.guilds[0]).toMatchObject({ unread: false, mentionCount: 0 });
+  });
+
+  it('hides nothing while the viewer’s member or the roles are not loaded', () => {
+    const noMember = buildLiveSnapshot(withPrivate({ members: {}, memberIdsByGuild: {} }));
+    expect(noMember.channelsByGuild.g1).toHaveLength(3);
+    const noRoles = buildLiveSnapshot(withPrivate({ roles: {}, roleIdsByGuild: {} }));
+    expect(noRoles.channelsByGuild.g1).toHaveLength(3);
   });
 });

@@ -38,6 +38,11 @@ export interface StoreData {
   roleIdsByGuild: Record<string, string[]>;
   members: Record<string, Member>;
   memberIdsByGuild: Record<string, string[]>;
+  /**
+   * Servers whose `memberIdsByGuild` holds only some of the members (member events, or a large server's
+   * GUILD_CREATE with the viewer's own row): the member list still has to be read.
+   */
+  partialMemberLists: Record<string, true>;
   messages: Record<string, Message>;
   windows: Record<string, MessageWindow>;
   readStates: Record<string, ReadState>;
@@ -70,6 +75,7 @@ export const emptyData = (): StoreData => ({
   roleIdsByGuild: {},
   members: {},
   memberIdsByGuild: {},
+  partialMemberLists: {},
   messages: {},
   windows: {},
   readStates: {},
@@ -161,13 +167,15 @@ function putChannel(s: StoreData, c: Channel): Partial<StoreData> {
 
 /**
  * Merge `list` into the guild's members. With `replace` the list is the whole roster (a resync refetched it):
- * members who are not in it any more are dropped, the others are merged as usual.
+ * members who are not in it any more are dropped, the others are merged as usual. `whole`: the list is a
+ * fetched roster; anything else that starts a server's list leaves it marked partial.
  */
 function putMembers(
   s: StoreData,
   guildId: string,
   list: Obj[],
   replace = false,
+  whole = false,
 ): Partial<StoreData> {
   const users = addUsers(
     s.users,
@@ -186,7 +194,20 @@ function putMembers(
     members[key] = { ...(replace ? s.members[key] : members[key]), ...m };
     ids.add(m.user_id);
   }
-  return { users, members, memberIdsByGuild: { ...s.memberIdsByGuild, [guildId]: [...ids] } };
+  const wasPartial = s.partialMemberLists[guildId] === true;
+  const partial = !whole && (wasPartial || s.memberIdsByGuild[guildId] === undefined);
+  let partialMemberLists = s.partialMemberLists;
+  if (partial !== wasPartial) {
+    partialMemberLists = { ...partialMemberLists };
+    if (partial) partialMemberLists[guildId] = true;
+    else delete partialMemberLists[guildId];
+  }
+  return {
+    users,
+    members,
+    memberIdsByGuild: { ...s.memberIdsByGuild, [guildId]: [...ids] },
+    partialMemberLists,
+  };
 }
 
 /** Add many channels of one bucket with one copy of the maps. */
@@ -377,7 +398,12 @@ export function reduceGuildPeople(
   presences?: Obj[],
 ): Partial<StoreData> {
   let out: Partial<StoreData> = {};
-  if (members) out = putMembers(s, guildId, members);
+  if (members) {
+    // A large server sends only the viewer's own row (D-1056); any other list is the whole roster.
+    const ownOnly =
+      members.length === 1 && (members[0]?.user as User | undefined)?.id === s.currentUserId;
+    out = putMembers(s, guildId, members, false, !ownOnly);
+  }
   if (presences) out = { ...out, presences: putPresences({ ...s, ...out }, presences) };
   return out;
 }
@@ -409,6 +435,26 @@ function staleWindows(
   return { windows, messages };
 }
 
+/** The direct messages that a READY with `private_channels` no longer names leave the store. */
+function dropUnlistedDms(s: StoreData, ready: Obj): Partial<StoreData> {
+  const dms = (ready.private_channels as Channel[] | undefined) ?? [];
+  const listed = new Set(dms.map((c) => c.id));
+  const ids = s.channelIdsByGuild[DM_GUILD] ?? [];
+  const gone = ids.filter((id) => !listed.has(id));
+  if (!gone.length) return {};
+  const channels = { ...s.channels };
+  const windows = { ...s.windows };
+  for (const id of gone) {
+    delete channels[id];
+    delete windows[id];
+  }
+  return {
+    channels,
+    windows,
+    channelIdsByGuild: { ...s.channelIdsByGuild, [DM_GUILD]: ids.filter((id) => listed.has(id)) },
+  };
+}
+
 /** Everything of a guild leaves the store (GUILD_DELETE, and a READY that no longer lists it). */
 function dropGuild(s: StoreData, id: string): Partial<StoreData> {
   const guilds = { ...s.guilds };
@@ -423,6 +469,7 @@ function dropGuild(s: StoreData, id: string): Partial<StoreData> {
   for (const rid of s.roleIdsByGuild[id] ?? []) delete roles[rid];
   const members = { ...s.members };
   for (const uid of s.memberIdsByGuild[id] ?? []) delete members[memberKey(id, uid)];
+  if (s.currentUserId) delete members[memberKey(id, s.currentUserId)];
   const without = <T>(r: Record<string, T>) => {
     const o = { ...r };
     delete o[id];
@@ -438,6 +485,7 @@ function dropGuild(s: StoreData, id: string): Partial<StoreData> {
     channelIdsByGuild: without(s.channelIdsByGuild),
     roleIdsByGuild: without(s.roleIdsByGuild),
     memberIdsByGuild: without(s.memberIdsByGuild),
+    partialMemberLists: without(s.partialMemberLists),
     voiceStates: without(s.voiceStates),
   };
 }
@@ -502,7 +550,11 @@ export function reduceDispatch(
         // GUILD_CREATE re-delivers every guild's voice states.
         voiceStates: {},
         readStates,
-        presences: putPresences(next, (d.presences as Obj[] | undefined) ?? []),
+        // Only the people who are not offline are sent: whoever was online before and is not named has left.
+        presences: putPresences(
+          { ...next, presences: s.presences[user.id] ? { [user.id]: s.presences[user.id]! } : {} },
+          (d.presences as Obj[] | undefined) ?? [],
+        ),
         windows,
         messages,
       };
@@ -512,6 +564,18 @@ export function reduceDispatch(
       for (const gone of Object.keys(s.guilds)) {
         if (listed.has(gone)) continue;
         out = { ...out, ...dropGuild({ ...s, ...out } as StoreData, gone) };
+      }
+      // Rosters may have changed while away: they are read again. The viewer's own rows stay, so channel
+      // permissions can be computed until then (a large server's list is not re-sent).
+      const own: Record<string, Member> = {};
+      for (const gid of listed) {
+        const m = s.members[memberKey(gid, user.id)];
+        if (m) own[memberKey(gid, user.id)] = m;
+      }
+      out = { ...out, members: own, memberIdsByGuild: {}, partialMemberLists: {} };
+      // A direct message READY no longer lists was closed, or the viewer was removed from the group.
+      if (d.private_channels) {
+        out = { ...out, ...dropUnlistedDms({ ...s, ...out } as StoreData, d) };
       }
       return out;
     }
@@ -593,6 +657,19 @@ export function reduceDispatch(
           : {}),
       };
     }
+    case 'CHANNEL_RECIPIENT_ADD':
+    case 'CHANNEL_RECIPIENT_REMOVE': {
+      const id = str(d.channel_id);
+      const user = d.user as User | undefined;
+      const c = s.channels[id];
+      if (!c || !user?.id) return {};
+      const recipients = (c.recipients ?? []).filter((u) => u.id !== user.id);
+      if (event === 'CHANNEL_RECIPIENT_ADD' && user.id !== s.currentUserId) recipients.push(user);
+      return {
+        channels: { ...s.channels, [id]: { ...c, recipients } },
+        users: addUser(s.users, user),
+      };
+    }
     case 'CHANNEL_DELETE': {
       const id = str(d.id);
       const c = s.channels[id];
@@ -655,11 +732,13 @@ export function reduceDispatch(
     case 'GUILD_MEMBERS_CHUNK': {
       const guildId = str(d.guild_id);
       // `sr_replace`: set by the web's own refetch after a resync (a whole roster, not a page).
+      // A gateway answer to REQUEST_GUILD_MEMBERS is numbered and may be a selection; the REST read is not.
       const out = putMembers(
         s,
         guildId,
         (d.members as Obj[] | undefined) ?? [],
         d.sr_replace === true,
+        d.chunk_index === undefined,
       );
       return d.presences
         ? { ...out, presences: putPresences({ ...s, ...out }, d.presences as Obj[]) }
