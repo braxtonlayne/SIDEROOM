@@ -124,10 +124,31 @@ export function actorLabel(entry: AuditEntry, fallback: string): string {
   return typeof m === 'string' && m ? t('settings.auditText.moduleActor', { module: m }) : fallback;
 }
 
+function overwriteVerb(action: number): string {
+  if (action === 13) return t('p116g.audit.created');
+  if (action === 14) return t('p116g.audit.updated');
+  return t('p116g.audit.deleted');
+}
+
 /** "Alice banned Bob" / "Alice created an invite". */
 export function describeEntry(entry: AuditEntry, actor: string, names: Names): string {
   const info = AUDIT_ACTIONS[entry.action_type];
   if (!info) return t('settings.auditText.performed', { actor, action: entry.action_type });
+  // Permission changes: the channel is the target and `options` names the role or member. Entries
+  // written before that stored the role or member as the target, so no channel is named for them.
+  const overwrite = entry.action_type >= 13 && entry.action_type <= 15;
+  if (overwrite) {
+    const id = entry.options?.id;
+    if (typeof id !== 'string' || !entry.target_id) {
+      return t('p116g.audit.overwriteUnnamed', { actor, action: overwriteVerb(entry.action_type) });
+    }
+    const who = entry.options?.type === '1' ? names.user(id) : names.role(id);
+    const channel = names.channel(entry.target_id);
+    return t('p116g.audit.overwrite', {
+      entry: `${actor} ${info.text} ${channel.startsWith('#') ? channel : `#${channel}`}`,
+      name: who,
+    });
+  }
   let target = '';
   if (entry.target_id && info.target !== 'other') {
     const n = names[info.target](entry.target_id);

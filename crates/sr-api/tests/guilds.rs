@@ -915,6 +915,21 @@ impl guilds::backend::AuditSink for Recorder {
             .unwrap()
             .push((action, target_id, reason.map(str::to_owned)));
     }
+
+    /// Entries with options keep them, as JSON, in the reason slot.
+    async fn record_with_options(
+        &self,
+        _guild: GuildId,
+        _actor: UserId,
+        action: AuditAction,
+        target_id: Option<u64>,
+        options: Value,
+    ) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((action, target_id, Some(options.to_string())));
+    }
 }
 
 #[tokio::test]
@@ -993,14 +1008,20 @@ async fn overwrite_audit_tells_create_update_and_clear_apart() {
     }
     let log = rec.0.lock().unwrap().clone();
     let actions: Vec<_> = log.iter().map(|e| (e.0, e.1)).collect();
+    // Discord's shape: the channel is the target, the role or member is in the options.
+    let target = Some(ch.parse::<u64>().unwrap());
     assert_eq!(
         actions,
         vec![
-            (AuditAction::ChannelOverwriteCreate, Some(2)),
-            (AuditAction::ChannelOverwriteUpdate, Some(2)),
-            (AuditAction::ChannelOverwriteDelete, Some(2)),
+            (AuditAction::ChannelOverwriteCreate, target),
+            (AuditAction::ChannelOverwriteUpdate, target),
+            (AuditAction::ChannelOverwriteDelete, target),
         ]
     );
+    for entry in &log {
+        let options: Value = serde_json::from_str(entry.2.as_deref().unwrap()).unwrap();
+        assert_eq!(options, json!({ "id": "2", "type": "1" }));
+    }
 }
 
 /// The Staff Server says so in its payloads (ADM-STF-010); GUILD_CREATE uses the same

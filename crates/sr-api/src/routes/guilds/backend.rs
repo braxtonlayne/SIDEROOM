@@ -21,7 +21,7 @@ use sr_chat::settings::audit::{AuditAction, AuditChange};
 use sr_chat::settings::repo::SettingsRepository;
 use sr_chat::settings::templates::TemplateSnapshot;
 use sr_chat::{ChannelWithOverwrites, ChatResult, ChatService, Guild, Member, Role};
-use sr_core::permissions::{Overwrite, Permissions};
+use sr_core::permissions::{Overwrite, OverwriteKind, Permissions};
 use sr_core::{ChannelId, GuildId, RoleId, Snowflake, UserId};
 use sr_events::{DomainEvent, EventBus};
 use std::collections::HashMap;
@@ -436,6 +436,30 @@ impl<R: ChatRepository + GuildAdminRepository> ChatBackend<R> {
         }
     }
 
+    /// A permission change, in Discord's shape: the channel is the target and the role or member
+    /// it is for goes in `options`. `kind` is `None` when the removed row was not found.
+    async fn audit_overwrite(
+        &self,
+        guild: GuildId,
+        actor: UserId,
+        action: AuditAction,
+        channel: ChannelId,
+        target: Snowflake,
+        kind: Option<OverwriteKind>,
+    ) {
+        let Some(a) = &self.audit else { return };
+        let mut options = json!({ "id": target.to_string() });
+        if let (Some(kind), Some(o)) = (kind, options.as_object_mut()) {
+            let kind = match kind {
+                OverwriteKind::Role => "0",
+                OverwriteKind::Member => "1",
+            };
+            o.insert("type".into(), kind.into());
+        }
+        a.record_with_options(guild, actor, action, Some(channel.get()), options)
+            .await;
+    }
+
     /// Display fields for event payloads; a failed lookup degrades to bare ids.
     async fn users_of(&self, ids: &[UserId]) -> HashMap<UserId, UserSummary> {
         match self.svc.user_summaries(ids).await {
@@ -721,7 +745,8 @@ impl<R: ChatRepository + GuildAdminRepository + 'static> GuildBackend for ChatBa
             (true, false) => Some(AuditAction::ChannelOverwriteUpdate),
         };
         if let (Some(g), Some(action)) = (view.channel.guild_id, action) {
-            self.audit(g, actor, action, target.get(), None).await;
+            self.audit_overwrite(g, actor, action, channel, target, Some(kind))
+                .await;
         }
         Ok(())
     }
@@ -732,17 +757,19 @@ impl<R: ChatRepository + GuildAdminRepository + 'static> GuildBackend for ChatBa
         channel: ChannelId,
         target: Snowflake,
     ) -> ChatResult<()> {
+        // Read before the row goes: the audit entry says whether it was a role's or a member's.
+        let kind = self
+            .svc
+            .get_channel_view(actor, channel)
+            .await
+            .ok()
+            .and_then(|v| v.overwrites.iter().find(|o| o.id == target).map(|o| o.kind));
         let view = self.svc.delete_overwrite(actor, channel, target).await?;
         self.emit_channel_updated(&view).await;
         if let Some(g) = view.channel.guild_id {
-            self.audit(
-                g,
-                actor,
-                AuditAction::ChannelOverwriteDelete,
-                target.get(),
-                None,
-            )
-            .await;
+            let action = AuditAction::ChannelOverwriteDelete;
+            self.audit_overwrite(g, actor, action, channel, target, kind)
+                .await;
         }
         Ok(())
     }
