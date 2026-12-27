@@ -197,6 +197,7 @@ function MessageBody({
           rows={m.components}
           guildId={guildId}
           context={m.ephemeral ? undefined : { channelId: m.channelId, messageId: m.id }}
+          privateReply={m.ephemeral}
         />
       )}
       {m.ephemeral && <EphemeralNote channelId={m.channelId} messageId={m.id} />}
