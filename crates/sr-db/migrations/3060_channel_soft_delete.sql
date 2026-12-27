@@ -40,15 +40,17 @@ BEGIN
     UPDATE channels_all SET parent_id = NULL WHERE parent_id = p_id AND deleted_at IS NULL;
 
     -- Everything else that points at the channel gets what its foreign key promised for a delete (invites,
-    -- webhooks, overwrites, recipients, pins and bridge maps go; settings are cleared). Read from the catalogue,
-    -- so a table added later is covered. `messages` and `attachments` are the evidence and the file list: they
-    -- stay for the purge job.
+    -- webhooks, overwrites, pins and bridge maps go; settings are cleared). Read from the catalogue,
+    -- so a table added later is covered. `messages` and `attachments` are the evidence and the file list, and
+    -- `channel_recipients` says who was in a DM: they stay until the purge job removes the row.
+    -- (Every reader of recipients for access or a list goes through `channels` first.)
     FOR ref IN
         SELECT c.conrelid::regclass AS tbl, a.attname AS col, c.confdeltype AS action
         FROM pg_constraint c
         JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
         WHERE c.contype = 'f' AND c.conparentid = 0 AND c.confrelid = 'channels_all'::regclass
-          AND c.conrelid NOT IN ('channels_all'::regclass, 'messages'::regclass, 'attachments'::regclass)
+          AND c.conrelid NOT IN ('channels_all'::regclass, 'messages'::regclass, 'attachments'::regclass,
+                                 'channel_recipients'::regclass)
     LOOP
         IF ref.action = 'c' THEN
             EXECUTE format('DELETE FROM %s WHERE %I = $1', ref.tbl, ref.col) USING p_id;

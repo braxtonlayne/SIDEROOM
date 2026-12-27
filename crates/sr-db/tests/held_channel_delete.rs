@@ -252,7 +252,7 @@ async fn the_last_member_leaving_a_group_keeps_its_held_messages() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(recipients, 0);
+    assert_eq!(recipients, 1, "staff can still see who was last in it");
     assert!(
         exists(
             &pool,

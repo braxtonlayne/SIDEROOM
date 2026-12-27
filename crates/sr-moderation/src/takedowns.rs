@@ -14,7 +14,7 @@ use sr_admin::{AccessKind, AuditEntry};
 use sr_core::PlatformPermissions as P;
 
 use crate::error::{ModError, ModResult, conflict, invalid};
-use crate::holds::{HoldRequest, HoldScope, place_hold_in, release_hold_in};
+use crate::holds::{HoldRequest, HoldScope, lock_holds, place_hold_in, release_hold_in};
 use crate::model::{
     CountedNotice, DigestState, ItemKind, ItemState, ItemStatus, NewItem, NewNotice, NoticeDetail,
     NoticeEvent, NoticeState, NoticeSummary, RejectOutcome, StrikeCount, TakedownItem,
@@ -1591,6 +1591,7 @@ impl Moderation {
         let reason = rules::reason(reason)?;
         let now = now_ms();
         let mut tx = self.pool.begin().await?;
+        lock_holds(&mut tx).await?;
         let n = lock_notice(&mut tx, id, now).await?;
         if n.summary.state != NoticeState::Triage {
             return Err(conflict("Only a notice in triage can be held"));
@@ -1642,6 +1643,7 @@ impl Moderation {
         let reason = rules::reason(reason)?;
         let now = now_ms();
         let mut tx = self.pool.begin().await?;
+        lock_holds(&mut tx).await?;
         let n = lock_notice(&mut tx, id, now).await?;
         let rows = item_rows(&mut tx, id).await?;
         let mut missing: Vec<&str> = missing_parts(
@@ -1712,6 +1714,7 @@ impl Moderation {
         let policy = self.policy().await;
         let now = now_ms();
         let mut tx = self.pool.begin().await?;
+        lock_holds(&mut tx).await?;
         let n = lock_notice(&mut tx, id, now).await?;
         if n.summary.state != NoticeState::Triage {
             return Err(conflict(
@@ -2180,6 +2183,7 @@ impl Moderation {
         let reason = rules::reason(reason)?;
         let now = now_ms();
         let mut tx = self.pool.begin().await?;
+        lock_holds(&mut tx).await?;
         let n = lock_notice(&mut tx, id, now).await?;
         self.restore_in(
             &mut tx,
@@ -2229,6 +2233,7 @@ impl Moderation {
         let mut restored = Vec::new();
         for id in due {
             let mut tx = self.pool.begin().await?;
+            lock_holds(&mut tx).await?;
             let n = lock_notice(&mut tx, id, now_ms).await?;
             if !restore_due(
                 n.summary.state,

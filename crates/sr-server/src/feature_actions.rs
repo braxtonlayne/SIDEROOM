@@ -316,6 +316,16 @@ impl PgFeatureActions {
     async fn everyone_can_view(&self, ch: &sr_chat::Channel) -> bool {
         let Some(gid) = ch.guild_id else { return false };
         let repo = &self.messages.repo;
+        // A thread is read through its parent's overwrites. With the parent gone there are none to read, which
+        // would look public.
+        if ch.kind.is_thread() {
+            let Some(parent) = ch.parent_id else {
+                return false;
+            };
+            if !matches!(repo.get_channel(parent).await, Ok(Some(p)) if p.guild_id == Some(gid)) {
+                return false;
+            }
+        }
         let (Ok(Some(guild)), Ok(roles)) = (repo.get_guild(gid).await, repo.list_roles(gid).await)
         else {
             return false;

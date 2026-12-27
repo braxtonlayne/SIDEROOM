@@ -728,7 +728,7 @@ impl DmRepository for PgSocialRepo {
     }
 
     async fn delete_dm(&self, id: ChannelId) -> RepoResult<()> {
-        // D-1059: deleting through `channels` retires the conversation (migration 3060). Its recipients go, its
+        // D-1059: deleting through `channels` retires the conversation (migration 3060). Who was in it is kept, its
         // messages wait out the 30 days as `user_deleted`, and held ones stay until released (D-122).
         sqlx::query("DELETE FROM channels WHERE id = $1 AND type IN (1, 3)")
             .bind(i(id.get()))

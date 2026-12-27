@@ -896,7 +896,7 @@ impl StaffExtrasRepository for PgAdminRepo {
     async fn dm_channels_of(&self, account_id: i64) -> AdminResult<Vec<PrivateChannel>> {
         let mut c = self.pool().acquire().await.map_err(db)?;
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "{CHANNEL_SELECT}, TRUE AS private FROM channels c \
+            "{CHANNEL_SELECT}, TRUE AS private FROM channels_all c \
              JOIN channel_recipients cr ON cr.channel_id = c.id AND cr.user_id = $1 \
              WHERE c.guild_id IS NULL ORDER BY c.id DESC LIMIT 500"
         )))

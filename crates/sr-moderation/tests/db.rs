@@ -2182,3 +2182,49 @@ async fn an_overturned_appeal_and_its_unban_are_one_decision() {
         state != "overturned"
     );
 }
+
+/// The second report of one target finds the system's hold already there: it is filed all the same.
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn a_second_report_of_a_held_message_or_ring_is_accepted() {
+    let w = world().await;
+    let target = w.talk().await;
+    let ring = uid();
+    sqlx::query(
+        "INSERT INTO status_rings (id, author_id, kind, body, audience, expires_at) \
+         VALUES ($1, $2, 'text', 'x', 'friends', now() + interval '24 hours')",
+    )
+    .bind(ring)
+    .bind(w.author)
+    .execute(w.pool())
+    .await
+    .unwrap();
+    for friend in [w.reporter, w.reporter2] {
+        for (a, b) in [(w.author, friend), (friend, w.author)] {
+            exec(
+                w.pool(),
+                "INSERT INTO relationships (user_id, target_id, type) VALUES ($1, $2, 1)",
+                &[a, b],
+            )
+            .await;
+        }
+    }
+    let message = report(
+        TargetKind::Message,
+        target,
+        Some(w.channel),
+        ReportCategory::Spam,
+    );
+    let ringed = report(TargetKind::StatusRing, ring, None, ReportCategory::Spam);
+    for req in [&message, &ringed] {
+        w.m.file_report(w.reporter, req).await.unwrap();
+        w.m.file_report(w.reporter2, req).await.unwrap();
+    }
+    let holds: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM moderation_holds WHERE created_by IS NULL AND released_at IS NULL",
+    )
+    .fetch_one(w.pool())
+    .await
+    .unwrap();
+    assert_eq!(holds, 2, "one system hold per target");
+}

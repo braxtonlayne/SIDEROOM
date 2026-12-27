@@ -379,6 +379,15 @@ async fn channel_edits_visibility_and_threads() {
     let t = a.get_channel(thread).await.unwrap().unwrap();
     assert_eq!(t.name, "ann: let us talk");
     assert_eq!(t.parent, Some(f.general));
+    assert!(t.everyone_can_view);
+    // A thread that has lost its parent is nobody's to read.
+    sqlx::query("UPDATE channels SET parent_id = NULL WHERE id = $1")
+        .bind(i64::try_from(thread.get()).unwrap())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let orphan = a.get_channel(thread).await.unwrap().unwrap();
+    assert!(!orphan.everyone_can_view);
 }
 
 #[tokio::test]

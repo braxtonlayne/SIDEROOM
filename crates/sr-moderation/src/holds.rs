@@ -1,5 +1,6 @@
 //! Holds (spec 4.3; D-122, D-212, D-213). `moderation_holds` is the one hold implementation: a hold row names its
-//! case and scope, and the rows it freezes carry its id in `hold_id` (messages, attachments, submissions).
+//! case and scope. A frozen row carries one hold's id in `hold_id` (messages, attachments, submissions, catalogue
+//! rows), and `moderation_hold_rows` records every active hold that covers it, so holds stack.
 //! The retention jobs never delete a row with a non-null `hold_id`.
 //!
 //! This is the API the takedown step (and any later step) calls:
@@ -240,7 +241,7 @@ pub async fn place_hold_in(
                  AND id >= sr_snowflake_floor(to_timestamp($3::double precision / 1000.0)) \
                  AND created_at >= to_timestamp($3::double precision / 1000.0) \
                  AND created_at < to_timestamp($4::double precision / 1000.0) \
-                 ON CONFLICT DO NOTHING",
+                 ON CONFLICT (hold_id, kind, row_id) DO UPDATE SET row_id = EXCLUDED.row_id",
             )
             .bind(hold_id)
             .bind(account_id)
@@ -270,7 +271,7 @@ pub async fn place_hold_in(
                  AND m.id >= sr_snowflake_floor(to_timestamp($3::double precision / 1000.0)) \
                  AND m.created_at >= to_timestamp($3::double precision / 1000.0) \
                  AND m.created_at < to_timestamp($4::double precision / 1000.0) \
-                 ON CONFLICT DO NOTHING",
+                 ON CONFLICT (hold_id, kind, row_id) DO UPDATE SET row_id = EXCLUDED.row_id",
             )
             .bind(hold_id)
             .bind(account_id)
@@ -338,7 +339,11 @@ pub async fn place_hold_in(
 
 /// Placing and releasing take turns until the transaction ends. A release that read the covering holds while
 /// another was being placed could otherwise unfreeze a row the new one covers.
-async fn lock_holds(conn: &mut PgConnection) -> ModResult<()> {
+///
+/// LOCK ORDER: this lock comes first. A transaction that places or releases a hold takes it before it locks an
+/// account, notice, case, message or ring row (report, case state change, takedown hold, uphold, reject and
+/// restore, staff place and release). Taking it again inside [`place_hold_in`] or [`release_hold_in`] is free.
+pub(crate) async fn lock_holds(conn: &mut PgConnection) -> ModResult<()> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('sr.moderation.holds')::bigint)")
         .execute(&mut *conn)
         .await?;
@@ -374,9 +379,10 @@ async fn freeze(
 ) -> ModResult<Frozen> {
     let sql = format!(
         "INSERT INTO moderation_hold_rows (hold_id, kind, row_id) \
-         SELECT $1, '{table}', id FROM {table} WHERE {col} = $2 ON CONFLICT DO NOTHING"
+         SELECT $1, '{table}', id FROM {table} WHERE {col} = $2 \
+         ON CONFLICT (hold_id, kind, row_id) DO UPDATE SET row_id = EXCLUDED.row_id"
     );
-    let added = sqlx::query(sqlx::AssertSqlSafe(sql))
+    let in_scope = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(hold_id)
         .bind(value)
         .execute(&mut *conn)
@@ -390,7 +396,7 @@ async fn freeze(
         .await?
         .rows_affected();
     Ok(Frozen {
-        covered: i64::try_from(added).unwrap_or(0),
+        covered: i64::try_from(in_scope).unwrap_or(0),
         frozen: i64::try_from(frozen).unwrap_or(0),
     })
 }
@@ -634,7 +640,7 @@ impl Moderation {
         )
         .await?;
         let Some(hold_id) = out.hold_id else {
-            return Err(conflict("That content is already under a hold"));
+            return Err(conflict("There is nothing in that scope to hold"));
         };
         let (kind, sid) = scope.parts();
         log_staff(

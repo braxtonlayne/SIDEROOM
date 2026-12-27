@@ -25,6 +25,21 @@ FROM (
 ) x
 JOIN moderation_holds h ON h.id = x.hold_id AND h.released_at IS NULL;
 
+-- A takedown item whose content an earlier hold already froze got no hold of its own, so releasing that hold
+-- would unfreeze content a notice still covers. Give each such live item one. It is the staff member's (not a
+-- system hold, which dismissing the case would release). The id is time-based like the server's own.
+WITH orphan AS (
+    SELECT i.id AS item_id, i.kind, i.target_id, n.case_id, COALESCE(n.removed_by, n.entered_by) AS staff_id,
+           sr_snowflake_floor(now()) + row_number() OVER (ORDER BY i.id) AS hold_id
+    FROM takedown_items i JOIN takedown_notices n ON n.id = i.notice_id
+    WHERE i.hold_id IS NULL AND i.state IN ('held', 'disabled') AND i.kind <> 'storage_object'
+      AND n.case_id IS NOT NULL
+), made AS (
+    INSERT INTO moderation_holds (id, reason, created_by, case_id, case_ref, scope_kind, scope_id)
+    SELECT hold_id, 'Takedown notice', staff_id, case_id, case_id::text, kind, target_id FROM orphan
+)
+UPDATE takedown_items i SET hold_id = o.hold_id FROM orphan o WHERE i.id = o.item_id;
+
 -- A surviving hold whose scope partly overlapped an earlier one never recorded the shared rows. Its scope says
 -- which they are, for every scope but a member's time window (the window was not stored).
 INSERT INTO moderation_hold_rows (hold_id, kind, row_id)
@@ -45,3 +60,21 @@ JOIN (
 ) x ON x.scope_kind = h.scope_kind AND x.scope_id = h.scope_id
 WHERE h.released_at IS NULL
 ON CONFLICT DO NOTHING;
+
+-- A row whose earlier hold was released before this upgrade may be covered by one of the holds above.
+UPDATE messages x SET hold_id = r.hold_id FROM moderation_hold_rows r
+    WHERE r.kind = 'messages' AND r.row_id = x.id AND x.hold_id IS NULL;
+UPDATE attachments x SET hold_id = r.hold_id FROM moderation_hold_rows r
+    WHERE r.kind = 'attachments' AND r.row_id = x.id AND x.hold_id IS NULL;
+UPDATE submissions x SET hold_id = r.hold_id FROM moderation_hold_rows r
+    WHERE r.kind = 'submissions' AND r.row_id = x.id AND x.hold_id IS NULL;
+UPDATE reading_series x SET hold_id = r.hold_id FROM moderation_hold_rows r
+    WHERE r.kind = 'reading_series' AND r.row_id = x.id AND x.hold_id IS NULL;
+UPDATE reading_chapters x SET hold_id = r.hold_id FROM moderation_hold_rows r
+    WHERE r.kind = 'reading_chapters' AND r.row_id = x.id AND x.hold_id IS NULL;
+UPDATE video_titles x SET hold_id = r.hold_id FROM moderation_hold_rows r
+    WHERE r.kind = 'video_titles' AND r.row_id = x.id AND x.hold_id IS NULL;
+UPDATE video_episodes x SET hold_id = r.hold_id FROM moderation_hold_rows r
+    WHERE r.kind = 'video_episodes' AND r.row_id = x.id AND x.hold_id IS NULL;
+UPDATE status_rings x SET hold_id = r.hold_id FROM moderation_hold_rows r
+    WHERE r.kind = 'status_rings' AND r.row_id = x.id AND x.hold_id IS NULL;
