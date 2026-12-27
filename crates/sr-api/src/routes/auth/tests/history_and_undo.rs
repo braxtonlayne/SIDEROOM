@@ -2,7 +2,10 @@
 //! the "This wasn't me" link that restores an old address (D-1089) including its abuse cases.
 
 use super::*;
-use sr_auth::email_token::EmailTokenPurpose;
+use sr_auth::{
+    email_token::{EmailToken, EmailTokenPurpose},
+    store::{EmailChangeRequest, held_address},
+};
 use std::net::IpAddr;
 
 const HOME: &str = "198.51.100.1";
@@ -349,7 +352,9 @@ async fn an_old_address_held_by_someone_else_is_not_taken_from_them() {
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(r.body["outcome"], "address_taken");
     assert!(r.body.get("email").is_none());
-    assert_eq!(h.account(1).email, "new@x.test");
+    // The attacker's address is gone: an unverified placeholder nothing can reach.
+    assert_eq!(h.account(1).email, held_address(1));
+    assert!(!h.account(1).email_verified);
     assert_eq!(h.account(2).email, "alice@x.test");
     // Everything except the restore still happened.
     assert_eq!(h.account(1).password_hash, "!");
@@ -369,6 +374,25 @@ async fn an_old_address_held_by_someone_else_is_not_taken_from_them() {
         .send()
         .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    // "Forgot password" gives the attacker nothing, under their address or the placeholder.
+    let mails = h.mailer.sent().len();
+    for email in ["new@x.test".to_owned(), held_address(1)] {
+        h.clock.advance_ms(61_000);
+        let r = h
+            .post("/api/v1/sr/auth/forgot", json!({ "email": email }))
+            .send()
+            .await;
+        assert_eq!(r.status, StatusCode::NO_CONTENT);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(h.mailer.sent().len(), mails);
+    assert_eq!(
+        password_login(&h, &held_address(1), PW).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    // Staff can give the account an address again.
+    assert!(h.store.set_email(1, "operator@x.test").await.unwrap());
 }
 
 #[tokio::test]
@@ -382,6 +406,9 @@ async fn an_address_that_was_never_verified_cannot_take_the_account_back() {
     h.store.add_account(account);
     let s = h.login("alice").await;
     let (_, done) = complete_change(&h, &s, "right@x.test", 0).await;
+    // The notice to the unverified address promises no restore.
+    let notice = &h.mailer.sent()[1];
+    assert!(notice.text.contains("cannot put this address back"));
     let r = use_link(&h, &done).await;
     assert_eq!(r.body["outcome"], "signed_out", "{:?}", r.body);
     assert_eq!(h.account(1).email, "right@x.test");
@@ -417,4 +444,167 @@ async fn a_banned_account_cannot_move_its_address_back() {
     h.store.set_state(1, AccountState::PlatformBanned);
     assert_eq!(use_link(&h, &done).await.status, StatusCode::BAD_REQUEST);
     assert_eq!(h.account(1).email, "new@x.test");
+}
+
+// ---- confirm against restore, and what a restore removes (D-1110) ------------
+
+/// Ask for a change to `new` as the holder of the account's first session, without the pages'
+/// second-factor prompt. Returns the confirmation token and the undo link of the old address.
+async fn request_change(h: &H, new: &str) -> (String, String) {
+    let session_id = h.store.list_sessions(1, 0).await.unwrap()[0].id;
+    let change = EmailToken::generate(EmailTokenPurpose::ChangeEmail).unwrap();
+    let undo = EmailToken::generate(EmailTokenPurpose::RevertEmailChange).unwrap();
+    let account = h.account(1);
+    let expires_at = h.now() as i64 + 3600;
+    let request = EmailChangeRequest {
+        user_id: 1,
+        session_id,
+        old_email: &account.email,
+        old_verified: true,
+        new_email: new,
+        hash: change.hash(),
+        expires_at,
+        undo_hash: undo.hash(),
+        undo_expires_at: expires_at,
+    };
+    assert!(h.store.email_change_request(&request).await.unwrap());
+    (change.expose().to_owned(), undo.expose().to_owned())
+}
+
+async fn confirm(h: &H, token: &str) -> StatusCode {
+    h.post("/api/v1/sr/auth/verify-email", json!({ "token": token }))
+        .send()
+        .await
+        .status
+}
+
+#[tokio::test]
+async fn a_restore_that_wins_the_race_leaves_the_confirmation_dead() {
+    let h = harness();
+    alice(&h);
+    h.login("alice").await;
+    let (change, undo) = request_change(&h, "bad@x.test").await;
+    assert_eq!(use_link(&h, &undo).await.body["outcome"], "cancelled");
+    assert_eq!(confirm(&h, &change).await, StatusCode::BAD_REQUEST);
+    assert_eq!(h.account(1).email, "alice@x.test");
+}
+
+#[tokio::test]
+async fn a_confirmation_that_wins_the_race_is_restored() {
+    let h = harness();
+    alice(&h);
+    h.login("alice").await;
+    let (change, undo) = request_change(&h, "bad@x.test").await;
+    assert_eq!(confirm(&h, &change).await, StatusCode::NO_CONTENT);
+    assert_eq!(use_link(&h, &undo).await.body["outcome"], "restored");
+    assert_eq!(h.account(1).email, "alice@x.test");
+}
+
+#[tokio::test]
+async fn a_request_still_in_flight_after_a_restore_stores_nothing() {
+    let h = harness();
+    alice(&h);
+    h.login("alice").await;
+    let session_id = h.store.list_sessions(1, 0).await.unwrap()[0].id;
+    let (change, undo) = request_change(&h, "bad@x.test").await;
+    assert_eq!(confirm(&h, &change).await, StatusCode::NO_CONTENT);
+    assert_eq!(use_link(&h, &undo).await.status, StatusCode::OK);
+
+    let late = EmailToken::generate(EmailTokenPurpose::ChangeEmail).unwrap();
+    let late_undo = EmailToken::generate(EmailTokenPurpose::RevertEmailChange).unwrap();
+    let expires_at = h.now() as i64 + 3600;
+    let request = EmailChangeRequest {
+        user_id: 1,
+        session_id,
+        old_email: "alice@x.test",
+        old_verified: true,
+        new_email: "bad2@x.test",
+        hash: late.hash(),
+        expires_at,
+        undo_hash: late_undo.hash(),
+        undo_expires_at: expires_at,
+    };
+    assert!(!h.store.email_change_request(&request).await.unwrap());
+    assert_eq!(confirm(&h, late.expose()).await, StatusCode::BAD_REQUEST);
+}
+
+async fn authenticator(h: &H) {
+    h.store.totp_put_pending(1, &[7; 20]).await.unwrap();
+    h.store.totp_confirm(1, 1).await.unwrap();
+}
+
+async fn recovery_codes(h: &H) {
+    let code = EmailToken::generate(EmailTokenPurpose::LoginLink).unwrap();
+    h.store
+        .recovery_replace_all(1, &[code.hash()])
+        .await
+        .unwrap();
+}
+
+async fn attacker_adds_sign_in_methods(h: &H) {
+    h.store
+        .passkey_insert(crate::routes::auth::store::PasskeyRecord {
+            id: 71,
+            account_id: 1,
+            credential_id: vec![7; 16],
+            cose_key: vec![1, 2, 3],
+            alg: -7,
+            sign_count: 0,
+            backup_eligible: false,
+            backup_state: false,
+            aaguid: vec![0; 16],
+            name: "Key".into(),
+            created_at: 0,
+            last_used_at: None,
+        })
+        .await
+        .unwrap();
+    h.store.link_discord(1, 70, "d-bad", 0).await.unwrap();
+    let device = EmailToken::generate(EmailTokenPurpose::LoginLink).unwrap();
+    h.store
+        .trusted_device_put(1, &device.hash(), None, h.now() as i64 + 3600)
+        .await
+        .unwrap();
+}
+
+async fn assert_attacker_methods_gone(h: &H) {
+    assert!(h.store.passkey_list(1).await.unwrap().is_empty());
+    assert!(!h.store.discord_linked(1).await.unwrap());
+    assert!(h.store.find_by_discord("d-bad").await.unwrap().is_none());
+    let now = h.now() as i64;
+    let trusted = h.store.trusted_devices_list(1, now).await.unwrap();
+    assert!(trusted.is_empty());
+}
+
+#[tokio::test]
+async fn a_restore_keeps_older_two_factor_and_removes_every_newer_way_in() {
+    let h = harness();
+    alice(&h);
+    h.login("alice").await;
+    // The owner's authenticator predates the change; new recovery codes do not.
+    authenticator(&h).await;
+    let (change, undo) = request_change(&h, "bad@x.test").await;
+    attacker_adds_sign_in_methods(&h).await;
+    recovery_codes(&h).await;
+    assert_eq!(confirm(&h, &change).await, StatusCode::NO_CONTENT);
+    assert_eq!(use_link(&h, &undo).await.body["outcome"], "restored");
+
+    assert_attacker_methods_gone(&h).await;
+    assert!(h.store.totp_get(1).await.unwrap().is_some());
+    assert!(h.store.recovery_list_unused(1).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_restore_removes_an_authenticator_enrolled_after_the_request() {
+    let h = harness();
+    alice(&h);
+    h.login("alice").await;
+    recovery_codes(&h).await;
+    let (change, undo) = request_change(&h, "bad@x.test").await;
+    authenticator(&h).await;
+    assert_eq!(confirm(&h, &change).await, StatusCode::NO_CONTENT);
+    assert_eq!(use_link(&h, &undo).await.body["outcome"], "restored");
+
+    assert!(h.store.totp_get(1).await.unwrap().is_none());
+    assert_eq!(h.store.recovery_list_unused(1).await.unwrap().len(), 1);
 }

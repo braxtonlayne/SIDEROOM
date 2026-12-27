@@ -82,7 +82,6 @@ export const resetPassword = (token: string, password: string) =>
 
 /** ENT-UI-020: `POST /sr/auth/verify-email` (204, or 400 with `errors.token`). */
 export const verifyEmail = (token: string) => apiPost<void>('/sr/auth/verify-email', { token });
-/** Banner resend (session + CSRF). Server answers 429 when asked more than once a minute. */
 /** What a "This wasn't me" link did. `email` is the restored address (`restored` only). */
 export interface EmailCancelResult {
   outcome: 'cancelled' | 'signed_out' | 'restored' | 'address_taken';
@@ -91,6 +90,7 @@ export interface EmailCancelResult {
 /** `POST /sr/auth/email/cancel` (200, or 400 `errors.token`): the "This wasn't me" link of an email change. */
 export const cancelEmailChange = (token: string) =>
   apiPost<EmailCancelResult>('/sr/auth/email/cancel', { token });
+/** Banner resend (session + CSRF). Server answers 429 when asked more than once a minute. */
 export const resendVerification = () => apiPost<void>('/sr/auth/verify-email/resend');
 
 export const getMe = () => apiFetch<{ id: string }>('/users/@me', { retries: 0 });

@@ -214,25 +214,6 @@ pub async fn verify_email(
         svc.store.mark_email_verified(user_id).await?;
         return Ok(StatusCode::NO_CONTENT);
     }
-    // The same link page confirms an address change started in Settings.
-    let change =
-        EmailToken::parse(EmailTokenPurpose::ChangeEmail, &body.token).ok_or_else(invalid_link)?;
-    let (user_id, new_email) = svc
-        .store
-        .email_change_consume(&change.hash(), now)
-        .await?
-        .ok_or_else(invalid_link)?;
-    if !super::identity::apply_email_change(&svc, now, user_id, &new_email).await? {
-        return Err(ApiError::invalid_form()
-            .field(
-                "token",
-                "taken",
-                "That address is now used by another account.",
-            )
-            .into());
-    }
-    Ok(StatusCode::NO_CONTENT)
-}
 
 /// `POST /sr/auth/verify-email/resend`: send a new verification email (60 s
 /// cooldown per account). A no-op once verified.

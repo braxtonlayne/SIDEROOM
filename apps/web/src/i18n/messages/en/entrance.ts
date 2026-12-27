@@ -177,18 +177,22 @@ export default {
 
   // "This wasn't me" email-change link
   'entrance.emailCancel.eyebrow': "Wasn't you?",
-  'entrance.emailCancel.heading': 'Consider it',
-  'entrance.emailCancel.headingAccent': 'stopped.',
+  'entrance.emailCancel.heading': 'You can',
+  'entrance.emailCancel.headingAccent': 'stop it.',
   'entrance.emailCancel.copy': 'If someone else asked to change your email, this undoes it.',
   'entrance.emailCancel.footLabel': 'Member entrance / 05',
   'entrance.emailCancel.formEyebrow': 'Email change',
-  'entrance.emailCancel.title': 'Securing your account.',
+  'entrance.emailCancel.title': 'Was this you?',
+  'entrance.emailCancel.explain':
+    'Nothing has happened yet. If you did not ask for this change, press the button. A change that is still waiting is cancelled. If it already went through, your old address is put back where this link allows it, every device is signed out, and passkeys, the Discord sign-in, connected apps and newer two-factor methods are removed.',
+  'entrance.emailCancel.confirm': "This wasn't me",
   'entrance.emailCancel.cancelled': 'Done. The change is cancelled and your email is unchanged.',
-  'entrance.emailCancel.signedOut': 'Done. Every device was signed out.',
+  'entrance.emailCancel.signedOut':
+    'Done. Every device was signed out and any waiting change was cancelled.',
   'entrance.emailCancel.restored':
-    'Your email is back to {email}. Every device was signed out. Set a new password to continue.',
+    'Your email is back to {email}. Every device and trusted device was signed out, and passkeys, the Discord sign-in, connected apps and any authenticator or recovery codes added since the change was asked for were removed. Set a new password to continue.',
   'entrance.emailCancel.addressTaken':
-    'Every device was signed out and the old password no longer works, but your old address is now used by another account. Contact the operator.',
+    'Every device was signed out, the old password no longer works, and passkeys, the Discord sign-in, connected apps and newer two-factor methods were removed. Your old address is now used by another account, so this account holds no address until the operator sets one. Contact the operator.',
   'entrance.emailCancel.adviceBefore': 'Someone may know your password. Use',
   'entrance.emailCancel.adviceLink': 'Forgot password',
   'entrance.emailCancel.adviceAfter':

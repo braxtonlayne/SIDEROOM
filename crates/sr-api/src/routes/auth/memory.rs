@@ -10,8 +10,9 @@ use sr_auth::{
     session::TokenHash,
     store::{
         AccountRecord, AccountState, AuthStore, DeleteRefusal, DeletedAccount, DeviceSighting,
-        DiscordLink, EmailRevert, EmailRevertOutcome, InviteState, PasskeyRecord,
-        RegisterRejection, RegisterTx, Registered, StoreError, StoreResult, TrustedDeviceRecord,
+        DiscordLink, EmailChangeApplied, EmailChangeRequest, EmailRevert, EmailRevertOutcome,
+        InviteState, PasskeyRecord, RegisterRejection, RegisterTx, Registered, StoreError,
+        StoreResult, TrustedDeviceRecord, UndoLinks, held_address, is_held_address,
     },
 };
 use std::{
@@ -34,6 +35,8 @@ struct MemToken {
     /// Pending address of a `ChangeEmail` token; remembered old address of a
     /// `RevertEmailChange` token.
     email: Option<String>,
+    /// Issue order, shared with two-factor enrolment (the database's `created_at`).
+    made: i64,
 }
 
 struct MemRecovery {
@@ -60,6 +63,9 @@ struct Inner {
     ledger: Vec<(i64, i32, &'static str)>,
     totp: HashMap<i64, TotpRecord>,
     recovery: HashMap<i64, Vec<MemRecovery>>,
+    /// When each account's authenticator was confirmed and its recovery codes made.
+    totp_made: HashMap<i64, i64>,
+    recovery_made: HashMap<i64, i64>,
     tokens: Vec<MemToken>,
     /// Session id to the time of its last second-factor check.
     mfa_verified: HashMap<i64, i64>,
@@ -92,6 +98,26 @@ impl Inner {
     fn next_id(&mut self) -> i64 {
         self.next_row_id += 1;
         self.next_row_id
+    }
+
+    /// What a restore removes (D-1110). OAuth grants and tokens are not held here.
+    fn remove_sign_in_methods(&mut self, account_id: i64, link_made: i64) {
+        self.passkeys.retain(|p| p.account_id != account_id);
+        let linked: Vec<String> = self
+            .discord
+            .iter()
+            .filter(|(_, id)| **id == account_id)
+            .map(|(d, _)| d.clone())
+            .collect();
+        self.discord_unlinked.extend(linked);
+        let newer = |made: Option<&i64>| made.is_none_or(|m| *m > link_made);
+        let unconfirmed = self.totp.get(&account_id).is_some_and(|t| !t.confirmed);
+        if unconfirmed || newer(self.totp_made.get(&account_id)) {
+            self.totp.remove(&account_id);
+        }
+        if newer(self.recovery_made.get(&account_id)) {
+            self.recovery.remove(&account_id);
+        }
     }
 }
 
@@ -375,6 +401,9 @@ impl AuthStore for MemoryAuthStore {
     }
 
     async fn find_by_login(&self, login: &str) -> StoreResult<Option<AccountRecord>> {
+        if is_held_address(login) {
+            return Ok(None);
+        }
         Ok(self
             .lock()
             .accounts
@@ -384,6 +413,9 @@ impl AuthStore for MemoryAuthStore {
     }
 
     async fn find_by_email(&self, email: &str) -> StoreResult<Option<AccountRecord>> {
+        if is_held_address(email) {
+            return Ok(None);
+        }
         Ok(self
             .lock()
             .accounts
@@ -532,35 +564,60 @@ impl AuthStore for MemoryAuthStore {
         Ok(true)
     }
 
-    async fn email_change_put(
-        &self,
-        user_id: i64,
-        new_email: &str,
-        hash: &TokenHash,
-        expires_at: i64,
-    ) -> StoreResult<()> {
-        let purpose = EmailTokenPurpose::ChangeEmail;
+    async fn email_change_request(&self, req: &EmailChangeRequest<'_>) -> StoreResult<bool> {
+        // A test double: the sessions live elsewhere, so this check is outside the lock.
+        let sessions = self.list_sessions(req.user_id, 0).await?;
+        if !sessions.iter().any(|s| s.id == req.session_id) {
+            return Ok(false);
+        }
         let mut g = self.lock();
-        g.tokens
-            .retain(|t| !(t.user_id == user_id && t.purpose == purpose && !t.consumed));
-        g.tokens.push(MemToken {
-            user_id,
-            purpose,
-            hash: *hash,
-            expires_at,
-            consumed: false,
-            email: Some(new_email.to_owned()),
+        let current = g.accounts.get(&req.user_id).is_some_and(|a| {
+            a.email.eq_ignore_ascii_case(req.old_email) && a.email_verified == req.old_verified
         });
-        Ok(())
+        if !current {
+            return Ok(false);
+        }
+        g.tokens.retain(|t| {
+            !(t.user_id == req.user_id
+                && t.purpose == EmailTokenPurpose::ChangeEmail
+                && !t.consumed)
+        });
+        let undo_purpose = if req.old_verified {
+            EmailTokenPurpose::RevertEmailChange
+        } else {
+            EmailTokenPurpose::CancelEmailChange
+        };
+        let made = g.next_id();
+        for (purpose, hash, expires_at, email) in [
+            (
+                EmailTokenPurpose::ChangeEmail,
+                req.hash,
+                req.expires_at,
+                req.new_email,
+            ),
+            (undo_purpose, req.undo_hash, req.undo_expires_at, req.old_email),
+        ] {
+            g.tokens.push(MemToken {
+                user_id: req.user_id,
+                purpose,
+                hash,
+                expires_at,
+                consumed: false,
+                email: Some(email.to_owned()),
+                made,
+            });
+        }
+        Ok(true)
     }
 
-    async fn email_change_consume(
+    async fn email_change_apply(
         &self,
         hash: &TokenHash,
         now: i64,
-    ) -> StoreResult<Option<(i64, String)>> {
+        undo: &UndoLinks,
+    ) -> StoreResult<Option<EmailChangeApplied>> {
         let mut g = self.lock();
-        let Some(t) = g.tokens.iter_mut().find(|t| {
+        let Some(at) = g.tokens.iter().position(|t| {
             t.purpose == EmailTokenPurpose::ChangeEmail
                 && t.hash.ct_eq(hash)
                 && !t.consumed
@@ -568,8 +625,48 @@ impl AuthStore for MemoryAuthStore {
         }) else {
             return Ok(None);
         };
-        t.consumed = true;
-        Ok(t.email.clone().map(|e| (t.user_id, e)))
+        let (account_id, made) = (g.tokens[at].user_id, g.tokens[at].made);
+        let Some(new_email) = g.tokens[at].email.clone() else {
+            return Ok(None);
+        };
+        let taken = g
+            .accounts
+            .values()
+            .any(|a| a.id != account_id && a.email.eq_ignore_ascii_case(&new_email));
+        let Some(a) = g.accounts.get_mut(&account_id) else {
+            return Ok(None);
+        };
+        let (old_email, old_verified, locale) =
+            (a.email.clone(), a.email_verified, a.locale.clone());
+        if !taken {
+            a.email = new_email;
+            a.email_verified = true;
+        }
+        g.tokens[at].consumed = true;
+        if !taken {
+            let (purpose, undo_hash) = if old_verified {
+                (EmailTokenPurpose::RevertEmailChange, undo.restore)
+            } else {
+                (EmailTokenPurpose::CancelEmailChange, undo.cancel)
+            };
+            g.tokens.push(MemToken {
+                user_id: account_id,
+                purpose,
+                hash: undo_hash,
+                expires_at: undo.expires_at,
+                consumed: false,
+                email: Some(old_email.clone()),
+                // Dated as the request.
+                made,
+            });
+        }
+        Ok(Some(EmailChangeApplied {
+            account_id,
+            old_email,
+            old_verified,
+            locale,
+            taken,
+        }))
     }
 
     async fn email_change_cancel(&self, user_id: i64) -> StoreResult<bool> {
@@ -579,24 +676,6 @@ impl AuthStore for MemoryAuthStore {
             !(t.user_id == user_id && t.purpose == EmailTokenPurpose::ChangeEmail && !t.consumed)
         });
         Ok(g.tokens.len() != before)
-    }
-
-    async fn email_revert_put(
-        &self,
-        user_id: i64,
-        old_email: &str,
-        hash: &TokenHash,
-        expires_at: i64,
-    ) -> StoreResult<()> {
-        self.lock().tokens.push(MemToken {
-            user_id,
-            purpose: EmailTokenPurpose::RevertEmailChange,
-            hash: *hash,
-            expires_at,
-            consumed: false,
-            email: Some(old_email.to_owned()),
-        });
-        Ok(())
     }
 
     async fn email_revert(&self, hash: &TokenHash, now: i64) -> StoreResult<Option<EmailRevert>> {
@@ -609,7 +688,7 @@ impl AuthStore for MemoryAuthStore {
             }) else {
                 return Ok(None);
             };
-            let account_id = g.tokens[at].user_id;
+            let (account_id, made) = (g.tokens[at].user_id, g.tokens[at].made);
             let Some(old) = g.tokens[at].email.clone() else {
                 return Ok(None);
             };
@@ -645,15 +724,20 @@ impl AuthStore for MemoryAuthStore {
                     return Err(StoreError("account missing".into()));
                 };
                 a.password_hash = "!".to_owned();
-                if !taken {
+                if taken {
+                    a.email = held_address(account_id);
+                } else {
                     a.email.clone_from(&old);
-                    a.email_verified = true;
                 }
+                a.email_verified = !taken;
+                g.remove_sign_in_methods(account_id, made);
                 for t in &mut g.tokens {
                     if t.user_id == account_id
                         && matches!(
                             t.purpose,
-                            EmailTokenPurpose::ResetPassword | EmailTokenPurpose::LoginLink
+                            EmailTokenPurpose::ResetPassword
+                                | EmailTokenPurpose::LoginLink
+                                | EmailTokenPurpose::VerifyEmail
                         )
                     {
                         t.consumed = true;
@@ -831,7 +915,10 @@ impl AuthStore for MemoryAuthStore {
     }
 
     async fn totp_confirm(&self, user_id: i64, step: u64) -> StoreResult<()> {
-        if let Some(t) = self.lock().totp.get_mut(&user_id) {
+        let mut g = self.lock();
+        let made = g.next_id();
+        g.totp_made.insert(user_id, made);
+        if let Some(t) = g.totp.get_mut(&user_id) {
             t.confirmed = true;
             t.last_used_step = Some(step);
         }
@@ -867,6 +954,8 @@ impl AuthStore for MemoryAuthStore {
             });
         }
         g.recovery.insert(user_id, rows);
+        let made = g.next_id();
+        g.recovery_made.insert(user_id, made);
         Ok(())
     }
 
@@ -923,6 +1012,7 @@ impl AuthStore for MemoryAuthStore {
             expires_at,
             consumed: false,
             email: None,
+            made: 0,
         });
         Ok(())
     }

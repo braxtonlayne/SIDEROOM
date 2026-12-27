@@ -1,13 +1,13 @@
-import { Notice } from '@sideroom/ui';
+import { GoldButton, Notice } from '@sideroom/ui';
 import { useSearch } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { ApiError } from '../../api/client';
 import { cancelEmailChange, type EmailCancelResult } from '../../api/entrance';
 import { AuthSplit, FormHead } from '../../components/AuthSplit';
 import { useT } from '../../i18n/react';
 import { minutesFromSeconds } from '../../lib/validation';
 
-type State = 'working' | 'missing' | 'done' | 'invalid' | 'throttled' | 'error';
+type State = 'ready' | 'working' | 'missing' | 'done' | 'invalid' | 'throttled' | 'error';
 
 /** The headline of each outcome, so the page never says "cancelled" about a restore. */
 const TITLES = {
@@ -18,21 +18,22 @@ const TITLES = {
 } as const;
 
 /**
- * The "This wasn't me" link from the email-change notice (D-167, D-1089): `/email-change/cancel?token=…`. The
- * token is single use, so it is posted once. While the change is still pending it is cancelled; once it has
- * completed, the old address is restored and every device is signed out (the server decides which).
+ * The "This wasn't me" link from the email-change notice (D-167, D-1089): `/email-change/cancel?token=…`.
+ * Opening the page does nothing: mail scanners open links and run scripts. The single-use token is posted
+ * only when the button is pressed; the server then decides what happens.
  */
 export function EmailChangeCancel() {
   const t = useT();
   const { token } = useSearch({ strict: false }) as { token?: string };
-  const [state, setState] = useState<State>(token ? 'working' : 'missing');
+  const [state, setState] = useState<State>(token ? 'ready' : 'missing');
   const [retryAfter, setRetryAfter] = useState<number | null>(null);
   const [result, setResult] = useState<EmailCancelResult | null>(null);
   const sent = useRef(false);
 
-  useEffect(() => {
+  const act = () => {
     if (!token || sent.current) return;
     sent.current = true;
+    setState('working');
     cancelEmailChange(token)
       .then((r) => {
         setResult(r);
@@ -43,8 +44,10 @@ export function EmailChangeCancel() {
           setRetryAfter(e.retryAfter);
           setState('throttled');
         } else setState(e instanceof ApiError && e.status < 500 ? 'invalid' : 'error');
+        // Throttled or unreachable: the button may be pressed again.
+        sent.current = false;
       });
-  }, [token]);
+  };
 
   return (
     <AuthSplit
@@ -67,6 +70,14 @@ export function EmailChangeCancel() {
                 : t('entrance.emailCancel.title')
         }
       />
+      {(state === 'ready' || state === 'throttled' || state === 'error') && (
+        <>
+          <p className="ent-sub">{t('entrance.emailCancel.explain')}</p>
+          <GoldButton type="button" onClick={act}>
+            {t('entrance.emailCancel.confirm')}
+          </GoldButton>
+        </>
+      )}
       {state === 'working' && (
         <p role="status" className="ent-sub">
           {t('entrance.common.oneMoment')}

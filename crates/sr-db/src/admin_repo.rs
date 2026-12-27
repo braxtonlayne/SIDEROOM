@@ -951,15 +951,6 @@ impl AdminRepository for PgAdminRepo {
         let mut tx = self.pool.begin().await.map_err(db)?;
         Self::account_summary(&mut tx, id).await?;
         let r = accounts::reset_2fa_in(&mut tx, id).await.map_err(db2)?;
-        // A pending address change does not survive a security reset.
-        sqlx::query(
-            "DELETE FROM email_tokens WHERE account_id = $1 \
-             AND purpose = 'change_email'::email_token_purpose AND used_at IS NULL",
-        )
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
         self.audit(&mut tx, audit).await?;
         tx.commit().await.map_err(db)?;
         Ok(Reset2faReport {
