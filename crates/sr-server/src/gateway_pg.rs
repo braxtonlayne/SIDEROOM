@@ -30,6 +30,9 @@ use std::sync::Arc;
 
 type BuildResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// Users per thread membership query: one role edit may ask about every connected member of a big guild.
+const MEMBERSHIP_CHUNK: usize = 10_000;
+
 /// The GUILD_CREATE-only fields of Discord's guild object that SIDE ROOM has no own value for, set
 /// only when absent. Typed libraries require them (serenity 0.12's `Guild` fails to decode
 /// without `premium_tier`, `nsfw_level`, `joined_at`, `large`, `member_count`, ...) and then
@@ -509,18 +512,11 @@ impl PgGuildDirectory {
                 .insert(c.id, serde_json::to_value(ChannelObject::new(c, own))?);
         }
         let now = self.clock.now_unix_ms();
+        let mut joined = self.thread_members_of(&private, users).await?;
         for member in self.chat.get_members(guild, users).await? {
+            let joined = joined.remove(&member.user_id).unwrap_or_default();
             let (listed, viewable) =
                 visible_channels(&g, &member, &roles, &list, &overwrites, now);
-            let memberships = if private.is_empty() {
-                Vec::new()
-            } else {
-                self.chat
-                    .thread_memberships(member.user_id, &private)
-                    .await?
-            };
-            let joined: std::collections::HashSet<ChannelId> =
-                memberships.into_iter().map(|m| m.thread_id).collect();
             let mut allowed = viewable;
             allowed.extend(listed.iter().copied());
             for t in &threads {
@@ -604,42 +600,225 @@ impl PgGuildDirectory {
     }
 
     /// Which of `channels` `user` can see: their own direct messages (closed ones too), and channels and
-    /// threads of their guilds that they may view (D-1056).
+    /// threads of their guilds that they may view (D-1056). The number of queries does not depend on how many
+    /// guilds or channels there are (six), and whatever is not found is left out.
     async fn visible_among(
         &self,
         user: UserId,
         channels: Vec<ChannelId>,
     ) -> BuildResult<std::collections::HashSet<ChannelId>> {
-        let ids: Vec<i64> = channels.iter().map(|c| c.get() as i64).collect();
-        let mut out = std::collections::HashSet::new();
-        if ids.is_empty() {
+        use sr_chat::domain::{Channel, Guild, Member, Role};
+        use sr_chat::threads::access::{
+            needs_thread_membership, overwrite_source, permissions_with_overwrites,
+        };
+        use std::collections::{HashMap, HashSet};
+        let mut out = HashSet::new();
+        if channels.is_empty() {
             return Ok(out);
         }
+        let ids: Vec<i64> = channels.iter().map(|c| c.get() as i64).collect();
+        let me = user.get() as i64;
+        // `parent_found`: a thread whose parent is not a channel of the same guild cannot be seen.
         let rows = sqlx::query(
-            "SELECT c.id, c.guild_id, EXISTS (SELECT 1 FROM channel_recipients r \
-             WHERE r.channel_id = c.id AND r.user_id = $2) AS mine \
-             FROM channels c WHERE c.id = ANY($1)",
+            "SELECT c.id, c.guild_id, c.type, c.parent_id, p.id IS NOT NULL AS parent_found, \
+             EXISTS (SELECT 1 FROM channel_recipients r \
+                     WHERE r.channel_id = c.id AND r.user_id = $2) AS mine \
+             FROM channels c LEFT JOIN channels p ON p.id = c.parent_id \
+             AND p.guild_id = c.guild_id AND p.type NOT IN (10, 11, 12) \
+             WHERE c.id = ANY($1)",
         )
         .bind(ids)
-        .bind(user.get() as i64)
+        .bind(me)
         .fetch_all(&self.pool)
         .await?;
-        let mut by_guild: std::collections::HashMap<GuildId, Vec<ChannelId>> = Default::default();
+        let mut wanted: Vec<(Channel, ChannelId)> = Vec::new();
         for r in &rows {
             let id = ChannelId::new(r.try_get::<i64, _>("id")? as u64);
-            match r.try_get::<Option<i64>, _>("guild_id")? {
-                Some(g) => by_guild.entry(GuildId::new(g as u64)).or_default().push(id),
-                None if r.try_get::<bool, _>("mine")? => {
+            let Some(guild) = r.try_get::<Option<i64>, _>("guild_id")? else {
+                if r.try_get::<bool, _>("mine")? {
                     out.insert(id);
                 }
-                None => {}
+                continue;
+            };
+            let Some(kind) = ChannelType::from_code(r.try_get("type")?) else {
+                continue;
+            };
+            let mut c = Channel::new(id, Some(GuildId::new(guild as u64)), kind);
+            c.parent_id = r
+                .try_get::<Option<i64>, _>("parent_id")?
+                .map(|p| ChannelId::new(p as u64));
+            if kind.is_thread() && !r.try_get::<bool, _>("parent_found")? {
+                continue;
+            }
+            if let Some(source) = overwrite_source(&c) {
+                wanted.push((c, source));
             }
         }
-        for (guild, wanted) in by_guild {
-            let views = self.build_channel_views(guild, &[user]).await?;
-            // No view: not a member any more.
-            if let Some(view) = views.views.get(&user) {
-                out.extend(wanted.into_iter().filter(|c| view.allowed.contains(c)));
+        if wanted.is_empty() {
+            return Ok(out);
+        }
+        let sources: Vec<ChannelId> = wanted.iter().map(|(_, s)| *s).collect();
+        let overwrites = self.chat.get_overwrites_of(&sources).await?;
+        let guild_ids: Vec<i64> = wanted
+            .iter()
+            .filter_map(|(c, _)| c.guild_id)
+            .map(|g| g.get() as i64)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        // Only what the permission computation reads is filled in; the rest is blank.
+        let mut guilds: HashMap<GuildId, Guild> = HashMap::new();
+        for r in sqlx::query(
+            "SELECT id, owner_id FROM guilds WHERE id = ANY($1) AND deleted_at IS NULL",
+        )
+        .bind(&guild_ids)
+        .fetch_all(&self.pool)
+        .await?
+        {
+            let id = GuildId::new(r.try_get::<i64, _>("id")? as u64);
+            let guild = Guild {
+                id,
+                name: String::new(),
+                description: None,
+                icon_key: None,
+                banner_key: None,
+                splash_key: None,
+                owner_id: UserId::new(r.try_get::<i64, _>("owner_id")? as u64),
+                is_staff_guild: false,
+                system_channel_id: None,
+                afk_channel_id: None,
+                afk_timeout: 300,
+                verification_level: 0,
+                default_message_notifications: 0,
+                explicit_content_filter: 0,
+                preferred_locale: String::new(),
+                vanity_code: None,
+                rules_channel_id: None,
+                public_updates_channel_id: None,
+                safety_alerts_channel_id: None,
+                hide_suspicious_links: false,
+                mfa_level: 0,
+                system_channel_flags: 0,
+                widget_enabled: false,
+                widget_channel_id: None,
+                traits: Vec::new(),
+                incidents: Default::default(),
+            };
+            guilds.insert(id, guild);
+        }
+        let mut roles: HashMap<GuildId, Vec<Role>> = HashMap::new();
+        for r in sqlx::query(
+            "SELECT id, guild_id, position, permissions FROM roles WHERE guild_id = ANY($1)",
+        )
+        .bind(&guild_ids)
+        .fetch_all(&self.pool)
+        .await?
+        {
+            let guild_id = GuildId::new(r.try_get::<i64, _>("guild_id")? as u64);
+            roles.entry(guild_id).or_default().push(Role {
+                id: sr_core::RoleId::new(r.try_get::<i64, _>("id")? as u64),
+                guild_id,
+                name: String::new(),
+                color: 0,
+                secondary_color: None,
+                tertiary_color: None,
+                hoist: false,
+                position: r.try_get("position")?,
+                permissions: Permissions::from_bits_truncate(
+                    r.try_get::<i64, _>("permissions")? as u64,
+                ),
+                mentionable: false,
+                managed: false,
+                unicode_emoji: None,
+                icon_key: None,
+            });
+        }
+        let mut members: HashMap<GuildId, Member> = HashMap::new();
+        for r in sqlx::query(
+            "SELECT gm.guild_id, gm.pending, \
+             (extract(epoch FROM gm.communication_disabled_until) * 1000)::bigint AS timeout_ms, \
+             COALESCE((SELECT array_agg(mr.role_id) FROM member_roles mr \
+                       WHERE mr.guild_id = gm.guild_id AND mr.user_id = gm.user_id), '{}') AS role_ids \
+             FROM guild_members gm WHERE gm.user_id = $1 AND gm.guild_id = ANY($2)",
+        )
+        .bind(me)
+        .bind(&guild_ids)
+        .fetch_all(&self.pool)
+        .await?
+        {
+            let guild_id = GuildId::new(r.try_get::<i64, _>("guild_id")? as u64);
+            let member = Member {
+                guild_id,
+                user_id: user,
+                nick: None,
+                role_ids: r
+                    .try_get::<Vec<i64>, _>("role_ids")?
+                    .into_iter()
+                    .map(|id| sr_core::RoleId::new(id as u64))
+                    .collect(),
+                joined_at_ms: 0,
+                communication_disabled_until_ms: r.try_get("timeout_ms")?,
+                pending: r.try_get("pending")?,
+                avatar_key: None,
+                banner_key: None,
+                bio: None,
+                extras: Default::default(),
+            };
+            members.insert(guild_id, member);
+        }
+        let private: Vec<ChannelId> = wanted
+            .iter()
+            .filter(|(c, _)| needs_thread_membership(c))
+            .map(|(c, _)| c.id)
+            .collect();
+        let joined = self.thread_members_of(&private, &[user]).await?;
+        let now = self.clock.now_unix_ms();
+        for (c, source) in &wanted {
+            let Some(guild_id) = c.guild_id else { continue };
+            let (Some(g), Some(member), Some(own)) = (
+                guilds.get(&guild_id),
+                members.get(&guild_id),
+                overwrites.get(source),
+            ) else {
+                continue;
+            };
+            let guild_roles = roles.get(&guild_id).map_or(&[][..], Vec::as_slice);
+            let in_thread = joined.get(&user).is_some_and(|t| t.contains(&c.id));
+            let perms =
+                permissions_with_overwrites(g, member, guild_roles, c, own, in_thread, now);
+            if perms.contains(Permissions::VIEW_CHANNEL) {
+                out.insert(c.id);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Which of `threads` each of `users` has joined, in one query per [`MEMBERSHIP_CHUNK`] users.
+    async fn thread_members_of(
+        &self,
+        threads: &[ChannelId],
+        users: &[UserId],
+    ) -> BuildResult<std::collections::HashMap<UserId, std::collections::HashSet<ChannelId>>> {
+        let mut out: std::collections::HashMap<UserId, std::collections::HashSet<ChannelId>> =
+            Default::default();
+        if threads.is_empty() {
+            return Ok(out);
+        }
+        let threads: Vec<i64> = threads.iter().map(|c| c.get() as i64).collect();
+        for chunk in users.chunks(MEMBERSHIP_CHUNK) {
+            let users: Vec<i64> = chunk.iter().map(|u| u.get() as i64).collect();
+            let rows: Vec<(i64, i64)> = sqlx::query_as(
+                "SELECT user_id, channel_id FROM thread_members \
+                 WHERE channel_id = ANY($1) AND user_id = ANY($2)",
+            )
+            .bind(&threads)
+            .bind(users)
+            .fetch_all(&self.pool)
+            .await?;
+            for (user, thread) in rows {
+                out.entry(UserId::new(user as u64))
+                    .or_default()
+                    .insert(ChannelId::new(thread as u64));
             }
         }
         Ok(out)
@@ -729,9 +908,14 @@ impl PgGuildDirectory {
         // D-1056: no read state (and so no mention count, which the app badge adds up) of a channel the
         // viewer cannot see.
         let states = self.social.list_read_states(user).await?;
+        // A failed read hides: no entry is better than one about a hidden channel.
         let seen = self
             .visible_among(user, states.iter().map(|s| s.channel).collect())
-            .await?;
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!(error = %e, "read state filter failed; sending none");
+                Default::default()
+            });
         let entries: Vec<Value> = states
             .iter()
             .filter(|s| seen.contains(&s.channel))
@@ -2316,6 +2500,63 @@ stranger",
         let entries = |extras: Value| extras["read_state"]["entries"].as_array().unwrap().len();
         assert_eq!(entries(dir.build_ready_extras(plain).await.unwrap()), 0);
         assert_eq!(entries(dir.build_ready_extras(holder).await.unwrap()), 1);
+
+        // The batched READY filter answers exactly as the single-channel check does: a private category, a
+        // thread under a private parent, and private threads with and without the viewer in them.
+        let new_channel = |kind: i16, parent: Option<ChannelId>| {
+            let id = ids.generate().get();
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO channels (id, guild_id, type, name, parent_id) \
+                     VALUES ($1, $2, $3, 'c', $4)",
+                )
+                .bind(id as i64)
+                .bind(guild.get() as i64)
+                .bind(kind)
+                .bind(parent.map(|p| p.get() as i64))
+                .execute(&pool)
+                .await
+                .unwrap();
+                ChannelId::new(id)
+            }
+        };
+        let hidden_category = new_channel(4, None).await;
+        svc.set_overwrite(
+            owner,
+            hidden_category,
+            deny(guild.snowflake(), Permissions::empty(), Permissions::VIEW_CHANNEL),
+        )
+        .await
+        .unwrap();
+        let open = new_channel(0, None).await;
+        let open_private = new_channel(12, Some(open)).await;
+        let hidden_private = new_channel(12, Some(general)).await;
+        for (channel, user) in [(open_private, plain), (hidden_private, holder)] {
+            sqlx::query("INSERT INTO thread_members (channel_id, user_id) VALUES ($1, $2)")
+                .bind(channel.get() as i64)
+                .bind(user.get() as i64)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let mut all: Vec<ChannelId> = bp.channels.iter().map(|c| c.id).collect();
+        all.extend([thread, hidden_category, open, open_private, hidden_private]);
+        for user in [owner, admin, holder, plain] {
+            let batched = dir.visible_among(user, all.clone()).await.unwrap();
+            for &channel in &all {
+                assert_eq!(
+                    batched.contains(&channel),
+                    dir.can_view_channel(user, guild, channel).await,
+                    "user {user} channel {channel}"
+                );
+            }
+        }
+        let seen = dir.visible_among(plain, all.clone()).await.unwrap();
+        assert!(seen.contains(&open_private) && !seen.contains(&hidden_private));
+        assert!(!seen.contains(&hidden_category) && !seen.contains(&thread));
+        let seen = dir.visible_among(holder, all.clone()).await.unwrap();
+        assert!(seen.contains(&hidden_private) && !seen.contains(&open_private));
 
         // With every channel of the category hidden, it goes too, except for who manages channels there.
         for channel in &bp.channels {
