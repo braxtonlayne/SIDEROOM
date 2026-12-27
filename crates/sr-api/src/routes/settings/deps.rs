@@ -385,7 +385,7 @@ mod thread_access_tests {
     use sr_chat::ChannelType;
     use sr_chat::guild_rules::plan_new_guild;
     use sr_chat::memory::MemoryBackend;
-    use sr_chat::repo::{ChannelRepository as _, GuildRepository as _};
+    use sr_chat::repo::GuildRepository as _;
     use sr_chat::settings::memory::MemorySettingsRepo;
     use sr_chat::threads::model::ThreadMember;
     use sr_core::ManualClock;
