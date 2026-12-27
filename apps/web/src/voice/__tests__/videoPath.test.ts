@@ -22,6 +22,7 @@ import {
   setTileViewport,
   setVideoOff,
   setWatching,
+  useLocalVideo,
   useRemoteVideo,
   type VideoDeps,
 } from '../video';
@@ -177,6 +178,89 @@ describe('publishing from the controller', () => {
     emit('SR_VOICE_ERROR', { channel_id: null, code: 'stream_quality_not_allowed' });
     expect(useVoiceSession.getState().screen).toBe(false);
     expect(useVoiceSession.getState().notice).toMatch(/above what your plan allows/);
+  });
+});
+
+describe('captures end with the channel (VOICE-1)', () => {
+  const share = { preset, source: 'screen', audio: false, hint: 'motion' } as const;
+
+  async function capturing() {
+    const h = harness();
+    await flush();
+    await h.c.startCamera(FREE_PROFILES, 'default');
+    await h.c.startScreenShare(share);
+    const { camera, screen } = useLocalVideo.getState();
+    const tracks = [camera!, screen!].flatMap(
+      (cap) => cap.stream.getVideoTracks() as unknown as FakeTrack[],
+    );
+    const creates = () => h.sent.filter((m) => m.op === Op.STREAM_CREATE).length;
+    return { ...h, tracks, creates, before: creates() };
+  }
+
+  const server = (channelId: string) => ({
+    guild_id: 'g1',
+    channel_id: channelId,
+    endpoint: '/voice/ws',
+    token: 't2',
+  });
+
+  function expectNoCapture(tracks: FakeTrack[]) {
+    expect(useLocalVideo.getState().camera).toBeNull();
+    expect(useLocalVideo.getState().screen).toBeNull();
+    expect(useVoiceSession.getState()).toMatchObject({ camera: false, screen: false });
+    expect(tracks).toHaveLength(2);
+    expect(tracks.every((t) => t.stopped)).toBe(true);
+  }
+
+  it('stops both when the viewer switches channel, ending the stream under the old key', async () => {
+    const { c, sent, emit, engines, tracks, creates, before } = await capturing();
+    c.join({ guildId: 'g1', channelId: 'c2', name: 'Other' });
+    emit('VOICE_STATE_UPDATE', { guild_id: 'g1', channel_id: 'c2', user_id: 'me' });
+    emit('VOICE_SERVER_UPDATE', server('c2'));
+    await flush();
+    expectNoCapture(tracks);
+    expect(sent.find((m) => m.op === Op.STREAM_DELETE)!.d).toEqual({
+      stream_key: 'guild:g1:c1:me',
+    });
+    expect(creates()).toBe(before);
+    expect(engines.at(-1)!.published).toEqual([]);
+    const last = sent.filter((m) => m.op === Op.VOICE_STATE_UPDATE).at(-1)!;
+    expect(last.d).not.toMatchObject({ self_video: true });
+  });
+
+  it('stops both when a moderator moves the viewer', async () => {
+    const { sent, emit, engines, tracks, creates, before } = await capturing();
+    emit('VOICE_STATE_UPDATE', { guild_id: 'g1', channel_id: 'c2', user_id: 'me' });
+    emit('VOICE_SERVER_UPDATE', server('c2'));
+    await flush();
+    expectNoCapture(tracks);
+    expect(creates()).toBe(before);
+    expect(engines.at(-1)!.published).toEqual([]);
+    // Nothing sent after the move points back at the old channel.
+    const last = sent.filter((m) => m.op === Op.VOICE_STATE_UPDATE).at(-1)!;
+    expect(last.d).toMatchObject({ channel_id: 'c2' });
+  });
+
+  it('stops both when a moderator disconnects the viewer, and the next join shares nothing', async () => {
+    const { c, emit, engines, tracks, creates, before } = await capturing();
+    emit('VOICE_STATE_UPDATE', { guild_id: 'g1', channel_id: null, user_id: 'me' });
+    expectNoCapture(tracks);
+    c.join({ guildId: 'g1', channelId: 'c1', name: 'General' });
+    emit('VOICE_STATE_UPDATE', { guild_id: 'g1', channel_id: 'c1', user_id: 'me' });
+    emit('VOICE_SERVER_UPDATE', server('c1'));
+    await flush();
+    expect(creates()).toBe(before);
+    expect(engines.at(-1)!.published).toEqual([]);
+  });
+
+  it('publishes nothing when the picker is answered after a channel switch', async () => {
+    const { c, sent } = harness();
+    await flush();
+    const pending = c.startScreenShare(share);
+    c.join({ guildId: 'g1', channelId: 'c2', name: 'Other' });
+    await pending;
+    expect(useLocalVideo.getState().screen).toBeNull();
+    expect(sent.filter((m) => m.op === Op.STREAM_CREATE)).toHaveLength(0);
   });
 });
 

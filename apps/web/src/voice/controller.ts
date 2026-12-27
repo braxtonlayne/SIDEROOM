@@ -179,6 +179,8 @@ export class VoiceController {
   private e2ee: E2eeRuntime | null = null;
   /** Bumped per engine start, so a late E2EE start for an abandoned attempt is dropped. */
   private startSeq = 0;
+  /** Bumped whenever the captures are dropped, so a picker answered afterwards publishes nothing. */
+  private captureEpoch = 0;
   /** The jukebox DJ's music track (MUS-JB-001), kept across a rejoin, dropped on leave. */
   private music: MediaStream | null = null;
 
@@ -232,6 +234,9 @@ export class VoiceController {
       useVoiceSession.getState().status !== 'error'
     )
       return;
+    // Only a rejoin of the same channel keeps the camera and share. Before the target changes, so the
+    // stream is ended under the old channel's key.
+    if (this.target?.channelId !== target.channelId) this.dropCaptures();
     if (this.target) this.teardownEngine();
     this.target = { ...target, pttForced: !!target.pttForced };
     this.lastTarget = this.target;
@@ -413,11 +418,12 @@ export class VoiceController {
   ): Promise<void> {
     if (!this.target) return;
     this.stopCamera();
+    const epoch = this.captureEpoch;
     this.cameraProfiles = profiles;
     useLocalVideo.setState({ error: null });
     try {
       const cam = await openCamera(this.videoDeps, deviceId, profiles);
-      if (!this.target) {
+      if (!this.target || epoch !== this.captureEpoch) {
         stopCapture(cam.stream);
         return;
       }
@@ -450,10 +456,11 @@ export class VoiceController {
   async startScreenShare(opts: ShareOptions): Promise<void> {
     if (!this.target) return;
     this.stopScreenShare();
+    const epoch = this.captureEpoch;
     useLocalVideo.setState({ error: null });
     try {
       const screen = await openScreen(this.videoDeps, opts);
-      if (!this.target) {
+      if (!this.target || epoch !== this.captureEpoch) {
         stopCapture(screen.stream);
         return;
       }
@@ -688,7 +695,18 @@ export class VoiceController {
     if (this.deps.publishVideo ?? VIDEO_PUBLISH) this.sendState();
   }
 
+  /**
+   * The viewer is put out of the channel they were in: end the share under the current target's key and
+   * release the devices. No voice state is sent here; after a moderator's move it would move them back.
+   */
+  private dropCaptures(): void {
+    if (useLocalVideo.getState().screen) this.endStream();
+    this.stopCaptures();
+    patchSession({ camera: false, screen: false });
+  }
+
   private stopCaptures(): void {
+    this.captureEpoch++;
     const { camera, screen } = useLocalVideo.getState();
     stopCapture(camera?.stream);
     stopCapture(screen?.stream);
@@ -822,6 +840,7 @@ export class VoiceController {
           selfMute: useVoiceSession.getState().selfMute,
           selfDeaf: useVoiceSession.getState().selfDeaf,
         };
+        this.dropCaptures();
         this.teardownEngine();
         clearTimeout(this.waitTimer);
         this.offDispatch?.();
@@ -840,9 +859,12 @@ export class VoiceController {
       }
       return;
     }
+    let cameraDropped = false;
     if (v.channel_id !== t.channelId) {
       // Moved by a moderator: follow to the new channel (a VOICE_SERVER_UPDATE follows if needed).
       const name = lookupChannelName(v.channel_id) ?? t.name;
+      cameraDropped = !!useLocalVideo.getState().camera;
+      this.dropCaptures();
       this.teardownEngine();
       this.target = { ...t, channelId: v.channel_id, name };
       this.started = false;
@@ -864,6 +886,8 @@ export class VoiceController {
     this.engine?.setDeafened(!!v.deaf || useVoiceSession.getState().selfDeaf);
     this.recompute();
     this.maybeStart();
+    // The server keeps `self_video` across a move: say the camera is off, from the new channel.
+    if (cameraDropped) this.announceVideo();
   }
 
   private onOtherState(userId: string, channelId: string | null): void {
