@@ -250,3 +250,55 @@ async fn the_warning_points_at_the_help_page_not_at_an_appeal() {
     assert!(sent.contains("contact shown on the Help page"), "{sent}");
     assert!(!sent.contains("appeal"), "{sent}");
 }
+
+/// p116 #79 (D-1065): what the route asks for when the moderator cannot view the reported channel.
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn a_hidden_channel_leaves_the_content_and_the_reporter_out() {
+    let db = TestDb::new().await.expect("test db");
+    let pool = db.pool().clone();
+    let m = Moderation::new(pool.clone(), Arc::new(uid));
+    let owner = account(&pool, "hidowner").await;
+    let subject = account(&pool, "hidsubject").await;
+    let reporter = account(&pool, "hidreporter").await;
+    let guild = uid();
+    exec(
+        &pool,
+        "INSERT INTO guilds (id, name, owner_id) VALUES ($1, 'Club', $2)",
+        &[guild, owner],
+    )
+    .await;
+    for who in [owner, subject, reporter] {
+        exec(
+            &pool,
+            "INSERT INTO guild_members (guild_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            &[guild, who],
+        )
+        .await;
+    }
+    m.file_report(
+        reporter,
+        &NewReport {
+            guild_id: Some(guild),
+            ..about(subject)
+        },
+    )
+    .await
+    .unwrap();
+    let (case, _) = the_case(&pool).await;
+    let gm = Who::GuildMod {
+        user_id: owner,
+        guild_id: guild,
+    };
+    let seen = m.get_case_view(&gm, case, false).await.unwrap();
+    assert!(!seen.channel_hidden && !seen.evidence.is_empty());
+    let hidden = m.get_case_view(&gm, case, true).await.unwrap();
+    assert!(hidden.channel_hidden);
+    assert!(hidden.evidence.is_empty() && hidden.notes.is_empty());
+    assert!(
+        hidden
+            .reports
+            .iter()
+            .all(|r| r.reporter.is_none() && r.note.is_empty())
+    );
+}
