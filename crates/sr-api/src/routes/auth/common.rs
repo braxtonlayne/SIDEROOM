@@ -446,7 +446,8 @@ impl AuthService {
     /// Append to the sign-in history (`login_events`). `ip` is [`Svc::ip`], the trusted-proxy
     /// client address. Best effort: a failed write never blocks or fails a sign-in.
     pub(super) async fn record_login(&self, user_id: i64, ip: &str, success: bool, now: i64) {
-        write_login(self.store.as_ref(), user_id, client_address(ip), success, now).await;
+        let ip = client_address(ip);
+        write_login(self.store.as_ref(), user_id, ip, success, now).await;
     }
 
     /// A refused attempt on a known account. Written off the request path, so a known name

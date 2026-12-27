@@ -288,7 +288,10 @@ async fn an_attacker_who_changes_the_address_twice_cannot_beat_the_first_link() 
             .status,
         StatusCode::UNAUTHORIZED
     );
-    assert_eq!(use_link(&h, &attackers).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        use_link(&h, &attackers).await.status,
+        StatusCode::BAD_REQUEST
+    );
     let late = h
         .post("/api/v1/sr/auth/verify-email", json!({"token": pending}))
         .send()
