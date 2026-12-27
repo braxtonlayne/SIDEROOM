@@ -206,11 +206,12 @@ impl JukeboxService {
         &self,
         channel: i64,
         guild: i64,
+        user: i64,
         item: i64,
         percent: i64,
     ) -> Result<Done<bool>, JukeboxError> {
         self.mutate(channel, guild, percent, |doc, now| {
-            Ok(rules::ended(doc, item, now))
+            Ok(rules::ended(doc, item, user, now, percent))
         })
         .await
     }

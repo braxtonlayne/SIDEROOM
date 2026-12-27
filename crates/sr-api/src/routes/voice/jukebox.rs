@@ -721,7 +721,7 @@ pub async fn ended(
     let percent = vote_percent(admin.as_deref()).await;
     let done = j
         .service
-        .ended(channel, access.guild_id, row(&body.item_id)?, percent)
+        .ended(channel, access.guild_id, user, row(&body.item_id)?, percent)
         .await
         .map_err(failed)?;
     reply(&j, &d, &m, user, &access, done).await

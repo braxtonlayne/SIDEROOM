@@ -327,16 +327,37 @@ pub fn skip_now(doc: &mut Doc, now: i64) -> Result<(), JukeboxError> {
     Ok(())
 }
 
-/// A client reports that `item_id` reached its end. Honoured when it is the playing item and its known end is
-/// within [`END_SLACK_MS`] (or its length is unknown); anything else is ignored. Returns whether it moved on.
-pub fn ended(doc: &mut Doc, item_id: i64, now: i64) -> bool {
+/// `user` reports that `item_id` reached its end. Ignored unless it is the playing item. With a known length
+/// the server clock decides: the end must be within [`END_SLACK_MS`]. With an unknown length the DJ and the
+/// member who queued it are believed; anyone else must be a live listener, and their report counts as a vote
+/// towards `percent` of the listeners, as a skip vote does. Returns whether it moved on.
+pub fn ended(doc: &mut Doc, item_id: i64, user: i64, now: i64, percent: i64) -> bool {
     if doc.session.current != Some(item_id) {
         return false;
     }
-    if let Some(len) = doc.current().and_then(Item::known_len)
-        && position_at(doc, now) + END_SLACK_MS < len
-    {
-        return false;
+    match doc.current().and_then(Item::known_len) {
+        Some(len) => {
+            if position_at(doc, now) + END_SLACK_MS < len {
+                return false;
+            }
+        }
+        None => {
+            let trusted = doc.session.dj == Some(user)
+                || doc.current().and_then(|i| i.added_by) == Some(user);
+            if !trusted {
+                if !is_listening(doc, user, now) {
+                    return false;
+                }
+                if !doc.votes.contains(&(item_id, user)) {
+                    doc.votes.push((item_id, user));
+                    bump(doc);
+                }
+                let (votes, needed) = tally(doc, now, percent);
+                if votes < needed {
+                    return false;
+                }
+            }
+        }
     }
     finish_current(doc, ItemState::Played);
     start_next(doc, now);
@@ -476,8 +497,25 @@ mod tests {
         settle(&mut d, 10_000_000);
         assert_eq!(d.session.current, Some(101));
         // A stale item id is ignored.
-        assert!(!ended(&mut d, 102, 10));
-        assert!(ended(&mut d, 101, 10));
+        assert!(!ended(&mut d, 102, 10, 10, 50));
+        assert!(ended(&mut d, 101, 10, 10, 50));
+        assert_eq!(d.session.current, Some(102));
+    }
+
+    #[test]
+    fn one_member_cannot_end_a_track_of_unknown_length_for_a_full_room() {
+        let mut d = doc();
+        enqueue(&mut d, 10, &[track(1, None), track(2, None)], &mut ids(), 0).unwrap();
+        for user in [11, 12, 13] {
+            touch_listener(&mut d, user, 0);
+        }
+        // Not listening at all: nothing.
+        assert!(!ended(&mut d, 101, 99, 10, 50));
+        // One report of four listeners, repeated: still one.
+        assert!(!ended(&mut d, 101, 11, 10, 50));
+        assert!(!ended(&mut d, 101, 11, 20, 50));
+        assert_eq!(d.session.current, Some(101));
+        assert!(ended(&mut d, 101, 12, 30, 50));
         assert_eq!(d.session.current, Some(102));
     }
 
@@ -485,8 +523,8 @@ mod tests {
     fn ended_is_ignored_while_a_known_track_is_far_from_its_end() {
         let mut d = doc();
         enqueue(&mut d, 10, &[track(1, Some(60_000))], &mut ids(), 0).unwrap();
-        assert!(!ended(&mut d, 101, 1_000));
-        assert!(ended(&mut d, 101, 58_000));
+        assert!(!ended(&mut d, 101, 10, 1_000, 50));
+        assert!(ended(&mut d, 101, 10, 58_000, 50));
         assert_eq!(d.session.current, None);
     }
 
