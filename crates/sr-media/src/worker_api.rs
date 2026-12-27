@@ -13,6 +13,7 @@
 use crate::mount_job::{MountFormat, MountPreset, MountTransfer};
 use crate::plan::{JobPlan, ProxyPlan};
 use crate::playlist::UrlSigner;
+use crate::probe::{ProbeError, parse_ffprobe_json};
 use crate::remux::RemuxPlan;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,8 @@ pub const DEFAULT_PART_SIZE: u64 = 16 * 1024 * 1024;
 pub const MAX_PARTS: u64 = 10_000;
 pub const MAX_LOG_BYTES: usize = 32 * 1024;
 pub const MAX_OUTPUT_FILES: usize = 200_000;
+/// Most job ids one heartbeat may renew (registration caps `concurrency` at 64).
+pub const MAX_HEARTBEAT_JOBS: usize = 64;
 
 // ---- wire types ---------------------------------------------------------------------------
 
@@ -45,6 +48,9 @@ pub struct WorkerCapabilities {
     /// sends none. Untrusted text from the worker: the server cleans it ([`clean_gpu_name`]).
     #[serde(default)]
     pub gpu: Option<String>,
+    /// The worker takes `probe` jobs (D-1074). An older worker sends none and is never handed one.
+    #[serde(default)]
+    pub probe: bool,
 }
 
 /// The most characters of a GPU name the server keeps.
@@ -103,16 +109,25 @@ pub enum JobKind {
     /// A member's source in their own bucket, converted by a worker through presigned I/O, the outputs
     /// written back into that bucket (BYOS-CNV-003).
     MountTranscode,
+    /// Run `ffprobe` on an uploaded original and send back its JSON (D-1074).
+    Probe,
 }
 
 impl JobKind {
-    pub const ALL: [Self; 4] = [Self::Proxy, Self::Ladder, Self::Remux, Self::MountTranscode];
+    pub const ALL: [Self; 5] = [
+        Self::Proxy,
+        Self::Ladder,
+        Self::Remux,
+        Self::MountTranscode,
+        Self::Probe,
+    ];
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Proxy => "proxy",
             Self::Ladder => "ladder",
             Self::Remux => "remux",
             Self::MountTranscode => "mount_transcode",
+            Self::Probe => "probe",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
@@ -153,6 +168,8 @@ pub enum JobSpec {
         #[serde(default)]
         operator_worker: bool,
     },
+    /// Probe the original and return `ffprobe`'s JSON; the server parses it and plans (D-1074).
+    Probe,
 }
 
 impl JobSpec {
@@ -162,6 +179,7 @@ impl JobSpec {
             Self::Ladder { .. } => JobKind::Ladder,
             Self::Remux { .. } => JobKind::Remux,
             Self::MountTranscode { .. } => JobKind::MountTranscode,
+            Self::Probe => JobKind::Probe,
         }
     }
     /// The mount a job reads and writes, for the kinds that work in a member's bucket.
@@ -179,6 +197,7 @@ impl JobSpec {
             Self::Remux { plan } => vec![plan.output.clone()],
             // Planned by the worker: `complete` checks the shape of the outputs instead.
             Self::MountTranscode { .. } => Vec::new(),
+            Self::Probe => Vec::new(),
         }
     }
     /// Directories (prefixes) outputs may be written under.
@@ -189,6 +208,8 @@ impl JobSpec {
             // Any directory: the path sandbox (depth, characters, file types) still applies, and every
             // output lands under `transcoded/<key>/` of the member's own mount.
             Self::MountTranscode { .. } => vec![String::new()],
+            // A probe writes no files: no path is allowed.
+            Self::Probe => Vec::new(),
             Self::Ladder { plan } => {
                 let mut p: Vec<String> = plan.rungs.iter().map(|r| format!("{}/", r.dir)).collect();
                 p.extend(plan.audio.iter().map(|a| format!("{}/", a.dir)));
@@ -329,6 +350,9 @@ pub struct CompleteRequest {
     pub encoder: String,
     pub wall_secs: f64,
     pub log_tail: Option<String>,
+    /// `probe` jobs: `ffprobe`'s JSON. Untrusted: the server parses it with the size and stream caps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -547,6 +571,18 @@ pub trait JobStore: Send + Sync {
     ) -> Result<WorkerRecord, StoreError>;
     async fn get_worker(&self, worker_id: &str) -> Result<Option<WorkerRecord>, StoreError>;
     async fn touch_worker(&self, worker_id: &str, now: u64) -> Result<(), StoreError>;
+    /// Extend the lease of the running jobs among `job_ids` that belong to `worker_id`, and no others: a
+    /// restarted worker keeps its id, so renewing by worker alone would keep an orphaned job leased for good.
+    /// The default renews nothing (the lease then runs out as before).
+    async fn renew_leases(
+        &self,
+        _worker_id: &str,
+        _job_ids: &[String],
+        _now: u64,
+        _lease_secs: u64,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
     /// Jobs of this worker with a cancel request pending.
     async fn cancel_requests_for(&self, worker_id: &str) -> Result<Vec<String>, StoreError>;
 
@@ -614,6 +650,11 @@ pub trait OutputStorage: Send + Sync {
         upload_id: &str,
         parts: &[PartDone],
     ) -> Result<(), String>;
+    /// Abandon an upload and free its parts; an upload the store no longer knows is success. The default suits
+    /// storage that has no multipart uploads.
+    async fn abort_multipart(&self, _key: &str, _upload_id: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 // ---- output path sandbox ------------------------------------------------------------------
@@ -852,10 +893,24 @@ impl WorkerService {
         &self,
         caller: &Caller,
         worker_id: &str,
-        _req: HeartbeatRequest,
+        req: HeartbeatRequest,
     ) -> Result<HeartbeatResponse, ApiError> {
         let w = self.own_worker(caller, worker_id).await?;
         self.store.touch_worker(worker_id, self.now()).await?;
+        // A long download or upload reports no progress, so the heartbeat keeps the named jobs leased. This
+        // runs before the reaper, so this heartbeat cannot take a job it names.
+        let mut active = req.active_jobs;
+        active.truncate(MAX_HEARTBEAT_JOBS);
+        if !active.is_empty() {
+            self.store
+                .renew_leases(
+                    worker_id,
+                    &active,
+                    self.now(),
+                    u64::from(self.config.lease_secs),
+                )
+                .await?;
+        }
         // Opportunistic: every heartbeat also recycles jobs of dead workers.
         self.store
             .reap_expired(self.now(), self.config.max_attempts)
@@ -885,6 +940,10 @@ impl WorkerService {
         // Without mount signing a mount job could only be left to rot in `running`: never hand one out.
         if self.mounts.is_none() {
             kinds.retain(|k| *k != JobKind::MountTranscode);
+        }
+        // An older worker cannot read a probe job: it must never be handed one.
+        if !w.capabilities.probe {
+            kinds.retain(|k| *k != JobKind::Probe);
         }
         let scope = caller.0.scope;
         let Some(job) = self
@@ -1242,6 +1301,39 @@ impl WorkerService {
                 }
             }
         }
+        if matches!(job.spec, JobSpec::Probe) {
+            let json = req
+                .probe
+                .as_deref()
+                .ok_or_else(|| ApiError::BadRequest("missing probe result".into()))?;
+            // The answer is untrusted. One the parser refuses ends the job now, so the upload says why.
+            if let Err(e) = parse_ffprobe_json(json.as_bytes()) {
+                let message = match &e {
+                    ProbeError::Unreadable(_) => e.to_string(),
+                    _ => format!("the file's metadata is not usable: {e}"),
+                };
+                let failed = FailRequest {
+                    stage: Stage::Video,
+                    message: message
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(500)
+                        .collect(),
+                    log_tail: None,
+                    retryable: false,
+                    cancelled: false,
+                };
+                self.store
+                    .fail_job(
+                        job_id,
+                        job.worker_id.as_deref().unwrap_or_default(),
+                        &failed,
+                        self.config.max_attempts,
+                    )
+                    .await?;
+                return Ok(Ack { ok: true });
+            }
+        }
         let mut req = req;
         req.log_tail = clip_log(req.log_tail.as_deref());
         self.store
@@ -1387,6 +1479,25 @@ impl JobStore for MemoryJobStore {
         let mut g = self.lock()?;
         let w = g.workers.get_mut(worker_id).ok_or(StoreError::NotFound)?;
         w.last_seen = now;
+        Ok(())
+    }
+
+    async fn renew_leases(
+        &self,
+        worker_id: &str,
+        job_ids: &[String],
+        now: u64,
+        lease_secs: u64,
+    ) -> Result<(), StoreError> {
+        let mut g = self.lock()?;
+        for id in job_ids {
+            if let Some(job) = g.jobs.get_mut(id)
+                && job.state == JobState::Running
+                && job.worker_id.as_deref() == Some(worker_id)
+            {
+                job.lease_expires_at = Some(now + lease_secs);
+            }
+        }
         Ok(())
     }
 
@@ -1783,6 +1894,7 @@ pub(crate) mod test_support {
                 ffmpeg_version: Some("7.0".into()),
                 libplacebo: false,
                 gpu: None,
+                probe: true,
             },
         }
     }
@@ -2139,6 +2251,128 @@ mod tests {
         assert_eq!(rec.attempt, 1);
     }
 
+    fn beat(ids: &[&str]) -> HeartbeatRequest {
+        HeartbeatRequest {
+            active_jobs: ids.iter().map(|i| (*i).to_owned()).collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn heartbeats_alone_keep_a_named_job_past_its_lease() {
+        let h = harness();
+        let (c, w, job) = claimed(&h, ladder_spec()).await;
+        // A long download: no progress report, only heartbeats, far past the 120 s lease.
+        for t in [1_100, 1_200, 1_300, 1_400] {
+            h.time.store(t, Ordering::SeqCst);
+            h.svc
+                .heartbeat(&c, &w, beat(&[&job.job_id]))
+                .await
+                .unwrap();
+        }
+        let rec = h.store.get_job(&job.job_id).await.unwrap().unwrap();
+        assert_eq!(rec.state, JobState::Running);
+        assert_eq!(rec.attempt, 1);
+        assert_eq!(rec.lease_expires_at, Some(1_520));
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_renews_only_the_jobs_it_names_and_owns() {
+        let h = harness();
+        let (c, w, job) = claimed(&h, ladder_spec()).await;
+        // Another worker naming the job does nothing for it.
+        let other = h.svc.authenticate(Some("other-secret")).await.unwrap();
+        let other_id = h
+            .svc
+            .register(&other, register_req())
+            .await
+            .unwrap()
+            .worker_id;
+        h.time.store(1_100, Ordering::SeqCst);
+        h.svc
+            .heartbeat(&other, &other_id, beat(&[&job.job_id]))
+            .await
+            .unwrap();
+        // The same worker, restarted: same id, and it no longer names the orphaned job.
+        h.svc.heartbeat(&c, &w, beat(&["nope"])).await.unwrap();
+        let rec = h.store.get_job(&job.job_id).await.unwrap().unwrap();
+        assert_eq!(rec.lease_expires_at, Some(1_120));
+        h.time.store(1_120, Ordering::SeqCst);
+        h.svc.heartbeat(&c, &w, beat(&[])).await.unwrap();
+        let rec = h.store.get_job(&job.job_id).await.unwrap().unwrap();
+        assert_eq!(rec.state, JobState::Queued);
+    }
+
+    #[tokio::test]
+    async fn only_a_worker_that_can_probe_is_handed_a_probe_job() {
+        let h = harness();
+        let c = caller(&h).await;
+        let mut old = register_req();
+        old.name = "old".into();
+        old.capabilities.probe = false;
+        let old = h.svc.register(&c, old).await.unwrap().worker_id;
+        let new = h.svc.register(&c, register_req()).await.unwrap().worker_id;
+        h.store.enqueue(new_job(JobSpec::Probe, 10)).await.unwrap();
+        let none = h
+            .svc
+            .claim(&c, &old, ClaimRequest::default())
+            .await
+            .unwrap();
+        assert!(none.job.is_none());
+        let got = h
+            .svc
+            .claim(&c, &new, ClaimRequest::default())
+            .await
+            .unwrap()
+            .job
+            .unwrap();
+        assert_eq!(got.spec, JobSpec::Probe);
+        assert!(
+            got.source
+                .download_url
+                .starts_with("/cdn/originals/77/source.mkv")
+        );
+    }
+
+    fn probe_done(probe: Option<&str>) -> CompleteRequest {
+        CompleteRequest {
+            outputs: Vec::new(),
+            segment_index: Vec::new(),
+            encoder: "ffprobe".into(),
+            wall_secs: 1.0,
+            log_tail: None,
+            probe: probe.map(str::to_owned),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_probe_answer_the_parser_refuses_fails_the_job_without_a_retry() {
+        let h = harness();
+        let (c, _w, job) = claimed(&h, JobSpec::Probe).await;
+        assert!(matches!(
+            h.svc.complete(&c, &job.job_id, probe_done(None)).await,
+            Err(ApiError::BadRequest(_))
+        ));
+        h.svc
+            .complete(&c, &job.job_id, probe_done(Some("not json")))
+            .await
+            .unwrap();
+        let rec = h.store.get_job(&job.job_id).await.unwrap().unwrap();
+        assert_eq!(rec.state, JobState::Failed);
+        assert!(rec.error.unwrap().contains("not usable"));
+    }
+
+    #[tokio::test]
+    async fn a_good_probe_answer_completes_the_job() {
+        let h = harness();
+        let (c, _w, job) = claimed(&h, JobSpec::Probe).await;
+        h.svc
+            .complete(&c, &job.job_id, probe_done(Some(crate::fixtures::H264_SDR)))
+            .await
+            .unwrap();
+        let rec = h.store.get_job(&job.job_id).await.unwrap().unwrap();
+        assert_eq!(rec.state, JobState::Succeeded);
+    }
+
     #[tokio::test]
     async fn another_worker_cannot_touch_the_job() {
         let h = harness();
@@ -2244,6 +2478,7 @@ mod tests {
             encoder: "libx264".into(),
             wall_secs: 12.0,
             log_tail: Some("ok".into()),
+            probe: None,
         };
         assert!(matches!(
             h.svc.complete(&c, &job.job_id, complete.clone()).await,
@@ -2408,6 +2643,7 @@ mod tests {
             encoder: "h264_nvenc".into(),
             wall_secs: 600.0,
             log_tail: Some("x".repeat(100_000)),
+            probe: None,
         };
         let mut missing_index = req.clone();
         missing_index.segment_index.pop();
@@ -2567,6 +2803,7 @@ mod tests {
             encoder: "libx264".into(),
             wall_secs: 1.0,
             log_tail: None,
+            probe: None,
         }
     }
 

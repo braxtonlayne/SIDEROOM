@@ -40,6 +40,10 @@ struct ApiState {
     claims: usize,
     registered: usize,
     stages: Vec<Stage>,
+    /// The job ids of each heartbeat.
+    beats: Vec<Vec<String>>,
+    /// Handed out by the next claim.
+    offer: Option<ClaimedJob>,
 }
 
 #[derive(Default)]
@@ -72,7 +76,8 @@ impl WorkerApi for FakeApi {
             poll_secs: 1,
         })
     }
-    fn heartbeat(&self, _w: &str, _req: &HeartbeatRequest) -> ApiResult<HeartbeatResponse> {
+    fn heartbeat(&self, _w: &str, req: &HeartbeatRequest) -> ApiResult<HeartbeatResponse> {
+        self.st().beats.push(req.active_jobs.clone());
         Ok(HeartbeatResponse::default())
     }
     fn claim(&self, _w: &str, _req: &ClaimRequest) -> ApiResult<ClaimResponse> {
@@ -83,7 +88,9 @@ impl WorkerApi for FakeApi {
         {
             flag.store(true, Ordering::SeqCst);
         }
-        Ok(ClaimResponse::default())
+        Ok(ClaimResponse {
+            job: s.offer.take(),
+        })
     }
     fn progress(&self, _job: &str, req: &ProgressRequest) -> ApiResult<ProgressResponse> {
         let mut s = self.st();
@@ -311,7 +318,10 @@ pub(crate) fn proxy_job(id: &str) -> ClaimedJob {
 pub(crate) fn sheets_of(job: &ClaimedJob) -> u32 {
     match &job.spec {
         JobSpec::Ladder { plan } => plan.sprite.sheets,
-        JobSpec::Proxy { .. } | JobSpec::Remux { .. } | JobSpec::MountTranscode { .. } => 0,
+        JobSpec::Proxy { .. }
+        | JobSpec::Remux { .. }
+        | JobSpec::MountTranscode { .. }
+        | JobSpec::Probe => 0,
     }
 }
 
@@ -1093,4 +1103,101 @@ fn a_subtitle_track_is_read_no_further_than_one_byte_past_the_cap() {
     assert_eq!(read_capped(&p, 10_000).unwrap().len(), 4096);
     let over = vec![b'a'; MAX_SUBTITLE_BYTES + 1];
     assert_eq!(ass_to_webvtt(&over), Err(SubtitleError::TooLarge));
+}
+
+// ---- probe (D-1074) and heartbeat leases --------------------------------------------------
+
+fn probe_job(id: &str) -> ClaimedJob {
+    ClaimedJob {
+        spec: JobSpec::Probe,
+        ..ladder_job(id)
+    }
+}
+
+#[test]
+fn a_probe_job_sends_ffprobes_json_back_and_uploads_nothing() {
+    let root = TempRoot::new();
+    let api = FakeApi::default();
+    let run = probing_runner(SDR_1080, 0);
+    let w = Worker::new(
+        &api,
+        &FakeTransfer { short_by: 0 },
+        &run,
+        cfg(&root.0),
+        caps(false),
+    );
+    assert!(w.capabilities().probe);
+    assert_eq!(w.process_job(&probe_job("jobp1")), JobOutcome::Completed);
+    let st = api.st();
+    assert!(st.uploads.is_empty());
+    let answer = st.completes[0].probe.as_deref().unwrap();
+    assert!(parse_ffprobe_json(answer.as_bytes()).is_ok());
+}
+
+#[test]
+fn a_probe_of_a_file_ffprobe_cannot_read_fails_without_a_retry() {
+    let root = TempRoot::new();
+    let api = FakeApi::default();
+    let run = probing_runner("", 0);
+    let w = Worker::new(
+        &api,
+        &FakeTransfer { short_by: 0 },
+        &run,
+        cfg(&root.0),
+        caps(false),
+    );
+    w.process_job(&probe_job("jobp2"));
+    let st = api.st();
+    assert!(st.completes.is_empty());
+    assert!(!st.fails[0].retryable);
+}
+
+/// A download that outlasts `shutdown` and returns only once a heartbeat has named its job.
+struct WaitForBeat<'a> {
+    api: &'a FakeApi,
+    shutdown: &'a AtomicBool,
+}
+
+impl Transfer for WaitForBeat<'_> {
+    fn download(&self, source: &SourceRef, dest: &Path, max: u64) -> Result<u64, TransferError> {
+        self.shutdown.store(true, Ordering::SeqCst);
+        let until = Instant::now() + Duration::from_secs(10);
+        while !self
+            .api
+            .st()
+            .beats
+            .iter()
+            .any(|b| b.iter().any(|j| j == "jobp3"))
+        {
+            if Instant::now() > until {
+                return Err(TransferError::Download("no heartbeat named the job".into()));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        FakeTransfer { short_by: 0 }.download(source, dest, max)
+    }
+    fn upload(
+        &self,
+        init: &InitUploadResponse,
+        file: &Path,
+    ) -> Result<Vec<PartDone>, TransferError> {
+        FakeTransfer { short_by: 0 }.upload(init, file)
+    }
+}
+
+#[test]
+fn heartbeats_name_the_job_in_hand_even_while_shutting_down() {
+    let root = TempRoot::new();
+    let flag = AtomicBool::new(false);
+    let api = FakeApi::default();
+    api.st().offer = Some(probe_job("jobp3"));
+    let run = probing_runner(SDR_1080, 0);
+    let transfer = WaitForBeat {
+        api: &api,
+        shutdown: &flag,
+    };
+    let w = Worker::new(&api, &transfer, &run, cfg(&root.0), caps(false));
+    w.run(&flag).unwrap();
+    assert_eq!(api.st().completes.len(), 1);
+    assert!(w.heartbeat_request().active_jobs.is_empty());
 }

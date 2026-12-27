@@ -297,6 +297,39 @@ impl MediaRepository for PgMediaRepo {
         rows.iter().map(asset_from_row).collect()
     }
 
+    async fn set_multipart_upload(&self, id: i64, upload_id: Option<&str>) -> MediaResult<()> {
+        sqlx::query(
+            "UPDATE video_assets SET multipart_upload_id = $2, updated_at = now() WHERE id = $1",
+        )
+        .bind(id)
+        .bind(upload_id)
+        .execute(&self.pool)
+        .await
+        .map_err(be)?;
+        Ok(())
+    }
+
+    async fn abandoned_uploads(&self, limit: u32) -> MediaResult<Vec<(i64, String, String)>> {
+        let rows = sqlx::query(
+            "SELECT id, original_key, multipart_upload_id FROM video_assets \
+             WHERE multipart_upload_id IS NOT NULL AND state IN ('expired', 'removed', 'rejected') \
+             ORDER BY updated_at, id LIMIT $1",
+        )
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(be)?;
+        rows.iter()
+            .map(|r| {
+                Ok((
+                    r.try_get("id").map_err(be)?,
+                    r.try_get("original_key").map_err(be)?,
+                    r.try_get("multipart_upload_id").map_err(be)?,
+                ))
+            })
+            .collect()
+    }
+
     async fn list_jobs(&self, q: &JobQuery) -> MediaResult<Vec<JobSummary>> {
         let sql = format!(
             "SELECT {} FROM transcode_jobs \
@@ -364,6 +397,16 @@ impl MediaRepository for PgMediaRepo {
             sqlx::query(
                 "UPDATE video_assets SET state = 'transcoding', error = NULL, updated_at = now() \
                  WHERE id = $1 AND state IN ('failed', 'published', 'probing')",
+            )
+            .bind(asset_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(be)?;
+        }
+        if kind == "probe" {
+            sqlx::query(
+                "UPDATE video_assets SET state = 'uploaded', error = NULL, updated_at = now() \
+                 WHERE id = $1 AND state = 'failed'",
             )
             .bind(asset_id)
             .execute(&mut *tx)
@@ -875,6 +918,10 @@ impl MediaRepository for PgMediaRepo {
     }
 
     async fn retention_facts(&self, limit: u32) -> MediaResult<Vec<AssetFacts>> {
+        self.retention_facts_after(0, limit).await
+    }
+
+    async fn retention_facts_after(&self, after: u64, limit: u32) -> MediaResult<Vec<AssetFacts>> {
         let rows = sqlx::query(
             "SELECT a.id, a.state, a.original_tier, (a.original_deleted_at IS NULL) AS has_original, \
                a.original_size, (extract(epoch FROM a.published_at))::bigint AS published, \
@@ -882,9 +929,10 @@ impl MediaRepository for PgMediaRepo {
                (extract(epoch FROM a.proxy_created_at))::bigint AS proxy_at, a.original_downloads, \
                EXISTS (SELECT 1 FROM transcode_jobs j WHERE j.asset_id = a.id AND j.state IN ('queued', 'running')) AS active \
              FROM video_assets a WHERE a.state NOT IN ('awaiting_upload', 'expired') \
-             ORDER BY a.id LIMIT $1",
+               AND a.id > $2 ORDER BY a.id LIMIT $1",
         )
         .bind(i64::from(limit))
+        .bind(i64::try_from(after).unwrap_or(i64::MAX))
         .fetch_all(&self.pool)
         .await
         .map_err(be)?;

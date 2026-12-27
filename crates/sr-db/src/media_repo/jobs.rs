@@ -10,7 +10,12 @@ use sr_media::worker_api::{
     NewJob, OutputRef, ProgressRequest, RegisterRequest, SegmentIndex, StoreError, TokenInfo,
     TokenScope, UploadRecord, WorkerCapabilities, WorkerRecord,
 };
+use sr_media::probe::parse_ffprobe_json;
+use sr_media::service::KIND_PROBE_JOB;
 use std::collections::HashMap;
+
+/// Attempts the durable `cinema.probe` job gets to plan from a worker's stored answer.
+const PLAN_ATTEMPTS: i32 = 3;
 
 pub(super) const JOB_COLS: &str = "id, asset_id, kind, spec, source_key, source_size, source_ext, \
     state, priority, attempt, worker_id, \
@@ -139,6 +144,22 @@ async fn failure_effects(
             )
             .bind(job_id)
             .bind("The download could not be prepared.")
+            .execute(&mut *tx)
+            .await?;
+        }
+        // Without this the upload would sit in `uploaded` with nothing left to move it.
+        "probe" => {
+            let text = if cancelled {
+                "The probe was cancelled."
+            } else {
+                message
+            };
+            sqlx::query(
+                "UPDATE video_assets SET state = 'failed', error = $2, updated_at = now() \
+                 WHERE id = $1 AND state IN ('uploaded', 'probing')",
+            )
+            .bind(asset_id)
+            .bind(text)
             .execute(&mut *tx)
             .await?;
         }
@@ -338,6 +359,28 @@ impl JobStore for PgMediaRepo {
         if r.rows_affected() == 0 {
             return Err(StoreError::NotFound);
         }
+        Ok(())
+    }
+
+    async fn renew_leases(
+        &self,
+        worker_id: &str,
+        job_ids: &[String],
+        now: u64,
+        lease_secs: u64,
+    ) -> Result<(), StoreError> {
+        // The ids are the worker's own text: anything that is not a job id is dropped.
+        let ids: Vec<i64> = job_ids.iter().filter_map(|j| j.parse().ok()).collect();
+        sqlx::query(
+            "UPDATE transcode_jobs SET lease_expires_at = to_timestamp($3) \
+             WHERE worker_id = $1 AND state = 'running' AND id = ANY($2)",
+        )
+        .bind(worker_id)
+        .bind(&ids)
+        .bind(secs_f64(now.saturating_add(lease_secs)))
+        .execute(&self.pool)
+        .await
+        .map_err(se)?;
         Ok(())
     }
 
@@ -630,6 +673,41 @@ impl JobStore for PgMediaRepo {
                 .execute(&mut *tx)
                 .await
                 .map_err(se)?;
+            }
+            // D-1074: store the worker's answer, parsed with the same caps as an in-process probe, and queue
+            // the server job that plans from it, in one transaction.
+            JobSpec::Probe => {
+                let probe = req
+                    .probe
+                    .as_deref()
+                    .and_then(|j| parse_ffprobe_json(j.as_bytes()).ok())
+                    .ok_or(StoreError::Conflict("the probe result is not usable"))?;
+                let duration_ms = probe
+                    .format
+                    .duration_secs
+                    .map_or(0, |d| (d * 1000.0).round() as i64);
+                let stored = sqlx::query(
+                    "UPDATE video_assets SET probe = $2, duration_ms = $3, state = 'probing', \
+                       updated_at = now() WHERE id = $1 AND state IN ('uploaded', 'probing')",
+                )
+                .bind(asset_id)
+                .bind(serde_json::to_value(&probe).map_err(json_err)?)
+                .bind(duration_ms)
+                .execute(&mut *tx)
+                .await
+                .map_err(se)?;
+                // An asset removed or already past the probe is left alone.
+                if stored.rows_affected() > 0 {
+                    let mut plan_job = crate::jobs::NewJob::new(
+                        (self.ids)(),
+                        KIND_PROBE_JOB,
+                        serde_json::json!({ "asset": asset_id }),
+                    );
+                    plan_job.max_attempts = PLAN_ATTEMPTS;
+                    crate::jobs::enqueue(&mut *tx, &plan_job)
+                        .await
+                        .map_err(|e| StoreError::Backend(e.to_string()))?;
+                }
             }
         }
         tx.commit().await.map_err(se)?;
