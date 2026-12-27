@@ -10582,7 +10582,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Close an invoice by hand: `mark_paid` (credits the purpose once), `refund_noted` (the operator\nrefunded outside this system; a credit already given is reversed) or `dismiss`. The server\nnever moves funds.",
+        "summary": "Close an invoice by hand: `mark_paid` (credits the purpose once), `refund_noted` (the operator\nrefunded outside this system; a credit already given is reversed) or `dismiss` (changes nothing\nelse: the member keeps any credit). The server never moves funds.",
         "operationId": "admin_donations_resolve",
         "parameters": [
           {
@@ -11025,6 +11025,75 @@
             }
           },
           "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/donations/wallet/gap-limit": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Change the gap limit of the active wallet without entering the descriptor again. Never below\nthe addresses already unused in a row. The operator's own wallet needs the same limit, or it may\nnot show later payments.",
+        "operationId": "admin_donations_set_gap_limit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GapLimitBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
             "description": "",
             "content": {
               "application/json": {
@@ -32177,7 +32246,7 @@
         "tags": [
           "pins"
         ],
-        "summary": "Pin a message (MANAGE_MESSAGES, max 250 per channel).",
+        "summary": "Pin a message (PIN_MESSAGES, max 250 per channel).",
         "operationId": "pin",
         "parameters": [
           {
@@ -39982,7 +40051,7 @@
         "tags": [
           "member"
         ],
-        "summary": "Create an invoice: a fresh address derived from the operator's watch-only wallet, the amount\nin satoshis locked at the current rate. 503 when the address gap limit is reached or no fresh\nprice exists; 403 `SR_FEATURE_DISABLED` when donations are off; 429 over 10 open invoices.",
+        "summary": "Create an invoice: a fresh address derived from the operator's watch-only wallet, the amount\nin satoshis locked at the current rate. 503 when the address gap limit is reached or no fresh\nprice exists; 403 `SR_FEATURE_DISABLED` when donations are off; 409 over the open-invoice cap\n(default 3) or the cap of unpaid invoices in 30 days (default 5).",
         "operationId": "donations_create_invoice",
         "requestBody": {
           "content": {
@@ -40036,6 +40105,16 @@
             }
           },
           "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
             "description": "",
             "content": {
               "application/json": {
@@ -51571,7 +51650,7 @@
         "tags": [
           "community"
         ],
-        "summary": "Edit community and safety settings (`MANAGE_GUILD`). Enabling community\nneeds a rules and an updates channel plus the verification and content-filter\nlevels from the safety checklist.",
+        "summary": "Edit community and safety settings (`MANAGE_GUILD`). Enabling community\nneeds a rules channel and the verification level from the safety checklist.",
         "operationId": "modify_community",
         "parameters": [
           {
@@ -97226,7 +97305,6 @@
           "enabled",
           "confirmations",
           "invoice_expiry_minutes",
-          "rate_lock_minutes",
           "patron",
           "levels",
           "free_perks",
@@ -97301,11 +97379,6 @@
                 "$ref": "#/components/schemas/RateView"
               }
             ]
-          },
-          "rate_lock_minutes": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 0
           }
         }
       },
@@ -99129,6 +99202,50 @@
           "stale": {
             "type": "boolean",
             "description": "True when there are no rates yet or the newest fetch is older than `tools.currency_stale_hours`. The\nclient still converts with the old rates and says so."
+          }
+        }
+      },
+      "GapHolderView": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "user_id": {
+            "type": "string",
+            "description": "`0` for an invoice detached from its account."
+          },
+          "user_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "GapLimitBody": {
+        "type": "object",
+        "required": [
+          "gap_limit"
+        ],
+        "properties": {
+          "gap_limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 1000, and never below the addresses already unused in a row.",
+            "minimum": 0
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -102000,6 +102117,9 @@
           "btc",
           "address",
           "bip21",
+          "payable",
+          "due_sats",
+          "due_btc",
           "network",
           "anonymous",
           "rate",
@@ -102023,7 +102143,7 @@
           },
           "bip21": {
             "type": "string",
-            "description": "`bitcoin:ADDRESS?amount=BTC&label=...`"
+            "description": "`bitcoin:ADDRESS?amount=BTC&label=...`, for what is still missing (`due_sats`)."
           },
           "btc": {
             "type": "string",
@@ -102065,6 +102185,15 @@
             "format": "int32",
             "minimum": 0
           },
+          "due_btc": {
+            "type": "string",
+            "description": "`due_sats` as a BTC decimal string."
+          },
+          "due_sats": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What is still to send: the shortfall when underpaid, else `sats`."
+          },
           "excess_sats": {
             "type": "integer",
             "format": "int64"
@@ -102101,6 +102230,10 @@
           },
           "network": {
             "type": "string"
+          },
+          "payable": {
+            "type": "boolean",
+            "description": "The payer may still send to the address: something is missing and it is still watched."
           },
           "purpose": {
             "type": "string"
@@ -112495,9 +112628,14 @@
           "minimum_age",
           "invoice_retention_years",
           "invite_initial_credits",
-          "doors_closed"
+          "doors_closed",
+          "discord_sign_in"
         ],
         "properties": {
+          "discord_sign_in": {
+            "type": "boolean",
+            "description": "Discord sign-in is configured, so the entrance may show its Discord button."
+          },
           "doors_closed": {
             "type": "boolean",
             "description": "Lock the Doors is on (`invites.locked`, OPS-INV-001): the entrance says the doors are closed."
@@ -124909,12 +125047,20 @@
           "fingerprint",
           "next_index",
           "gap_limit",
-          "gap_used"
+          "gap_used",
+          "gap_holders"
         ],
         "properties": {
           "fingerprint": {
             "type": "string",
             "description": "First 8 hex characters of SHA-256 of the descriptor. The descriptor itself is never returned."
+          },
+          "gap_holders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GapHolderView"
+            },
+            "description": "The accounts holding the unused addresses, most first."
           },
           "gap_limit": {
             "type": "integer",
