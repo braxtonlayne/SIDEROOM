@@ -75,6 +75,10 @@ async fn env_rich() -> Env {
 }
 
 async fn env_with(rich: bool) -> Env {
+    env_build(rich, None).await
+}
+
+async fn env_build(rich: bool, gate: Option<crate::routes::settings::AutoModGateHandle>) -> Env {
     let clock = Arc::new(ManualClock::new(T0));
     let dyn_clock: Arc<dyn Clock> = clock.clone();
     let repo = MemoryRepo::default();
@@ -138,13 +142,16 @@ async fn env_with(rich: bool) -> Env {
             ..Default::default()
         });
     }
-    let state = AppState::builder()
+    let mut state = AppState::builder()
         .bots(bots)
         .clock(dyn_clock)
         .settings(settings)
         .extension(Arc::new(messages))
-        .extension(threads.clone())
-        .build();
+        .extension(threads.clone());
+    if let Some(g) = gate {
+        state = state.extension(Arc::new(g));
+    }
+    let state = state.build();
     let app = build_router(
         state,
         super::router().merge(crate::routes::messages::router()),
@@ -995,4 +1002,66 @@ async fn forum_post_starters_apply_the_same_gates() {
             });
     }
     assert_eq!(post(3).await, ":pog:", "target gate fails");
+}
+
+/// Blocks any text holding "badword".
+struct WordGate;
+
+#[async_trait::async_trait]
+impl crate::routes::settings::AutoModGate for WordGate {
+    async fn evaluate(
+        &self,
+        msg: &crate::routes::settings::MessageCheck,
+    ) -> Result<crate::routes::settings::AutoModVerdict, crate::HttpError> {
+        use crate::routes::settings::automod_gate::Block;
+        let mut v = crate::routes::settings::AutoModVerdict::default();
+        if msg.content.contains("badword") {
+            v.block = Some(Block {
+                rule_id: 7,
+                rule_name: "words".into(),
+                custom_message: None,
+            });
+        }
+        Ok(v)
+    }
+}
+
+/// AutoMod reads thread names, forum post titles and forum starter messages; a refusal creates nothing.
+#[tokio::test]
+async fn automod_reads_thread_names_and_forum_posts() {
+    let e = env_build(
+        false,
+        Some(crate::routes::settings::AutoModGateHandle(Arc::new(
+            WordGate,
+        ))),
+    )
+    .await;
+    let (forum, _) = make_forum(&e, 0).await;
+    let text = format!("/channels/{}/threads", e.ch);
+    let posts = format!("/channels/{forum}/threads");
+    let channels = e.repo.store.lock().unwrap().channels.len();
+    for (path, body) in [
+        (&text, json!({"name": "a badword thread"})),
+        (
+            &posts,
+            json!({"name": "a badword title", "message": {"content": "fine"}}),
+        ),
+        (
+            &posts,
+            json!({"name": "fine", "message": {"content": "a badword body"}}),
+        ),
+    ] {
+        let (s, v) = e.post(path, "bob", body).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+        assert_eq!(v["code"], 200_000, "{v}");
+    }
+    assert_eq!(e.repo.store.lock().unwrap().channels.len(), channels);
+    let (s, v) = e
+        .post(
+            &posts,
+            "bob",
+            json!({"name": "fine", "message": {"content": "also fine"}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
 }
