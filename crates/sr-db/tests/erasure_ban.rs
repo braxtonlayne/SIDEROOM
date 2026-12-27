@@ -244,12 +244,29 @@ async fn a_suspended_account_is_erased_by_staff_but_not_by_itself() {
         "UPDATE accounts SET state = 'deactivated' WHERE id = 100",
     )
     .await;
+    // D-1054: unsent and failed scheduled messages still hold the member's text.
+    exec(pool, "INSERT INTO channels (id, type) VALUES (70, 3)").await;
+    exec(
+        pool,
+        "INSERT INTO scheduled_messages (id, author_id, channel_id, content, send_at, status) \
+         VALUES (30, 100, 70, 'unsent', now() + interval '1 day', 'pending'), \
+         (31, 100, 70, 'never sent', now(), 'failed')",
+    )
+    .await;
     let own = account_deletion::delete_account(pool, SUBJECT, ids())
         .await
         .unwrap();
     assert!(matches!(own, Err(Blocked::NotActive)));
 
     erase(pool).await;
+    assert_eq!(
+        count(
+            pool,
+            "SELECT count(*) FROM scheduled_messages WHERE author_id = 100"
+        )
+        .await,
+        0
+    );
     // No ban, so none is written.
     assert_eq!(
         count(pool, "SELECT count(*) FROM person_bans WHERE person_id = 100").await,

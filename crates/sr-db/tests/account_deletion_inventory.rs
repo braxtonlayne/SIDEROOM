@@ -240,6 +240,12 @@ async fn deletion_removes_birthdays_reminders_unsent_text_and_private_lists() {
     .await;
     exec(
         pool,
+        "INSERT INTO scheduled_messages (id, author_id, channel_id, content, send_at, status) \
+         VALUES (15, 1, 70, 'never sent', now(), 'failed')",
+    )
+    .await;
+    exec(
+        pool,
         "INSERT INTO music_playlists (id, owner_user_id, name) VALUES (12, 1, 'mine')",
     )
     .await;
