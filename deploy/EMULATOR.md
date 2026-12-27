@@ -30,7 +30,7 @@ deploy/scripts/fetch-emu-cores.sh --dest /opt/sideroom/web/emu/cores --verify-on
   file is deleted and the command exits 1, so an unverified file is never served.
 - https only, with https-only redirects and a size cap. `--base-url` points at a mirror (https), or at
   `http://127.0.0.1:<port>` for tests.
-- Re-deploying the web app must keep `emu/cores/` (copy the build over it without deleting the folder) or run the
+- Re-deploying the web app must keep `emu/cores/`: swapping in a new web folder (UPGRADE.md step 5) removes the cores unless you copy them into the new folder first. Otherwise copy the build over the old one without deleting that folder, or run the
   script again. A production build copies `apps/web/public/` into `dist/`; fetch into the served directory AFTER the
   build, never before it, so the cores do not end up in the artifact.
 - Dev and prod must serve the files **as they are**; the browser unpacks them (see "Format").

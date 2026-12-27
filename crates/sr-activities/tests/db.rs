@@ -1838,3 +1838,76 @@ async fn gc_keeps_a_bundle_uploaded_while_it_runs() {
     assert_eq!(svc.gc().await.unwrap(), 0);
     db.cleanup().await.unwrap();
 }
+
+/// D-1090 and ARCADEMUSIC-11: links are named by their maker, can be revoked all at once without a token, and
+/// end with their maker's seat or their maker's access to the channel.
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn guest_links_end_with_their_maker_and_can_all_be_revoked() {
+    let r = rig().await;
+    let game = app_with_caps(&r, "Links", r#""guest_play""#).await;
+    let host = account(r.db.pool()).await;
+    let other = account(r.db.pool()).await;
+    let inst = r.svc.launch(host, game, 1).await.unwrap();
+    let id: i64 = inst.id.parse().unwrap();
+    r.svc.join(other, id).await.unwrap();
+
+    let mine = r.svc.create_guest_link(host, id).await.unwrap();
+    let theirs = r.svc.create_guest_link(other, id).await.unwrap();
+    assert_eq!(
+        r.svc.get(host, id).await.unwrap().guest_link_creators,
+        vec![host.to_string(), other.to_string()]
+    );
+    // Somebody else than the host revokes only their own.
+    r.svc.revoke_guest_links(other, id).await.unwrap();
+    assert!(r.svc.guest_join(&mine.lobby_token).await.is_ok());
+    assert!(r.svc.guest_join(&theirs.lobby_token).await.is_err());
+    // The host revokes everybody's, and the guests lose their seats.
+    let theirs = r.svc.create_guest_link(other, id).await.unwrap();
+    let guest = r.svc.guest_join(&theirs.lobby_token).await.unwrap();
+    r.svc.revoke_guest_links(host, id).await.unwrap();
+    assert!(
+        r.svc
+            .guest_seating(&guest.guest_token)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        r.svc
+            .get(host, id)
+            .await
+            .unwrap()
+            .guest_link_creators
+            .is_empty()
+    );
+
+    // Leaving the activity ends the leaver's links, for good.
+    let left = r.svc.create_guest_link(other, id).await.unwrap();
+    r.svc.leave(other, id).await.unwrap();
+    r.svc.join(other, id).await.unwrap();
+    assert!(r.svc.guest_join(&left.lobby_token).await.is_err());
+
+    // Losing the channel (kick, ban, overwrite) ends the seat, the proxy token and the links.
+    let link = r.svc.create_guest_link(other, id).await.unwrap();
+    let guest = r.svc.guest_join(&link.lobby_token).await.unwrap();
+    let token = r.svc.mint_proxy_token(other, id).await.unwrap();
+    let hidden = ChannelPerms {
+        view: false,
+        ..r.chans.base(1).unwrap()
+    };
+    r.chans.set(other, 1, hidden);
+    assert!(
+        r.svc
+            .guest_seating(&guest.guest_token)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!r.svc.proxy_token_valid(game, &token).await.unwrap());
+    assert!(r.svc.create_guest_link(other, id).await.is_err());
+    let view = r.svc.get(host, id).await.unwrap();
+    assert_eq!(view.participants.len(), 1);
+    assert!(view.guest_link_creators.is_empty());
+    r.db.cleanup().await.unwrap();
+}

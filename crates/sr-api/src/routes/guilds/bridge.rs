@@ -15,10 +15,11 @@
 use crate::auth::SessionOnly;
 use crate::error::ApiResult;
 use crate::openapi::ErrorBody;
-use crate::routes::Ext;
+use crate::routes::guilds::bridge_sync::{WholeServerSwitch, whole_server_allowed};
 use crate::routes::guilds::safety::MfaGate;
 use crate::routes::messages::error::ApiJson;
 use crate::routes::settings::deps::{GuildAccess, SettingsDeps, actor, id, invalid};
+use crate::routes::{Ext, MaybeExt};
 use crate::{HttpError, state::AppState};
 use axum::{
     Json, Router,
@@ -28,8 +29,9 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use sr_bridge::{BridgeError, BridgeService, Direction, TeardownReason};
+use sr_chat::perms::channel_permissions;
 use sr_core::permissions::Permissions;
-use sr_core::{ApiError, ErrorCode, GuildId, UserId};
+use sr_core::{ApiError, ChannelId, ErrorCode, GuildId, UserId};
 use utoipa::ToSchema;
 
 /// The permissions the invite link asks for: view channels, send messages, read history, add reactions and
@@ -147,6 +149,9 @@ pub struct BridgeStatusObject {
     /// Discord deletions owed to an account erasure that could not be done yet (retried daily): delete the copies on
     /// Discord by hand. Where the copy is, never who wrote it.
     pub erasure_leftovers: Vec<ErasureLeftoverObject>,
+    /// The operator allows whole-server mirroring (`bridge.allow_whole_server`, D-1096). While `false` the web
+    /// shows no mode card and the server refuses the mode.
+    pub whole_server_available: bool,
     /// The viewer is the server owner (may paste and revoke the token and switch the module off).
     pub is_owner: bool,
 }
@@ -387,6 +392,48 @@ pub(super) async fn guild_owner(
     })
 }
 
+/// Manage Server does not open a channel its holder cannot view: mapping it, or turning an existing map
+/// around, would carry its messages out to Discord (P3ACCOUNT-2). A channel that is not this server's is left
+/// to the service, which refuses it.
+async fn require_channel_view(
+    deps: &SettingsDeps,
+    acc: &GuildAccess,
+    channel: i64,
+) -> ApiResult<()> {
+    let Ok(raw) = u64::try_from(channel) else {
+        return Ok(());
+    };
+    if raw == 0 {
+        return Ok(());
+    }
+    let channel = ChannelId::new(raw);
+    let found = deps.chat.get_channel(channel).await.map_err(chat_failed)?;
+    if found.is_none_or(|c| c.guild_id != Some(acc.guild.id)) {
+        return Ok(());
+    }
+    let overwrites = deps
+        .chat
+        .get_overwrites(channel)
+        .await
+        .map_err(chat_failed)?;
+    let perms = channel_permissions(
+        &acc.guild,
+        &acc.member,
+        &acc.roles,
+        &overwrites,
+        deps.now_ms(),
+    );
+    if !perms.has(Permissions::VIEW_CHANNEL) {
+        return Err(ErrorCode::MissingAccess.into());
+    }
+    Ok(())
+}
+
+fn chat_failed(e: sr_chat::RepoError) -> HttpError {
+    tracing::error!(error = %e.0, "discord bridge: could not read the channel");
+    ErrorCode::SrInternal.into()
+}
+
 // ---- owner: the token ------------------------------------------------------------------------------
 
 /// Connect the owner's own Discord bot (`PUT`, owner only). The token is validated as a bot token with Discord,
@@ -510,6 +557,7 @@ pub async fn status(
     SessionOnly(p): SessionOnly,
     Ext(deps): Ext<SettingsDeps>,
     Ext(bridge): Ext<BridgeService>,
+    MaybeExt(switch): MaybeExt<WholeServerSwitch>,
     Path(guild_id): Path<String>,
 ) -> ApiResult<Json<BridgeStatusObject>> {
     let c = bridge_admin(&p, &deps, &bridge, &guild_id).await?;
@@ -531,6 +579,7 @@ pub async fn status(
                 discord_message_id: s(x.discord_message_id),
             })
             .collect(),
+        whole_server_available: whole_server_allowed(switch.as_deref()),
         is_owner: c.acc.guild.owner_id == UserId::new(u64::try_from(c.user).unwrap_or(0)),
     }))
 }
@@ -604,6 +653,7 @@ pub async fn create_map(
         Some(d) => direction(d)?,
         None => Direction::Both,
     };
+    require_channel_view(&deps, &c.acc, channel).await?;
     let m = bridge
         .create_map(c.gid, c.user, channel, discord_channel, dir)
         .await
@@ -639,6 +689,10 @@ pub async fn patch_map(
     let c = bridge_admin(&p, &deps, &bridge, &guild_id).await?;
     let map_id: i64 = id("map_id", &map_id)?;
     let dir = direction(&body.direction)?;
+    let status = bridge.status(c.gid).await.map_err(map_err)?;
+    if let Some(v) = status.maps.iter().find(|v| v.map.id == map_id) {
+        require_channel_view(&deps, &c.acc, v.map.channel_id).await?;
+    }
     let m = bridge
         .update_map(c.gid, map_id, dir)
         .await
@@ -742,5 +796,88 @@ mod redacted_debug_tests {
         let s = format!("{v:?}");
         assert!(!s.contains("TEST-SECRET-NOT-REAL"), "{s}");
         assert!(s.contains("<redacted>"), "{s}");
+    }
+}
+
+#[cfg(test)]
+mod channel_view_tests {
+    use super::*;
+    use sr_chat::guild_rules::plan_new_guild;
+    use sr_chat::memory::MemoryBackend;
+    use sr_chat::repo::GuildRepository;
+    use sr_chat::settings::memory::MemorySettingsRepo;
+    use sr_chat::{Member, Role};
+    use sr_core::permissions::{Overwrite, OverwriteKind};
+    use sr_core::{Clock, ManualClock, RoleId, SnowflakeGenerator};
+    use sr_storage::ObjectStoreStorage;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn a_manager_cannot_bridge_a_channel_they_cannot_view() {
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(1_800_000_000_000));
+        let backend = MemoryBackend::new();
+        let ids = SnowflakeGenerator::new(clock.clone(), 9, 9).unwrap();
+        let bp = plan_new_guild(UserId::new(1), "Club", 0, || ids.generate()).unwrap();
+        let (guild, channel) = (bp.guild.id, bp.channels[2].id);
+        backend.insert_guild(&bp).await.unwrap();
+        let role = RoleId::new(ids.generate().get());
+        {
+            let mut d = backend.data();
+            d.roles.push(Role {
+                id: role,
+                guild_id: guild,
+                name: "managers".into(),
+                color: 0,
+                secondary_color: None,
+                tertiary_color: None,
+                hoist: false,
+                position: 1,
+                permissions: Permissions::MANAGE_GUILD,
+                mentionable: false,
+                managed: false,
+                unicode_emoji: None,
+                icon_key: None,
+            });
+            d.members.push(Member {
+                guild_id: guild,
+                user_id: UserId::new(2),
+                nick: None,
+                role_ids: vec![role],
+                joined_at_ms: 0,
+                communication_disabled_until_ms: None,
+                pending: false,
+                avatar_key: None,
+                banner_key: None,
+                bio: None,
+                extras: Default::default(),
+            });
+        }
+        let deps = SettingsDeps::new(
+            Arc::new(MemorySettingsRepo::default()),
+            Arc::new(backend.clone()),
+            Arc::new(ObjectStoreStorage::in_memory()),
+            clock,
+            Arc::new(|| 7),
+            1,
+            5,
+        )
+        .unwrap();
+        let acc = deps.guild_access(UserId::new(2), guild).await.unwrap();
+        let id = i64::try_from(channel.get()).unwrap();
+        assert!(require_channel_view(&deps, &acc, id).await.is_ok());
+
+        backend.data().overwrites.insert(
+            channel,
+            vec![Overwrite {
+                id: guild.snowflake(),
+                kind: OverwriteKind::Role,
+                allow: Permissions::empty(),
+                deny: Permissions::VIEW_CHANNEL,
+            }],
+        );
+        assert!(require_channel_view(&deps, &acc, id).await.is_err());
+        // The owner still may.
+        let owner = deps.guild_access(UserId::new(1), guild).await.unwrap();
+        assert!(require_channel_view(&deps, &owner, id).await.is_ok());
     }
 }

@@ -51,6 +51,26 @@ pub trait OpHandler: Send + Sync {
     async fn handle(&self, session: &SessionHandle, op: u8, d: Value);
 }
 
+/// Which channels and threads of a guild several members may hold right now (D-1056), for the
+/// `CHANNEL_CREATE`/`CHANNEL_DELETE` sent when access changes.
+#[derive(Debug, Clone, Default)]
+pub struct ChannelViews {
+    /// Channel objects as `GUILD_CREATE` carries them, by id. Holds hidden channels too: only the ids in a
+    /// member's [`ChannelView::listed`] are ever sent to that member.
+    pub channels: std::collections::HashMap<ChannelId, Value>,
+    /// Per member. A user absent here (not a member) is left alone.
+    pub views: std::collections::HashMap<UserId, ChannelView>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ChannelView {
+    /// Channels `GUILD_CREATE` would carry for this member.
+    pub listed: std::collections::HashSet<ChannelId>,
+    /// Channels and threads the member may keep once sent: `listed`, categories they can view and every
+    /// thread they can view. Anything else is taken away.
+    pub allowed: std::collections::HashSet<ChannelId>,
+}
+
 /// Guild membership and visibility lookups. The permission decision
 /// (`VIEW_CHANNEL` after overwrites) lives behind `can_view_channel`; the
 /// gateway never computes permissions itself.
@@ -102,13 +122,25 @@ pub trait GuildDirectory: Send + Sync {
             .collect()
     }
 
+    /// [`ChannelViews`] of `users` in `guild`. `None` (the default, and on a lookup failure) sends no
+    /// access-change dispatch.
+    async fn channel_views(&self, _guild: GuildId, _users: &[UserId]) -> Option<ChannelViews> {
+        None
+    }
+
+    /// The status `user` chose (`PATCH /users/@me/presence`), expiries applied, read when a session is
+    /// created so Invisible and Do Not Disturb outlive the gateway's memory. Default: none.
+    async fn stored_presence(&self, _user: UserId) -> Option<crate::protocol::PresenceUpdate> {
+        None
+    }
+
     /// The Discord bridge state of a channel (`{"direction": ...}`, BRG-COR-001), added as `sr_bridge` to the
     /// `CHANNEL_CREATE`/`CHANNEL_UPDATE` it rides on. `None` when the channel is not bridged. Default: none.
     async fn channel_bridge_state(&self, _channel: ChannelId) -> Option<Value> {
         None
     }
 
-    /// Body of `GUILD_CREATE` for `user`. Default is a bare stub.
+    /// Body of `GUILD_CREATE` for `user`: only the channels they may see (D-1056). Default is a bare stub.
     async fn guild_payload(&self, _user: UserId, guild: GuildId) -> Value {
         json!({ "id": guild })
     }

@@ -61,6 +61,9 @@ Category (the section 8 vocabulary plus "something else"), a free-text note (up 
 ### 3.3 Reporter privacy
 
 - The reported person never sees who reported them. Server moderators do not see the reporter unless the reporter ticks "moderators may see my name" in the report form (off by default); platform staff always see it (D-209).
+- Nobody can open or act on a case about their own account or Person: it is missing from their lists and counts. The only staff member sees the category and reported content, but not the reporter or their note, and cannot act (D-1063).
+- Server moderators see reported content only if they can view the channel and read its history; otherwise they can escalate (D-1065).
+- A report alone does not hide a status ring; platform staff can remove it from the case (D-1095).
 - Reporter identity, when platform staff open it, is access-logged like private content (D-125).
 - Rate limit: reports per account per day (a platform setting), and one open report per (reporter, target).
 - Reporting never auto-actions. Nothing is hidden or removed from the reported person until a human acts.
@@ -96,6 +99,7 @@ A **case** groups everything about one problem: one or more reports, evidence, h
 - The report hold of section 3.2 is the system's, not a staff action, and is released by dismissal; reopening a dismissed case places it again on a reported message that still exists (D-328).
 - Placing a hold needs a reason and a case, and is a platform-staff action (`MANAGE_CASES`, D-213): server moderators delete, time out, kick and ban inside their server, but a hold overrides the author's deletion rights (D-122) and is therefore not theirs to invoke. Releasing a hold needs a reason. Both are logged.
 - Holds never expire by themselves and nothing silently unfreezes. A hold older than `moderation.hold_review_days` (default 90) is flagged for review on the holds dashboard (D-212).
+- Holds stack: each covered row is recorded per hold, and releasing one keeps what another active hold covers. Ending a takedown keeps an item down and held while another notice covers it. A deleted channel keeps held messages until release (D-1059).
 - Hold scope: a message (and its attachments and edit history), an attachment, a submission, or all of a user's messages in a window.
 - A held message stays visible to high-level staff (`READ_PRIVATE_CONTENT`) indefinitely, even after the author deletes it (D-122); the author's user view still hides it.
 - Releasing a hold on a row whose `purge_after` is long past makes it purgeable on the next job run; the job logs the count.

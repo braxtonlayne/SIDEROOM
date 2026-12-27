@@ -14,6 +14,8 @@ use crate::routes::messages::error::ApiJson;
 use crate::{Principal, error::ApiResult, openapi::ErrorBody, state::AppState};
 use axum::{Json, Router, extract::Path, routing::get};
 use serde::{Deserialize, Deserializer, Serialize};
+use sr_chat::perms::GuildActor;
+use sr_chat::role_rules::check_assign_role;
 use sr_chat::settings::community::{
     CommunitySettings, Onboarding, OnboardingOption, OnboardingPrompt, SafetyInputs,
     WelcomeChannel, WelcomeScreen,
@@ -698,6 +700,9 @@ pub async fn put_onboarding(
         ids_of("default_channel_ids", &body.default_channel_ids)?;
     require_guild_channels(&deps, gid, "channel_ids", referenced).await?;
     let writable = everyone_writable(&deps, &acc).await?;
+    // A newly added role needs what giving it to a member needs: `MANAGE_ROLES` and a role below the
+    // saver's top one (the owner is exempt).
+    let saver = GuildActor::new(&acc.guild, &acc.member, &acc.roles);
     let saved = deps
         .service
         .save_onboarding(
@@ -710,6 +715,12 @@ pub async fn put_onboarding(
                 prompts,
             },
             |c| writable.contains(&c),
+            |r| {
+                acc.roles
+                    .iter()
+                    .find(|x| x.id == r)
+                    .is_some_and(|role| check_assign_role(&saver, role).is_ok())
+            },
         )
         .await
         .map_err(se)?;

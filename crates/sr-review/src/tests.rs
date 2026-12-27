@@ -1502,6 +1502,35 @@ async fn rejected_submissions_are_purged_after_14_days_once() {
 }
 
 #[tokio::test]
+async fn withdrawn_submissions_are_purged_after_14_days_once() {
+    let w = world();
+    let id = draft(&w).await;
+    w.svc.withdraw(MEMBER, id).await.unwrap();
+    w.advance(13 * DAY);
+    assert_eq!(w.svc.housekeeping().await.unwrap().purged, 0);
+    w.advance(2 * DAY);
+    assert_eq!(w.svc.housekeeping().await.unwrap().purged, 1);
+    assert_eq!(*w.kind.purged.lock().unwrap(), vec![id]);
+    assert_eq!(w.svc.housekeeping().await.unwrap().purged, 0);
+}
+
+#[tokio::test]
+async fn a_draft_worked_on_after_its_warning_is_warned_again_before_it_is_abandoned() {
+    let w = world();
+    let id = draft(&w).await;
+    w.advance(23 * DAY + 3_600_000);
+    assert_eq!(w.svc.housekeeping().await.unwrap().warned, 1);
+    w.advance(DAY);
+    // Content work writes no timeline event.
+    w.svc.editable_mine(MEMBER, id).await.unwrap();
+    w.advance(30 * DAY);
+    let r = w.svc.housekeeping().await.unwrap();
+    assert_eq!((r.warned, r.abandoned), (1, 0));
+    w.advance(3 * DAY);
+    assert_eq!(w.svc.housekeeping().await.unwrap().abandoned, 1);
+}
+
+#[tokio::test]
 async fn one_member_at_a_time_says_they_will_upload_a_request() {
     let w = world();
     let req = w

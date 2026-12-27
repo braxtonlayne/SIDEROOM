@@ -67,8 +67,7 @@ export default {
   'cinema.submit.submit': 'Send for review',
   'cinema.submit.withdraw': 'Withdraw',
   'cinema.submit.withdrawTitle': 'Withdraw this submission?',
-  'cinema.submit.withdrawDescription':
-    'The draft and the videos you uploaded are removed after a short grace period.',
+  'cinema.submit.withdrawDescription': 'The draft is removed after a short grace period.',
   'cinema.submit.timeline': 'Timeline',
   'cinema.submit.actorYou': 'You',
   'cinema.submit.actorReviewer': 'Reviewer',

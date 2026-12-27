@@ -96,16 +96,21 @@ struct World {
 }
 
 async fn world(ffprobe: FakeRunner) -> World {
+    world_with(ffprobe, |_| {}).await
+}
+
+async fn world_with(ffprobe: FakeRunner, tweak: impl FnOnce(&mut MediaSettings)) -> World {
     let db = TestDb::new().await.unwrap();
     let pool = db.pool().clone();
     let repo = Arc::new(PgMediaRepo::new(pool.clone(), ids()));
     let storage = Arc::new(ObjectStoreStorage::in_memory());
     let queue = Arc::new(RecordingQueue::default());
     let spool = std::env::temp_dir().join(format!("sr-media-test-{}", next_id()));
-    let settings = MediaSettings {
+    let mut settings = MediaSettings {
         spool_dir: spool.clone(),
         ..MediaSettings::default()
     };
+    tweak(&mut settings);
     let svc = MediaService::new(
         repo.clone(),
         storage.clone(),
@@ -287,6 +292,7 @@ async fn finish_ladder(svc: &WorkerService, token: &str, now: u64) -> (String, S
             encoder: "libx264".into(),
             wall_secs: 5.0,
             log_tail: None,
+            probe: None,
         },
     )
     .await
@@ -1082,6 +1088,7 @@ async fn downloads_are_for_patrons_limited_per_day_and_cached_across_members() {
             encoder: "copy".into(),
             wall_secs: 3.0,
             log_tail: None,
+            probe: None,
         },
     )
     .await
@@ -1314,6 +1321,7 @@ async fn a_members_worker_token_claims_only_its_own_mounts_jobs() {
                 encoder: "libx264".into(),
                 wall_secs: 1.0,
                 log_tail: None,
+                probe: None,
             },
         )
         .await
@@ -2787,4 +2795,154 @@ async fn a_job_lists_its_mounts_label_and_none_when_the_mount_is_gone_or_the_job
         .unwrap()
         .unwrap();
     assert_eq!(d.job.mount_label.as_deref(), Some("p106 live"));
+}
+
+// ---- D-1074, LC-2, LC-8, STORAGE-MEDIA-6 ---------------------------------------------------
+
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn without_ffprobe_the_upload_waits_for_a_worker_and_then_plans() {
+    let runner = FakeRunner::new(|_| FakeResult::fail(127, "the server must not run ffprobe"));
+    let w = world_with(runner, |s| s.ffprobe = None).await;
+    let user = account(&w.pool).await;
+    let a = upload(&w, user, true).await;
+    w.svc.run_probe(a.id, false).await.unwrap();
+    // A second run does not queue a second probe.
+    w.svc.run_probe(a.id, true).await.unwrap();
+    let status = w.svc.status(a.id).await.unwrap();
+    assert_eq!(status.asset.state, AssetState::Uploaded);
+    assert_eq!(status.jobs.len(), 1);
+    assert_eq!(status.jobs[0].kind, JobKind::Probe);
+    assert_eq!(status.probe_worker_connected, Some(false));
+
+    let token = w.svc.create_token(user, "box").await.unwrap();
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(1_700_000_000));
+    let svc = worker_service(w.repo.clone(), now);
+    let c = svc.authenticate(Some(&token.secret)).await.unwrap();
+    let wid = svc
+        .register(
+            &c,
+            RegisterRequest {
+                name: "gpu".into(),
+                version: "1".into(),
+                capabilities: WorkerCapabilities {
+                    probe: true,
+                    ..WorkerCapabilities::default()
+                },
+            },
+        )
+        .await
+        .unwrap()
+        .worker_id;
+    let job = svc
+        .claim(&c, &wid, ClaimRequest::default())
+        .await
+        .unwrap()
+        .job
+        .expect("the probe job");
+    assert_eq!(job.spec, JobSpec::Probe);
+    svc.complete(
+        &c,
+        &job.job_id,
+        CompleteRequest {
+            outputs: Vec::new(),
+            segment_index: Vec::new(),
+            encoder: "ffprobe".into(),
+            wall_secs: 1.0,
+            log_tail: None,
+            probe: Some(PROBE_JSON.to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    // The answer queued the planning job in the same transaction.
+    let planned: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM jobs WHERE kind = 'cinema.probe' AND payload->>'asset' = $1",
+    )
+    .bind(a.id.to_string())
+    .fetch_one(&w.pool)
+    .await
+    .unwrap();
+    assert_eq!(planned, 1);
+    w.svc.run_probe(a.id, false).await.unwrap();
+    let kinds: Vec<JobKind> = w
+        .svc
+        .status(a.id)
+        .await
+        .unwrap()
+        .jobs
+        .iter()
+        .map(|j| j.kind)
+        .collect();
+    assert!(kinds.contains(&JobKind::Proxy), "{kinds:?}");
+    assert!(kinds.contains(&JobKind::Ladder), "{kinds:?}");
+}
+
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn an_expired_upload_is_aborted_once() {
+    let w = world(probe_ok()).await;
+    let user = account(&w.pool).await;
+    let slot = w
+        .svc
+        .begin_upload(
+            user,
+            UploadRequest {
+                filename: "c.mkv".into(),
+                size_bytes: 5,
+                title_id: None,
+                episode_id: None,
+                auto_ladder: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(w.repo.abandoned_uploads(10).await.unwrap().is_empty());
+    sqlx::query("UPDATE video_assets SET created_at = now() - interval '2 days' WHERE id = $1")
+        .bind(slot.asset.id)
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    w.repo.expire_slots(i64::MAX / 2_000, 10).await.unwrap();
+    let left = w.repo.abandoned_uploads(10).await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].2, slot.upload_id);
+    w.svc.sweep().await.unwrap();
+    assert!(w.repo.abandoned_uploads(10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn the_sweep_reads_past_the_first_5000_assets() {
+    let w = world(probe_ok()).await;
+    let user = account(&w.pool).await;
+    let a = upload(&w, user, true).await;
+    // 5,000 kept assets with lower ids than the one that is due.
+    sqlx::query(
+        "INSERT INTO video_assets (id, state, filename, original_key, original_ext, original_size, uploaded_by) \
+         SELECT g, 'uploaded', 'f.mkv', 'originals/' || g || '/source.mkv', 'mkv', 1, $1 FROM generate_series(1, 5000) g",
+    )
+    .bind(user)
+    .execute(&w.pool)
+    .await
+    .unwrap();
+    assert!(a.id > 5000);
+    let first = w.repo.retention_facts_after(0, 5000).await.unwrap();
+    assert_eq!(first.len(), 5000);
+    let next = w.repo.retention_facts_after(5000, 5000).await.unwrap();
+    assert_eq!(next.len(), 1);
+    w.repo
+        .transition_asset(a.id, &[AssetState::Uploaded], AssetState::Removed, None)
+        .await
+        .unwrap();
+    // The service clock is fixed in 2023.
+    sqlx::query(
+        "UPDATE video_assets SET ended_at = to_timestamp(1700000000 - 5184000) WHERE id = $1",
+    )
+    .bind(a.id)
+    .execute(&w.pool)
+    .await
+    .unwrap();
+    let report = w.svc.sweep().await.unwrap();
+    assert_eq!(report.originals_deleted, 1);
 }

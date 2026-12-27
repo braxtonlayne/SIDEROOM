@@ -216,6 +216,10 @@ pub async fn create_invite(
         return Ok(Json(out));
     }
     let acc = deps.channel_access(user, channel_id).await?;
+    // An invite leads to a channel, never to a thread: it would show the thread's name to whoever opens it.
+    if acc.channel.kind.is_thread() {
+        return Err(ErrorCode::CannotExecuteOnChannelType.into());
+    }
     // Ordinary invites to the Staff Server are refused; staff join by appointment.
     if acc.guild.guild.is_staff_guild {
         return Err(se(sr_chat::settings::SettingsError::StaffServerInvites));

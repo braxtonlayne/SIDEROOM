@@ -369,7 +369,11 @@ pub const ONBOARDING_FORBIDDEN: Permissions = Permissions::ADMINISTRATOR
     .union(Permissions::MENTION_EVERYONE)
     .union(Permissions::MANAGE_GUILD_EXPRESSIONS)
     .union(Permissions::MANAGE_EVENTS)
-    .union(Permissions::MANAGE_EXTENSIONS);
+    .union(Permissions::MANAGE_EXTENSIONS)
+    .union(Permissions::MUTE_MEMBERS)
+    .union(Permissions::DEAFEN_MEMBERS)
+    .union(Permissions::MOVE_MEMBERS)
+    .union(Permissions::VIEW_AUDIT_LOG);
 
 /// Whether a role may be granted by an onboarding answer: not integration-managed and none
 /// of [`ONBOARDING_FORBIDDEN`].
@@ -542,6 +546,10 @@ mod tests {
             Permissions::KICK_MEMBERS,
             Permissions::MENTION_EVERYONE,
             Permissions::SEND_MESSAGES | Permissions::BAN_MEMBERS,
+            Permissions::MUTE_MEMBERS,
+            Permissions::DEAFEN_MEMBERS,
+            Permissions::MOVE_MEMBERS,
+            Permissions::VIEW_AUDIT_LOG,
         ] {
             assert!(!onboarding_role_is_safe(p, false), "{p:?}");
         }

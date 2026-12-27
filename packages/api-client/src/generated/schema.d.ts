@@ -100,7 +100,11 @@ export interface paths {
          *     the key, which never reaches the server.
          */
         post: operations["create_guest_link"];
-        delete?: never;
+        /**
+         * Revoke every guest link of a running Activity without their tokens (D-1090): the lobby host revokes all of
+         *     them, another participant only their own.
+         */
+        delete: operations["revoke_guest_links"];
         options?: never;
         head?: never;
         patch?: never;
@@ -5508,7 +5512,7 @@ export interface paths {
         get: operations["command_permissions"];
         /**
          * Replace the overwrites of one command (audit log entry 121 in the server). Needs a person:
-         *     the application's owner, a member who holds `MANAGE_GUILD` in the server, or an OAuth2
+         *     a member who holds `MANAGE_GUILD` in the server (owning the application is not enough), or an OAuth2
          *     bearer token with `applications.commands.permissions.update` of such a manager. Bot tokens
          *     are refused (as on Discord).
          */
@@ -10603,7 +10607,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The server's suggestions, newest first. Members only. */
+        /** The server's suggestions, newest first. Members who can see the suggestions channel only. */
         get: operations["list_suggestions"];
         put?: never;
         /** Post a suggestion to the server's suggestions channel. */
@@ -12013,7 +12017,7 @@ export interface paths {
         put?: never;
         /**
          * Freeze content for a case (platform staff, `MANAGE_CASES`; D-213). A hold overrides the author's deletion
-         *     rights (D-122) and never expires by itself. 409 when everything in scope is already held.
+         *     rights (D-122) and never expires by itself. 409 when there is nothing in scope to hold.
          */
         post: operations["place"];
         delete?: never;
@@ -12050,6 +12054,26 @@ export interface paths {
         put?: never;
         /** Reopen a closed case inside the reopen window; later, a new case links back to it. Answers the case to work on. */
         post: operations["reopen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/moderation/cases/{case_id}/ring/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove the reported status ring of a case (`MANAGE_CASES`, a reason): nobody is served it any more, its row
+         *     and file stay under the case's hold, and the author is told (D-1095).
+         */
+        post: operations["remove_ring"];
         delete?: never;
         options?: never;
         head?: never;
@@ -13713,8 +13737,11 @@ export interface paths {
         put?: never;
         /**
          * `POST /sr/auth/email/cancel {token}`: the "This wasn't me" link of an email-change
-         *     notice. No login needed. While the change is still pending it is cancelled; once it
-         *     has completed, every session and trusted device is revoked instead. The token works
+         *     notice. No login needed. While the change is still pending it is cancelled. Once the
+         *     account has another address than the one the link was sent to, the old address is put
+         *     back, every device is signed out, the password stops working and passkeys, the Discord
+         *     sign-in and connected apps are removed (D-1089, D-1110). A link from a staff change, or for
+         *     a never-verified address, signs devices out and cancels a waiting change. The token works
          *     once, within 7 days.
          */
         post: operations["cancel_change_email"];
@@ -16356,8 +16383,9 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Register (or refresh) this browser's push subscription. Re-registering the same
-         *     endpoint replaces it; a user keeps at most 10 devices, the oldest is dropped.
+         * Register (or refresh) this browser's push subscription. It is pushed to only while the session
+         *     that registered it is live. Re-registering the same endpoint replaces it; a user keeps at most
+         *     10 devices, the oldest is dropped.
          */
         post: operations["subscribe"];
         /** Remove this browser's push subscription (idempotent). */
@@ -18413,6 +18441,8 @@ export interface components {
             asset: components["schemas"]["Asset"];
             jobs: components["schemas"]["JobSummary"][];
             probe?: null | components["schemas"]["ProbeSummary"];
+            /** @description Present only while a `probe` job waits for a worker: whether a worker that can take it is connected. */
+            probe_worker_connected?: boolean | null;
         };
         /** @description Body of attach and detach. */
         AttachBody: {
@@ -18902,6 +18932,11 @@ export interface components {
              * @description Posts waiting.
              */
             queued: number;
+            /**
+             * @description The operator allows whole-server mirroring (`bridge.allow_whole_server`, D-1096). While `false` the web
+             *     shows no mode card and the server refuses the mode.
+             */
+            whole_server_available: boolean;
         };
         BridgeTeardownBody: {
             /** @description Also delete the roles, categories, channels and threads the bridge created on Discord. */
@@ -19185,6 +19220,18 @@ export interface components {
             /** @description The token from the "This wasn't me" link. */
             token: string;
         };
+        /** @description Answer of `POST /sr/auth/email/cancel`. */
+        CancelEmailChangeResult: {
+            /** @description The address that is back (`restored` only). */
+            email?: string | null;
+            /** @description What was done. */
+            outcome: components["schemas"]["CancelEmailOutcome"];
+        };
+        /**
+         * @description What a "This wasn't me" link did.
+         * @enum {string}
+         */
+        CancelEmailOutcome: "cancelled" | "signed_out" | "restored" | "address_taken";
         CardActionBody: {
             channel_id: string;
             /** @description The `custom_id` of the pressed button (`sr:<action>:<id>`). */
@@ -19247,10 +19294,20 @@ export interface components {
         };
         /** @description Everything about one case, as far as the viewer may see it. */
         CaseDetail: {
+            /**
+             * @description The case is about the viewer, who is the only platform staff member: the reporter is hidden and nothing
+             *     can be done with it (D-1063).
+             */
+            about_viewer: boolean;
             /** @description What this viewer may do: `read`, `work` or `manage`. */
             access: string;
             appeal?: null | components["schemas"]["AppealView"];
             case: components["schemas"]["CaseSummary"];
+            /**
+             * @description The reported message is in a channel this server moderator cannot view, so its content is left out
+             *     (D-1065).
+             */
+            channel_hidden: boolean;
             events: components["schemas"]["CaseEvent"][];
             evidence: components["schemas"]["CaseEvidence"][];
             holds: components["schemas"]["HoldView"][];
@@ -20668,6 +20725,13 @@ export interface components {
             /** Format: int32 */
             bitrate?: number | null;
             /**
+             * @description SIDE ROOM "Duplicate Channel" (D-1105): take the type, overwrites and settings (topic, age limit,
+             *     slowmode, bitrate, user limit, video quality, music, forum settings and tags) of this channel. Name,
+             *     position and parent come from this request. Needs `MANAGE_CHANNELS` in the source, and
+             *     `MANAGE_ROLES` there when it has overwrites. Cannot be combined with `permission_overwrites`.
+             */
+            copy_from_channel_id?: string | null;
+            /**
              * Format: int32
              * @description Forum and media channels: `REQUIRE_TAG` (1 << 4) and similar settings bits.
              */
@@ -20675,6 +20739,7 @@ export interface components {
             name: string;
             nsfw?: boolean | null;
             parent_id?: string | null;
+            /** @description Empty counts as not given: a channel in a category then starts with the category's (D-1108). */
             permission_overwrites?: components["schemas"]["OverwriteBody"][];
             /** Format: int32 */
             position?: number | null;
@@ -21352,6 +21417,11 @@ export interface components {
             /** Format: int64 */
             activity_hidden_at_ms?: number | null;
             activity_hidden_reason?: string | null;
+            /**
+             * @description D-1104: an active erasure of a banned account whose address was never verified. Running it frees the
+             *     address: it can be used to sign up again. Staff are told before they run it.
+             */
+            address_free_after_erasure?: boolean;
             /** Format: int64 */
             completed_at_ms?: number | null;
             created_by: string;
@@ -23098,6 +23168,11 @@ export interface components {
             created_at_ms: number;
             /** @description Running a development build (live entry URL). */
             development: boolean;
+            /**
+             * @description Who made the working guest links, one entry per link (D-1090). Only these members bridge guests, so a
+             *     client believes a relayed guest message from nobody else.
+             */
+            guest_link_creators?: string[];
             guild_id: string;
             /**
              * @description The instance's host now: the only writer of `host:*` keys and the receiver of inputs. The starter until
@@ -23410,7 +23485,7 @@ export interface components {
             warnings: string[];
         };
         /** @enum {string} */
-        JobKind: "proxy" | "ladder" | "remux" | "mount_transcode";
+        JobKind: "proxy" | "ladder" | "remux" | "mount_transcode" | "probe";
         JobPage: {
             items: components["schemas"]["JobRow"][];
             next_after?: string | null;
@@ -31309,6 +31384,8 @@ export interface components {
             /** @description ffmpeg was built with libplacebo (needed for Dolby Vision profile 5). */
             libplacebo: boolean;
             nvenc: boolean;
+            /** @description The worker takes `probe` jobs (D-1074). An older worker sends none and is never handed one. */
+            probe?: boolean;
         };
         WorkerToken: {
             /** Format: int64 */
@@ -31604,6 +31681,34 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    revoke_guest_links: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Activity instance snowflake */
+                instance_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -70994,6 +71099,72 @@ export interface operations {
             };
         };
     };
+    remove_ring: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Case snowflake */
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReasonOnly"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseSummary"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     set_state: {
         parameters: {
             query?: never;
@@ -75491,12 +75662,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Pending change cancelled, or all sessions revoked */
-            204: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["CancelEmailChangeResult"];
+                };
             };
             400: {
                 headers: {

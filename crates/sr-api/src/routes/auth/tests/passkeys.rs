@@ -221,6 +221,9 @@ async fn register_list_login_rename_and_remove() {
         .await;
     assert_eq!(me.status, StatusCode::OK);
     assert!(!me.body[0]["last_used_at"].is_null());
+    // Both sign-ins (password, then passkey) are in the history.
+    let from = "198.51.100.1".parse().ok();
+    assert_eq!(h.store.login_events(1), vec![(from, true), (from, true)]);
 
     // Rename and validation.
     let uri = format!("/api/v1/sr/auth/passkeys/{id}");
@@ -501,6 +504,14 @@ async fn passkey_login_negative_cases() {
         finish_login(&h, &b, c).await.status,
         StatusCode::UNAUTHORIZED
     );
+    // A refused assertion for a known credential is recorded as a failed attempt.
+    for _ in 0..200 {
+        if h.store.login_events(1).iter().any(|(_, ok)| !ok) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(h.store.login_events(1).iter().any(|(_, ok)| !ok));
 
     // User verification missing (primary login requires it).
     let b = login_begin(&h).await;

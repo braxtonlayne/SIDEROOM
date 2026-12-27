@@ -28,7 +28,9 @@ use crate::{
     auth::UserOnly,
     error::{ApiResult, HttpError},
     openapi::ErrorBody,
-    routes::{Ext, MaybeExt, admin::StaffCtx, settings::deps::SettingsDeps},
+    routes::{
+        Ext, MaybeExt, admin::StaffCtx, messages::MessagesDeps, settings::deps::SettingsDeps,
+    },
     state::AppState,
 };
 use axum::{
@@ -38,7 +40,7 @@ use axum::{
     routing::{get, post, put},
 };
 use serde::Serialize;
-use sr_core::{ApiError, ErrorCode, GuildId, UserId, permissions::Permissions};
+use sr_core::{ApiError, ChannelId, ErrorCode, GuildId, UserId, permissions::Permissions};
 use sr_features::{FeatureService, ScopeRef};
 use sr_moderation::{
     ModError, Moderation,
@@ -140,6 +142,7 @@ pub(crate) struct Actor {
     pub staff: Option<StaffCtx>,
     pub deps: Arc<ModerationDeps>,
     settings: Option<Arc<SettingsDeps>>,
+    messages: Option<Arc<MessagesDeps>>,
 }
 
 impl Actor {
@@ -172,6 +175,57 @@ impl Actor {
             .ok_or_else(|| map_err(ModError::NotFound("case")))
     }
 
+    /// Whether the content of case `case_id` is kept from this hat (D-1065): a server moderator sees a
+    /// reported message only if they can view its channel and read its history. The server owner always can.
+    /// Anything that cannot be checked counts as hidden.
+    pub async fn channel_hidden(&self, who: &Who<'_>, case_id: i64) -> ApiResult<bool> {
+        let Who::GuildMod { user_id, guild_id } = *who else {
+            return Ok(false);
+        };
+        let Some(channel) = self.svc().case_channel(case_id).await.map_err(map_err)? else {
+            return Ok(false);
+        };
+        let (Ok(u), Ok(g), Ok(c)) = (
+            u64::try_from(user_id),
+            u64::try_from(guild_id),
+            u64::try_from(channel),
+        ) else {
+            return Ok(true);
+        };
+        if let Some(settings) = &self.settings
+            && settings
+                .guild_access(UserId::new(u), GuildId::new(g))
+                .await
+                .is_ok_and(|a| a.guild.owner_id == UserId::new(u))
+        {
+            return Ok(false);
+        }
+        let Some(messages) = &self.messages else {
+            return Ok(true);
+        };
+        Ok(
+            match messages.access(UserId::new(u), ChannelId::new(c)).await {
+                Ok(a) => a.require(Permissions::READ_MESSAGE_HISTORY).is_err(),
+                Err(_) => true,
+            },
+        )
+    }
+
+    /// [`Self::who_for`] for a route that works the case: a moderator who cannot see its channel may only read
+    /// the bare case and escalate it (D-1065).
+    pub async fn who_for_work(&self, case_id: i64) -> ApiResult<Who<'_>> {
+        let who = self.who_for(case_id).await?;
+        // A case about the caller answers 404 (D-1063), whatever its channel.
+        self.svc()
+            .refuse_own_case(&who, case_id)
+            .await
+            .map_err(map_err)?;
+        if self.channel_hidden(&who, case_id).await? {
+            return Err(map_err(ModError::Forbidden));
+        }
+        Ok(who)
+    }
+
     /// The staff context for the actions only platform staff take.
     pub fn staff_only(&self) -> ApiResult<&StaffCtx> {
         self.staff
@@ -192,6 +246,9 @@ impl FromRequestParts<AppState> for Actor {
         let MaybeExt(settings) = MaybeExt::<SettingsDeps>::from_request_parts(parts, state)
             .await
             .unwrap_or(MaybeExt(None));
+        let MaybeExt(messages) = MaybeExt::<MessagesDeps>::from_request_parts(parts, state)
+            .await
+            .unwrap_or(MaybeExt(None));
         // A person who is not staff is simply a member here; only the staff routes demand the standing.
         let staff = StaffCtx::from_request_parts(parts, state).await.ok();
         Ok(Self {
@@ -199,6 +256,7 @@ impl FromRequestParts<AppState> for Actor {
             staff,
             deps,
             settings,
+            messages,
         })
     }
 }
@@ -241,6 +299,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/moderation/cases/{case_id}/warn", post(cases::warn))
         .route("/moderation/cases/{case_id}/ban", post(cases::ban))
+        .route(
+            "/moderation/cases/{case_id}/ring/remove",
+            post(cases::remove_ring),
+        )
         .route("/moderation/cases/{case_id}/holds", post(holds::place))
         .route("/moderation/holds", get(holds::list))
         .route(
@@ -450,6 +512,7 @@ pub fn router() -> Router<AppState> {
         cases::record_action,
         cases::warn,
         cases::ban,
+        cases::remove_ring,
         holds::place,
         holds::list,
         holds::release,

@@ -5,11 +5,13 @@ import { Button, EmptyState, Notice, Select, Spinner, TextArea, TextInput } from
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
+import { getMe } from '../../admin/api';
 import { useT, type MessageKey } from '../../i18n';
 import * as rv from '../../review/api';
 import { errorMessages } from '../../review/api';
 import { NamingGuide } from '../../review/NamingGuide';
 import { StateChip, fmtWhen, useSubmissionUpdates } from '../../review/shared';
+import { useStudyFlag } from '../../study/flags';
 import { searchTitles } from '../api';
 import type { Title } from '../types';
 
@@ -34,6 +36,32 @@ function Problems({ messages }: { messages: string[] }) {
 }
 
 export function CinemaSubmitPage({ startCreating = false }: { startCreating?: boolean } = {}) {
+  return useStudyFlag('ingestQueues') ? (
+    <SubmitList startCreating={startCreating} />
+  ) : (
+    <UploadsOff />
+  );
+}
+
+/** The switch is off: staff are told where to turn it on (D-1107), everyone else sees no such page. */
+function UploadsOff() {
+  const t = useT();
+  const me = useQuery({
+    queryKey: ['cinema-submit', 'staff-me'],
+    queryFn: getMe,
+    staleTime: 5 * 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  if (!me.data) return <p>{t('app.router.notFound')}</p>;
+  return (
+    <div className="cin-page cin-submit">
+      <Notice variant="warning">{t('cinema.submit.off.staff')}</Notice>
+    </div>
+  );
+}
+
+function SubmitList({ startCreating }: { startCreating: boolean }) {
   const t = useT();
   const qc = useQueryClient();
   useSubmissionUpdates(() => void qc.invalidateQueries({ queryKey: ['cinema-submit'] }));

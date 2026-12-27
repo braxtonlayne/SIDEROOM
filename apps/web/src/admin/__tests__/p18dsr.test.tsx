@@ -179,6 +179,21 @@ describe('Admin data requests', () => {
     // The closed row names what stayed (the page is filtered to open requests, so show closed too).
   });
 
+  it('warns before erasing a banned account whose address was never verified', async () => {
+    asStaff({ perms: ['STAFF_BASIC', 'MANAGE_TAKEDOWNS'] });
+    server.use(
+      http.get('*/api/v1/admin/data-requests', () =>
+        HttpResponse.json(
+          page([row({ kind: 'erasure', state: 'verified', address_free_after_erasure: true })]),
+        ),
+      ),
+    );
+    openAdmin('data-requests');
+    await userEvent.click(await screen.findByRole('button', { name: /Run the request of alice/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Erase the account' });
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(/can be used to sign up again/);
+  });
+
   it('says whether the member was told of an extension and marks a late one', async () => {
     asStaff({ perms: ['STAFF_BASIC', 'MANAGE_TAKEDOWNS'] });
     const ext = {

@@ -711,108 +711,6 @@ pub struct Block {
     pub source: BlockSource,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn input() -> ChannelInput {
-        serde_json::from_value(serde_json::json!({
-            "number": 101, "name": " Toonami ", "kind": "rule_based",
-            "timezone": "America/New_York",
-            "rules": {"dayparts": [{"name": "Prime", "start": "20:00", "end": "02:00",
-                "days": [4, 4, 5], "pool": {"genres": [" Action "], "title_ids": ["12", 13]}}]}
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn a_channel_pool_defaults_to_the_instance_and_must_name_a_real_owner() {
-        assert_eq!(input().checked().unwrap().pool, PoolSource::Instance);
-        let g: ChannelInput = serde_json::from_value(serde_json::json!({
-            "number": 1, "name": "Club", "kind": "rule_based",
-            "pool": {"kind": "guild", "guild_id": "77"}
-        }))
-        .unwrap();
-        assert_eq!(g.pool, PoolSource::Guild { guild_id: 77 });
-        let bad: ChannelInput = serde_json::from_value(serde_json::json!({
-            "number": 1, "name": "Club", "kind": "rule_based",
-            "pool": {"kind": "personal", "user_id": 0}
-        }))
-        .unwrap();
-        assert!(bad.checked().is_err());
-    }
-
-    #[test]
-    fn an_imported_guide_channel_must_be_an_instance_channel() {
-        let guild: ChannelInput = serde_json::from_value(serde_json::json!({
-            "number": 1, "name": "Grid", "kind": "imported_guide",
-            "pool": {"kind": "guild", "guild_id": "77"}
-        }))
-        .unwrap();
-        assert!(guild.checked().unwrap_err().contains("imported_guide"));
-        let personal: ChannelInput = serde_json::from_value(serde_json::json!({
-            "number": 1, "name": "Grid", "kind": "imported_guide",
-            "pool": {"kind": "personal", "user_id": "5"}
-        }))
-        .unwrap();
-        assert!(personal.checked().is_err());
-        // No pool: the instance, as before.
-        let instance: ChannelInput = serde_json::from_value(serde_json::json!({
-            "number": 1, "name": "Grid", "kind": "imported_guide"
-        }))
-        .unwrap();
-        assert_eq!(instance.checked().unwrap().pool, PoolSource::Instance);
-    }
-
-    #[test]
-    fn input_defaults_and_normalisation() {
-        let c = input().checked().unwrap();
-        assert_eq!(c.name, "Toonami");
-        assert!(c.enabled);
-        assert_eq!(c.filler_policy, FillerPolicy::Bumpers);
-        assert_eq!(c.rules.grid_minutes, 30);
-        let d = &c.rules.dayparts[0];
-        assert_eq!(d.days, vec![4, 5]);
-        assert_eq!(d.pool.genres, vec!["action"]);
-        assert_eq!(d.pool.title_ids, vec![12, 13]);
-        assert_eq!(d.mode, PickMode::Shuffle);
-    }
-
-    #[test]
-    fn invalid_input_is_explained() {
-        let mut c = input();
-        c.number = 0;
-        assert!(c.checked().unwrap_err().contains("number"));
-        let mut c = input();
-        c.timezone = "Nowhere/Land".into();
-        assert!(c.checked().unwrap_err().contains("timezone"));
-        let mut c = input();
-        c.logo_key = Some("cinema/x.png".into());
-        assert!(c.checked().unwrap_err().contains("tv/"));
-        let mut c = input();
-        c.rules.dayparts[0].start = "25:00".into();
-        assert!(c.checked().unwrap_err().contains("HH:MM"));
-        let mut c = input();
-        c.rules.dayparts[0].end = "20:00".into();
-        assert!(c.checked().unwrap_err().contains("equal"));
-        let mut c = input();
-        let d = c.rules.dayparts[0].clone();
-        c.rules.dayparts.push(d);
-        assert!(c.checked().unwrap_err().contains("twice"));
-        let mut c = input();
-        c.rules.grid_minutes = 7;
-        assert!(c.checked().unwrap_err().contains("grid"));
-    }
-
-    #[test]
-    fn hm_parses_strictly() {
-        assert_eq!(parse_hm("00:00"), Some(0));
-        assert_eq!(parse_hm("24:00"), Some(1440));
-        assert_eq!(parse_hm("9:30"), None);
-        assert_eq!(parse_hm("12:60"), None);
-    }
-}
-
 // ---- weekly slots and guide imports (TV-ENG-001, TV-ENG-003, TV-ADM-003, TV-ADM-004) -------------
 
 /// One weekly slot of an `imported_guide` channel, as stored.
@@ -936,4 +834,106 @@ pub struct ReminderRecord {
     pub title: String,
     pub start_ms: i64,
     pub remind_at_ms: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input() -> ChannelInput {
+        serde_json::from_value(serde_json::json!({
+            "number": 101, "name": " Toonami ", "kind": "rule_based",
+            "timezone": "America/New_York",
+            "rules": {"dayparts": [{"name": "Prime", "start": "20:00", "end": "02:00",
+                "days": [4, 4, 5], "pool": {"genres": [" Action "], "title_ids": ["12", 13]}}]}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_channel_pool_defaults_to_the_instance_and_must_name_a_real_owner() {
+        assert_eq!(input().checked().unwrap().pool, PoolSource::Instance);
+        let g: ChannelInput = serde_json::from_value(serde_json::json!({
+            "number": 1, "name": "Club", "kind": "rule_based",
+            "pool": {"kind": "guild", "guild_id": "77"}
+        }))
+        .unwrap();
+        assert_eq!(g.pool, PoolSource::Guild { guild_id: 77 });
+        let bad: ChannelInput = serde_json::from_value(serde_json::json!({
+            "number": 1, "name": "Club", "kind": "rule_based",
+            "pool": {"kind": "personal", "user_id": 0}
+        }))
+        .unwrap();
+        assert!(bad.checked().is_err());
+    }
+
+    #[test]
+    fn an_imported_guide_channel_must_be_an_instance_channel() {
+        let guild: ChannelInput = serde_json::from_value(serde_json::json!({
+            "number": 1, "name": "Grid", "kind": "imported_guide",
+            "pool": {"kind": "guild", "guild_id": "77"}
+        }))
+        .unwrap();
+        assert!(guild.checked().unwrap_err().contains("imported_guide"));
+        let personal: ChannelInput = serde_json::from_value(serde_json::json!({
+            "number": 1, "name": "Grid", "kind": "imported_guide",
+            "pool": {"kind": "personal", "user_id": "5"}
+        }))
+        .unwrap();
+        assert!(personal.checked().is_err());
+        // No pool: the instance, as before.
+        let instance: ChannelInput = serde_json::from_value(serde_json::json!({
+            "number": 1, "name": "Grid", "kind": "imported_guide"
+        }))
+        .unwrap();
+        assert_eq!(instance.checked().unwrap().pool, PoolSource::Instance);
+    }
+
+    #[test]
+    fn input_defaults_and_normalisation() {
+        let c = input().checked().unwrap();
+        assert_eq!(c.name, "Toonami");
+        assert!(c.enabled);
+        assert_eq!(c.filler_policy, FillerPolicy::Bumpers);
+        assert_eq!(c.rules.grid_minutes, 30);
+        let d = &c.rules.dayparts[0];
+        assert_eq!(d.days, vec![4, 5]);
+        assert_eq!(d.pool.genres, vec!["action"]);
+        assert_eq!(d.pool.title_ids, vec![12, 13]);
+        assert_eq!(d.mode, PickMode::Shuffle);
+    }
+
+    #[test]
+    fn invalid_input_is_explained() {
+        let mut c = input();
+        c.number = 0;
+        assert!(c.checked().unwrap_err().contains("number"));
+        let mut c = input();
+        c.timezone = "Nowhere/Land".into();
+        assert!(c.checked().unwrap_err().contains("timezone"));
+        let mut c = input();
+        c.logo_key = Some("cinema/x.png".into());
+        assert!(c.checked().unwrap_err().contains("tv/"));
+        let mut c = input();
+        c.rules.dayparts[0].start = "25:00".into();
+        assert!(c.checked().unwrap_err().contains("HH:MM"));
+        let mut c = input();
+        c.rules.dayparts[0].end = "20:00".into();
+        assert!(c.checked().unwrap_err().contains("equal"));
+        let mut c = input();
+        let d = c.rules.dayparts[0].clone();
+        c.rules.dayparts.push(d);
+        assert!(c.checked().unwrap_err().contains("twice"));
+        let mut c = input();
+        c.rules.grid_minutes = 7;
+        assert!(c.checked().unwrap_err().contains("grid"));
+    }
+
+    #[test]
+    fn hm_parses_strictly() {
+        assert_eq!(parse_hm("00:00"), Some(0));
+        assert_eq!(parse_hm("24:00"), Some(1440));
+        assert_eq!(parse_hm("9:30"), None);
+        assert_eq!(parse_hm("12:60"), None);
+    }
 }

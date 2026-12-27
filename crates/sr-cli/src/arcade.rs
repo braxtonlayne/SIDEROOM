@@ -9,6 +9,7 @@
 use anyhow::{Result, bail};
 use sr_activities::{ActivityService, sandbox, trust};
 use sr_db::sealed::SecretBox;
+use sr_server::app::key_rotation::arcade_seed_aad as seed_aad;
 
 /// What a signing run did.
 #[derive(Debug, PartialEq, Eq)]
@@ -18,12 +19,6 @@ pub struct Signed {
     pub verify_key: String,
     pub key_created: bool,
     pub warnings: usize,
-}
-
-fn seed_aad(key_id: i64) -> Vec<u8> {
-    let mut aad = b"sideroom/arcade-signing-seed/v1".to_vec();
-    aad.extend_from_slice(&key_id.to_be_bytes());
-    aad
 }
 
 /// The active key's seed, making (and sealing) the first key when none exists.

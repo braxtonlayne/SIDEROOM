@@ -156,7 +156,7 @@ pub async fn counts(pool: &PgPool, account: i64, scope: Scope) -> DbResult<Count
     let messages = count_visible(pool, account, scope).await?;
     let reactions: i64 = query(format!(
         "SELECT count(*) FROM reactions r JOIN messages m ON m.id = r.message_id \
-         JOIN channels c ON c.id = m.channel_id WHERE {REACTION_SQL}"
+         JOIN channels_all c ON c.id = m.channel_id WHERE {REACTION_SQL}"
     ))
     .bind(account)
     .bind(scope.servers)
@@ -167,7 +167,7 @@ pub async fn counts(pool: &PgPool, account: i64, scope: Scope) -> DbResult<Count
     .try_get(0)?;
     let poll_votes: i64 = query(format!(
         "SELECT count(*) FROM poll_votes pv JOIN messages m ON m.id = pv.message_id \
-         JOIN channels c ON c.id = m.channel_id WHERE {VOTE_SQL}"
+         JOIN channels_all c ON c.id = m.channel_id WHERE {VOTE_SQL}"
     ))
     .bind(account)
     .bind(scope.servers)
@@ -186,7 +186,7 @@ pub async fn counts(pool: &PgPool, account: i64, scope: Scope) -> DbResult<Count
 /// How many messages a run with this scope would hide now (the number the confirm dialog states).
 pub async fn count_visible(pool: &PgPool, account: i64, scope: Scope) -> DbResult<i64> {
     Ok(query(format!(
-        "SELECT count(*) FROM messages m JOIN channels c ON c.id = m.channel_id WHERE {SCOPE_SQL}"
+        "SELECT count(*) FROM messages m JOIN channels_all c ON c.id = m.channel_id WHERE {SCOPE_SQL}"
     ))
     .bind(account)
     .bind(scope.servers)
@@ -339,12 +339,12 @@ pub async fn hide(pool: &PgPool, account: i64, scope: Scope, now_ms: i64) -> DbR
     let channels: Vec<(i64, Option<i64>)> = query(format!(
         "SELECT channel_id, guild_id FROM ( \
            SELECT m.channel_id, c.guild_id FROM messages m \
-             JOIN channels c ON c.id = m.channel_id WHERE {SCOPE_SQL} \
+             JOIN channels_all c ON c.id = m.channel_id WHERE {SCOPE_SQL} \
            UNION SELECT m.channel_id, c.guild_id FROM reactions r \
-             JOIN messages m ON m.id = r.message_id JOIN channels c ON c.id = m.channel_id \
+             JOIN messages m ON m.id = r.message_id JOIN channels_all c ON c.id = m.channel_id \
              WHERE {REACTION_SQL} \
            UNION SELECT m.channel_id, c.guild_id FROM poll_votes pv \
-             JOIN messages m ON m.id = pv.message_id JOIN channels c ON c.id = m.channel_id \
+             JOIN messages m ON m.id = pv.message_id JOIN channels_all c ON c.id = m.channel_id \
              WHERE {VOTE_SQL}) t ORDER BY channel_id"
     ))
     .bind(account)
@@ -363,7 +363,7 @@ pub async fn hide(pool: &PgPool, account: i64, scope: Scope, now_ms: i64) -> DbR
         let mut tx = pool.begin().await?;
         query(format!(
             "DELETE FROM pins WHERE message_id IN ( \
-                SELECT m.id FROM messages m JOIN channels c ON c.id = m.channel_id \
+                SELECT m.id FROM messages m JOIN channels_all c ON c.id = m.channel_id \
                 WHERE {SCOPE_SQL} AND m.channel_id = ANY($5))"
         ))
         .bind(account)
@@ -375,7 +375,7 @@ pub async fn hide(pool: &PgPool, account: i64, scope: Scope, now_ms: i64) -> DbR
         .await?;
         // Reactions go outright (D-332); held messages keep theirs.
         let reaction_rows = query(format!(
-            "DELETE FROM reactions r USING messages m, channels c \
+            "DELETE FROM reactions r USING messages m, channels_all c \
              WHERE r.message_id = m.id AND c.id = m.channel_id AND {REACTION_SQL} AND m.channel_id = ANY($5) \
              RETURNING m.channel_id, r.message_id, r.emoji_key"
         ))
@@ -390,7 +390,7 @@ pub async fn hide(pool: &PgPool, account: i64, scope: Scope, now_ms: i64) -> DbR
         // does not move; then every vote in scope is deleted.
         let closed = query(format!(
             "SELECT pv.message_id, pv.answer_id, count(*) AS n FROM poll_votes pv \
-             JOIN messages m ON m.id = pv.message_id JOIN channels c ON c.id = m.channel_id \
+             JOIN messages m ON m.id = pv.message_id JOIN channels_all c ON c.id = m.channel_id \
              WHERE {VOTE_SQL} AND m.channel_id = ANY($5) AND m.poll IS NOT NULL \
                AND (COALESCE((m.poll->>'finalized')::boolean, false) \
                     OR COALESCE((m.poll->>'expiry_ms')::bigint <= $6, false)) \
@@ -424,7 +424,7 @@ pub async fn hide(pool: &PgPool, account: i64, scope: Scope, now_ms: i64) -> DbR
             .await?;
         }
         out.poll_votes += query(format!(
-            "DELETE FROM poll_votes pv USING messages m, channels c \
+            "DELETE FROM poll_votes pv USING messages m, channels_all c \
              WHERE pv.message_id = m.id AND c.id = m.channel_id AND {VOTE_SQL} AND m.channel_id = ANY($5)"
         ))
         .bind(account)
@@ -440,7 +440,7 @@ pub async fn hide(pool: &PgPool, account: i64, scope: Scope, now_ms: i64) -> DbR
              deleted_at = to_timestamp($6::double precision / 1000.0), \
              purge_after = CASE WHEN m.hold_id IS NULL \
                  THEN to_timestamp($7::double precision / 1000.0) END \
-             FROM channels c WHERE c.id = m.channel_id AND {SCOPE_SQL} AND m.channel_id = ANY($5) \
+             FROM channels_all c WHERE c.id = m.channel_id AND {SCOPE_SQL} AND m.channel_id = ANY($5) \
              RETURNING m.id, m.channel_id"
         ))
         .bind(account)

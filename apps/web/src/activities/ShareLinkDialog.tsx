@@ -2,7 +2,7 @@
 // noindex `/play/<lobby_token>#key=<ephemeral_game_key>` link; the key is made in this browser and is never sent to the
 // server. The link comes with a QR code so a phone can scan it and act as a controller or a drawing pad. A guest who
 // opens it sees only the game: no chat, members, profiles, shelves or the call.
-import { Button, Modal, QRCode } from '@sideroom/ui';
+import { Button, ConfirmDialog, Modal, QRCode } from '@sideroom/ui';
 import { useEffect, useRef, useState } from 'react';
 import { useT } from '../i18n';
 import { useStore } from '../store/store';
@@ -22,6 +22,8 @@ import { hostOf, type ActivityInstance } from './types';
 /** The manifest capability a bundle declares to be openable by a guest (D-399). */
 export const GUEST_PLAY = 'guest_play';
 export const INGAME_VOICE = 'ingame_voice';
+/** The server's cap on working links per instance (`MAX_LINKS_PER_INSTANCE`). */
+const MAX_LINKS = 5;
 
 /** Can this member share a guest link for the instance? Needs a voice-channel lobby (the data lane) and the flag. */
 export function canShare(instance: ActivityInstance): boolean {
@@ -31,6 +33,9 @@ export function canShare(instance: ActivityInstance): boolean {
   );
 }
 
+/** Told when a bridge finds its link no longer works (revoked by the host, expired). */
+const goneListeners = new Set<(instanceId: string) => void>();
+
 function seat(instance: ActivityInstance, link: StoredLink) {
   startBridge({
     instanceId: instance.id,
@@ -39,6 +44,10 @@ function seat(instance: ActivityInstance, link: StoredLink) {
     hostId: hostOf(instance),
     selfId: useStore.getState().currentUserId ?? '',
     room: activityDataPort,
+    onGone: () => {
+      forgetLink(instance.id);
+      for (const l of [...goneListeners]) l(instance.id);
+    },
   });
 }
 
@@ -64,8 +73,14 @@ export function ShareLinkDialog({
 }) {
   const t = useT();
   const [link, setLink] = useState<StoredLink | null>(() => loadLink(instance.id));
-  const [busy, setBusy] = useState<'create' | 'revoke' | null>(null);
-  const [error, setError] = useState<'create' | 'revoke' | null>(null);
+  const [busy, setBusy] = useState<'create' | 'revoke' | 'revokeAll' | null>(null);
+  const [error, setError] = useState<'create' | 'full' | 'revoke' | null>(null);
+  const [confirmAll, setConfirmAll] = useState(false);
+  const me = useStore((s) => s.currentUserId);
+  const creators = instance.guest_link_creators ?? [];
+  const isHost = me === hostOf(instance);
+  // The host may end every link; anyone else their own, which matters once this tab has lost the token.
+  const canRevokeAll = isHost ? creators.length > 0 : !link && !!me && creators.includes(me);
   const [copied, setCopied] = useState(false);
   const [revoked, setRevoked] = useState(false);
   const field = useRef<HTMLInputElement | null>(null);
@@ -73,6 +88,16 @@ export function ShareLinkDialog({
   useEffect(() => {
     if (open) setLink(loadLink(instance.id));
   }, [open, instance.id]);
+
+  useEffect(() => {
+    const gone = (id: string) => {
+      if (id !== instance.id) return;
+      setLink(null);
+      setRevoked(true);
+    };
+    goneListeners.add(gone);
+    return () => void goneListeners.delete(gone);
+  }, [instance.id]);
 
   const create = async () => {
     setBusy('create');
@@ -83,7 +108,7 @@ export function ShareLinkDialog({
       setLink(made);
       seat(instance, made);
     } catch {
-      setError('create');
+      setError(creators.length >= MAX_LINKS ? 'full' : 'create');
     } finally {
       setBusy(null);
     }
@@ -106,6 +131,23 @@ export function ShareLinkDialog({
     }
   };
 
+  const revokeAll = async () => {
+    setBusy('revokeAll');
+    setError(null);
+    try {
+      await api.revokeAll(instance.id);
+      stopBridge(instance.id);
+      forgetLink(instance.id);
+      setLink(null);
+      setRevoked(true);
+    } catch {
+      setError('revoke');
+    } finally {
+      setBusy(null);
+      setConfirmAll(false);
+    }
+  };
+
   const href = link ? linkHref(origin, link) : '';
   const copy = async () => {
     try {
@@ -117,51 +159,71 @@ export function ShareLinkDialog({
   };
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={t('guestshare.title')}
-      description={t('guestshare.intro')}
-      footer={<Button onClick={onClose}>{t('guestshare.close')}</Button>}
-    >
-      <div className="act-share">
-        {!link && (
-          <Button loading={busy === 'create'} onClick={() => void create()}>
-            {busy === 'create' ? t('guestshare.creating') : t('guestshare.create')}
-          </Button>
-        )}
-        {link && (
-          <>
-            <label className="act-share-field">
-              <span>{t('guestshare.link.label')}</span>
-              <input ref={field} readOnly value={href} onFocus={(e) => e.currentTarget.select()} />
-            </label>
-            <div className="act-share-row">
-              <Button size="sm" onClick={() => void copy()}>
-                {copied ? t('guestshare.copied') : t('guestshare.copy')}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                loading={busy === 'revoke'}
-                onClick={() => void revoke()}
-              >
-                {busy === 'revoke' ? t('guestshare.revoking') : t('guestshare.revoke')}
-              </Button>
-            </div>
-            <div className="act-share-qr">
-              <QRCode value={href} label={t('guestshare.qr.label')} size={176} />
-              <p className="act-muted">{t('guestshare.qr.hint')}</p>
-            </div>
-            <p className="act-muted">
-              {t('guestshare.expires', { when: new Date(link.expiresAt).toLocaleString() })}
-            </p>
-            <p className="act-muted">{t('guestshare.key.note')}</p>
-          </>
-        )}
-        {revoked && <p role="status">{t('guestshare.revoked')}</p>}
-        {error && <p role="alert">{t(`guestshare.error.${error}`)}</p>}
-      </div>
-    </Modal>
+    <>
+      <Modal
+        open={open}
+        onClose={onClose}
+        title={t('guestshare.title')}
+        description={t('guestshare.intro')}
+        footer={<Button onClick={onClose}>{t('guestshare.close')}</Button>}
+      >
+        <div className="act-share">
+          {!link && (
+            <Button loading={busy === 'create'} onClick={() => void create()}>
+              {busy === 'create' ? t('guestshare.creating') : t('guestshare.create')}
+            </Button>
+          )}
+          {link && (
+            <>
+              <label className="act-share-field">
+                <span>{t('guestshare.link.label')}</span>
+                <input ref={field} readOnly value={href} onFocus={(e) => e.currentTarget.select()} />
+              </label>
+              <div className="act-share-row">
+                <Button size="sm" onClick={() => void copy()}>
+                  {copied ? t('guestshare.copied') : t('guestshare.copy')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  loading={busy === 'revoke'}
+                  onClick={() => void revoke()}
+                >
+                  {busy === 'revoke' ? t('guestshare.revoking') : t('guestshare.revoke')}
+                </Button>
+              </div>
+              <div className="act-share-qr">
+                <QRCode value={href} label={t('guestshare.qr.label')} size={176} />
+                <p className="act-muted">{t('guestshare.qr.hint')}</p>
+              </div>
+              <p className="act-muted">
+                {t('guestshare.expires', { when: new Date(link.expiresAt).toLocaleString() })}
+              </p>
+              <p className="act-muted">{t('guestshare.key.note')}</p>
+            </>
+          )}
+          {isHost && creators.length > 0 && (
+            <p className="act-muted">{t('guestshare.active', { count: creators.length })}</p>
+          )}
+          {canRevokeAll && (
+            <Button size="sm" variant="ghost" onClick={() => setConfirmAll(true)}>
+              {t('guestshare.revokeAll')}
+            </Button>
+          )}
+          {revoked && <p role="status">{t('guestshare.revoked')}</p>}
+          {error && <p role="alert">{t(`guestshare.error.${error}`)}</p>}
+        </div>
+      </Modal>
+      <ConfirmDialog
+        open={open && confirmAll}
+        danger
+        title={t('guestshare.revokeAll')}
+        description={t('guestshare.revokeAll.body')}
+        confirmLabel={t('guestshare.revokeAll')}
+        loading={busy === 'revokeAll'}
+        onConfirm={() => void revokeAll()}
+        onCancel={() => setConfirmAll(false)}
+      />
+    </>
   );
 }

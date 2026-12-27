@@ -1,6 +1,6 @@
 // XC-VIS-003 S3: the link-outcome pages (/login/link, /verify-email, /email-change/cancel) say in their headline
 // what happened, so a screen reader does not announce "Signing you in." over an expired-link warning.
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router';
 import { createPublicRouter } from '../../test/publicRouter';
 import { http, HttpResponse, server } from '../../test/server';
@@ -80,9 +80,12 @@ describe('verify email headline', () => {
 describe('email change cancel headline', () => {
   it('reads "Change cancelled" when done', async () => {
     server.use(
-      http.post('*/api/v1/sr/auth/email/cancel', () => new HttpResponse(null, { status: 204 })),
+      http.post('*/api/v1/sr/auth/email/cancel', () =>
+        HttpResponse.json({ outcome: 'cancelled' }),
+      ),
     );
     at('/email-change/cancel?token=tok');
+    fireEvent.click(await screen.findByRole('button', { name: "This wasn't me" }));
     expect(await h1('Change cancelled')).toBeInTheDocument();
   });
 
@@ -93,6 +96,7 @@ describe('email change cancel headline', () => {
       ),
     );
     at('/email-change/cancel?token=tok');
+    fireEvent.click(await screen.findByRole('button', { name: "This wasn't me" }));
     expect(await h1('This link has expired')).toBeInTheDocument();
   });
 

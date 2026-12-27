@@ -223,6 +223,26 @@ impl World {
             .submission
     }
 
+    async fn mine(&self, s: &rm::Submission) -> Vec<rm::SubmissionItem> {
+        self.review.items_of(s.id).await.unwrap()
+    }
+
+    /// A draft chapter registered as an item, as the HTTP route does it.
+    async fn draft_chapter(&self, s: &rm::Submission, user: i64, number: f64) -> Chapter {
+        let ch = self
+            .ops
+            .create_chapter(s, user, None, chapter(number))
+            .await
+            .unwrap();
+        let item = NewItem {
+            ref_id: ch.id,
+            label: format!("Chapter {number}"),
+            position: 0,
+        };
+        self.review.register_item(user, s.id, item).await.unwrap();
+        ch
+    }
+
     /// Upload an archive through the submitter path and run the ingest job.
     async fn upload(&self, s: &rm::Submission, user: i64, chapter: i64, pages: usize) -> i64 {
         let bytes = cbz(pages);
@@ -231,6 +251,7 @@ impl World {
             .begin_upload(
                 s,
                 user,
+                &self.mine(s).await,
                 chapter,
                 UploadRequest {
                     filename: "c.cbz".into(),
@@ -246,13 +267,13 @@ impl World {
         );
         self.storage.put(&key, Bytes::from(bytes)).await.unwrap();
         self.ops
-            .complete_upload(s, user, slot.upload.id)
+            .complete_upload(s, user, &self.mine(s).await, slot.upload.id)
             .await
             .unwrap();
         self.lib.run_ingest(slot.upload.id, true).await.unwrap();
         let up = self
             .ops
-            .upload_status(s, user, slot.upload.id)
+            .upload_status(s, user, &self.mine(s).await, slot.upload.id)
             .await
             .unwrap();
         assert_eq!(up.status, UploadStatus::Done, "{:?}", up.error);
@@ -289,11 +310,7 @@ async fn a_member_series_is_uploaded_reviewed_and_published() {
     assert!(w.lib.series_detail(w.viewer(), series).await.is_err());
 
     // A chapter without pages blocks submitting, and the member-supplied source key is dropped.
-    let ch = w
-        .ops
-        .create_chapter(&s, w.member, None, chapter(1.0))
-        .await
-        .unwrap();
+    let ch = w.draft_chapter(&s, w.member, 1.0).await;
     assert_eq!(
         w.review.submit(w.member, s.id).await.unwrap_err(),
         ReviewError::NotReady(vec![
@@ -303,7 +320,7 @@ async fn a_member_series_is_uploaded_reviewed_and_published() {
     let upload = w.upload(&s, w.member, ch.id, 3).await;
     assert!(
         w.ops
-            .chapter_uploads(&s, w.member, ch.id)
+            .chapter_uploads(&s, w.member, &w.mine(&s).await, ch.id)
             .await
             .unwrap()
             .uploads
@@ -335,7 +352,11 @@ async fn a_member_series_is_uploaded_reviewed_and_published() {
         .unwrap();
     assert_eq!(q.total, 1);
     w.review.claim(w.reviewer, s.id, false).await.unwrap();
-    let pages = w.ops.pages(&s, w.reviewer.user_id, ch.id).await.unwrap();
+    let pages = w
+        .ops
+        .pages(&s, w.reviewer.user_id, &w.mine(&s).await, ch.id)
+        .await
+        .unwrap();
     assert_eq!(pages.pages.len(), 3);
     assert!(w.lib.series_detail(w.viewer(), series).await.is_err());
 
@@ -538,20 +559,18 @@ async fn draft_ops_are_scoped_to_the_submissions_own_series() {
     let w = world().await;
     let a = w.new_series_submission().await;
     let b = w.new_series_submission().await;
-    let ch_b = w
-        .ops
-        .create_chapter(&b, w.member, None, chapter(1.0))
-        .await
-        .unwrap();
+    let ch_b = w.draft_chapter(&b, w.member, 1.0).await;
     // Chapter and upload of submission B cannot be touched through submission A.
     assert!(matches!(
         w.ops
-            .update_chapter(&a, w.member, ch_b.id, chapter(2.0))
+            .update_chapter(&a, w.member, &w.mine(&a).await, ch_b.id, chapter(2.0))
             .await,
         Err(ReviewError::NotFound("chapter"))
     ));
     assert!(matches!(
-        w.ops.delete_chapter(&a, w.member, ch_b.id).await,
+        w.ops
+            .delete_chapter(&a, w.member, &w.mine(&a).await, ch_b.id)
+            .await,
         Err(ReviewError::NotFound("chapter"))
     ));
     assert!(matches!(
@@ -559,6 +578,7 @@ async fn draft_ops_are_scoped_to_the_submissions_own_series() {
             .begin_upload(
                 &a,
                 w.member,
+                &w.mine(&a).await,
                 ch_b.id,
                 UploadRequest {
                     filename: "c.cbz".into(),
@@ -570,12 +590,14 @@ async fn draft_ops_are_scoped_to_the_submissions_own_series() {
         Err(ReviewError::NotFound("chapter"))
     ));
     assert!(matches!(
-        w.ops.pages(&a, w.member, ch_b.id).await,
+        w.ops.pages(&a, w.member, &w.mine(&a).await, ch_b.id).await,
         Err(ReviewError::NotFound("chapter"))
     ));
     let up_b = w.upload(&b, w.member, ch_b.id, 1).await;
     assert!(matches!(
-        w.ops.complete_upload(&a, w.member, up_b).await,
+        w.ops
+            .complete_upload(&a, w.member, &w.mine(&a).await, up_b)
+            .await,
         Err(ReviewError::NotFound("upload"))
     ));
     // Editing metadata drops the cover key a member cannot own.
@@ -610,11 +632,7 @@ async fn draft_ops_are_scoped_to_the_submissions_own_series() {
 async fn claims_are_atomic_and_leases_expire() {
     let w = world().await;
     let s = w.new_series_submission().await;
-    let ch = w
-        .ops
-        .create_chapter(&s, w.member, None, chapter(1.0))
-        .await
-        .unwrap();
+    let ch = w.draft_chapter(&s, w.member, 1.0).await;
     w.upload(&s, w.member, ch.id, 1).await;
     w.review.submit(w.member, s.id).await.unwrap();
 
@@ -724,11 +742,7 @@ async fn queue_listing_filters_sorts_and_pages() {
             .await
             .unwrap()
             .submission;
-        let ch = w
-            .ops
-            .create_chapter(&s, w.member, None, chapter(1.0))
-            .await
-            .unwrap();
+        let ch = w.draft_chapter(&s, w.member, 1.0).await;
         w.upload(&s, w.member, ch.id, 1).await;
         w.review.submit(w.member, s.id).await.unwrap();
         // Distinct submit times for the age sort.
@@ -902,11 +916,7 @@ async fn requests_are_voted_and_fulfilled_by_a_published_submission() {
     assert!(page.total >= 1);
 
     let s = w.new_series_submission().await;
-    let ch = w
-        .ops
-        .create_chapter(&s, w.member, None, chapter(1.0))
-        .await
-        .unwrap();
+    let ch = w.draft_chapter(&s, w.member, 1.0).await;
     w.upload(&s, w.member, ch.id, 1).await;
     w.review.submit(w.member, s.id).await.unwrap();
     w.review.claim(w.reviewer, s.id, false).await.unwrap();
@@ -1309,11 +1319,7 @@ async fn a_member_sets_the_cover_of_a_draft_series() {
 async fn a_chapter_rename_keeps_its_volume_and_format() {
     let w = world().await;
     let s = w.new_series_submission().await;
-    let ch = w
-        .ops
-        .create_chapter(&s, w.member, None, chapter(1.0))
-        .await
-        .unwrap();
+    let ch = w.draft_chapter(&s, w.member, 1.0).await;
     let staff = Actor {
         user_id: w.curator.user_id,
         permissions: P::PUBLISH_READING | P::DELETE_CONTENT,
@@ -1336,7 +1342,7 @@ async fn a_chapter_rename_keeps_its_volume_and_format() {
     input.volume_id = Some(vol.id);
     let c = w
         .ops
-        .update_chapter(&s, w.member, ch.id, input)
+        .update_chapter(&s, w.member, &w.mine(&s).await, ch.id, input)
         .await
         .unwrap();
     assert_eq!(c.volume_id, Some(vol.id));
@@ -1346,7 +1352,7 @@ async fn a_chapter_rename_keeps_its_volume_and_format() {
     rename.format = ChapterFormat::Pdf;
     let c = w
         .ops
-        .update_chapter(&s, w.member, ch.id, rename)
+        .update_chapter(&s, w.member, &w.mine(&s).await, ch.id, rename)
         .await
         .unwrap();
     assert_eq!(c.number, 2.0);
@@ -1354,7 +1360,11 @@ async fn a_chapter_rename_keeps_its_volume_and_format() {
     assert_eq!(c.volume_id, Some(vol.id));
     assert_eq!(c.format, ChapterFormat::Images);
     // The draft chapter list carries the volumes of the edition.
-    let list = w.ops.chapters(&s, w.member).await.unwrap();
+    let list = w
+        .ops
+        .chapters(&s, w.member, &w.mine(&s).await)
+        .await
+        .unwrap();
     assert_eq!(list.volumes.len(), 1);
     assert_eq!(list.chapters[0].volume_id, Some(vol.id));
 }
@@ -1419,7 +1429,7 @@ async fn a_reviewer_with_the_claim_edits_the_draft_in_place() {
     input.title = Some("Fixed by reviewer".into());
     let c = w
         .ops
-        .update_chapter(&s, w.reviewer.user_id, ch.id, input)
+        .update_chapter(&s, w.reviewer.user_id, &w.mine(&s).await, ch.id, input)
         .await
         .unwrap();
     assert_eq!(c.title.as_deref(), Some("Fixed by reviewer"));
@@ -1514,4 +1524,169 @@ async fn member_artwork_goes_through_the_submission_rule() {
             .iter()
             .any(|e| e.kind == "metadata_edited" && e.data["fields"][0] == "cover")
     );
+}
+
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn a_member_cannot_reach_another_members_chapters_of_the_same_series() {
+    let w = world().await;
+    // Member A's series, published through review: its submission stays readable.
+    let a = w.new_series_submission().await;
+    let ch_a = w.draft_chapter(&a, w.member, 1.0).await;
+    w.upload(&a, w.member, ch_a.id, 1).await;
+    w.review.submit(w.member, a.id).await.unwrap();
+    w.review.claim(w.reviewer, a.id, false).await.unwrap();
+    w.review
+        .approve(w.reviewer, a.id, rm::DecisionInput::default())
+        .await
+        .unwrap();
+    let a = w.review.get_mine(w.member, a.id).await.unwrap().submission;
+
+    // Both members then add new chapters to that one series.
+    let mut drafts = Vec::new();
+    for (user, number) in [(w.member, 2.0), (w.other, 3.0)] {
+        let s = w
+            .review
+            .create(
+                Caller::member(user),
+                rm::CreateSubmission {
+                    kind: KIND_ITEMS.into(),
+                    payload: json!({ "series_id": a.ref_id.unwrap().to_string() }),
+                    title: None,
+                    summary: String::new(),
+                },
+            )
+            .await
+            .unwrap()
+            .submission;
+        let ch = w.draft_chapter(&s, user, number).await;
+        let upload = w.upload(&s, user, ch.id, 1).await;
+        drafts.push((s, ch.id, upload));
+    }
+    let (mine_sub, own_ch, _) = drafts.remove(0);
+    let (_, their_ch, their_upload) = drafts.remove(0);
+
+    for s in [&mine_sub, &a] {
+        let mine = w.mine(s).await;
+        let listed = w.ops.chapters(s, w.member, &mine).await.unwrap();
+        assert!(listed.chapters.iter().all(|c| c.id != their_ch));
+        assert!(matches!(
+            w.ops
+                .update_chapter(s, w.member, &mine, their_ch, chapter(9.0))
+                .await,
+            Err(ReviewError::NotFound("chapter"))
+        ));
+        assert!(matches!(
+            w.ops.delete_chapter(s, w.member, &mine, their_ch).await,
+            Err(ReviewError::NotFound("chapter"))
+        ));
+        assert!(matches!(
+            w.ops
+                .begin_upload(
+                    s,
+                    w.member,
+                    &mine,
+                    their_ch,
+                    UploadRequest {
+                        filename: "c.cbz".into(),
+                        size_bytes: 10,
+                        multipart: false,
+                    }
+                )
+                .await,
+            Err(ReviewError::NotFound("chapter"))
+        ));
+        assert!(matches!(
+            w.ops.pages(s, w.member, &mine, their_ch).await,
+            Err(ReviewError::NotFound("chapter"))
+        ));
+        assert!(matches!(
+            w.ops.chapter_uploads(s, w.member, &mine, their_ch).await,
+            Err(ReviewError::NotFound("chapter"))
+        ));
+        assert!(matches!(
+            w.ops.upload_status(s, w.member, &mine, their_upload).await,
+            Err(ReviewError::NotFound("upload"))
+        ));
+        assert!(matches!(
+            w.ops
+                .complete_upload(s, w.member, &mine, their_upload)
+                .await,
+            Err(ReviewError::NotFound("upload"))
+        ));
+        assert!(
+            w.ops
+                .upload_parts(s, w.member, &mine, their_upload)
+                .await
+                .is_err()
+        );
+        assert!(
+            w.ops
+                .inspect_upload(s, w.member, &mine, their_upload)
+                .await
+                .is_err()
+        );
+        assert!(
+            w.ops
+                .abort_upload(s, w.member, &mine, their_upload)
+                .await
+                .is_err()
+        );
+        let preview = w.review.preview_mine(w.member, s.id).await.unwrap();
+        let shown = preview["chapters"].as_array().unwrap();
+        let theirs = their_ch.to_string();
+        assert!(
+            shown
+                .iter()
+                .all(|c| c["id"].as_str() != Some(theirs.as_str()))
+        );
+    }
+    let listed = w
+        .ops
+        .chapters(&mine_sub, w.member, &w.mine(&mine_sub).await)
+        .await
+        .unwrap();
+    assert_eq!(listed.chapters.len(), 1);
+    assert_eq!(listed.chapters[0].id, own_ch);
+}
+
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn an_upload_of_another_size_than_announced_is_refused() {
+    let w = world().await;
+    let s = w.new_series_submission().await;
+    let ch = w.draft_chapter(&s, w.member, 1.0).await;
+    let mine = w.mine(&s).await;
+    let slot = w
+        .ops
+        .begin_upload(
+            &s,
+            w.member,
+            &mine,
+            ch.id,
+            UploadRequest {
+                filename: "c.cbz".into(),
+                size_bytes: 1,
+                multipart: false,
+            },
+        )
+        .await
+        .unwrap();
+    let key = format!(
+        "library/{}/{}/src-{}.cbz",
+        slot.upload.series_id, ch.id, slot.upload.id
+    );
+    w.storage.put(&key, Bytes::from(cbz(1))).await.unwrap();
+    assert!(matches!(
+        w.ops
+            .complete_upload(&s, w.member, &mine, slot.upload.id)
+            .await,
+        Err(ReviewError::Invalid(_))
+    ));
+    let up = w
+        .ops
+        .upload_status(&s, w.member, &mine, slot.upload.id)
+        .await
+        .unwrap();
+    assert_eq!(up.status, UploadStatus::Failed);
 }

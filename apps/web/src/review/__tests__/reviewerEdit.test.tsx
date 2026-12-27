@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse, server } from '../../test/server';
@@ -79,16 +79,18 @@ describe('reviewer edit in place (K-06)', () => {
 
   it('shows the server refusal when the claim is gone', async () => {
     const user = userEvent.setup();
+    let deletes = 0;
     server.use(
       http.get('*/api/v1/submissions/5/library/chapters', () =>
         HttpResponse.json({ chapters: [chapter()] }),
       ),
-      http.delete('*/api/v1/submissions/5/library/chapters/c1', () =>
-        HttpResponse.json(
+      http.delete('*/api/v1/submissions/5/library/chapters/c1', () => {
+        deletes += 1;
+        return HttpResponse.json(
           { code: 900001, message: 'you do not hold the review claim on this submission' },
           { status: 409 },
-        ),
-      ),
+        );
+      }),
     );
     wrap(
       <ReviewerEdit
@@ -98,7 +100,11 @@ describe('reviewer edit in place (K-06)', () => {
       />,
     );
     await user.click(await screen.findByRole('button', { name: /Remove Chapter 3/ }));
+    const dialog = await screen.findByRole('dialog', { name: /Remove Chapter 3/ });
+    expect(deletes).toBe(0);
+    await user.click(within(dialog).getByRole('button', { name: 'Remove' }));
     expect(await screen.findByText(/do not hold the review claim/)).toBeInTheDocument();
+    expect(deletes).toBe(1);
   });
 
   it('names a reviewer edit on the timeline', () => {

@@ -1415,6 +1415,8 @@ async fn seed(
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
     };
+    // D-1096: the matrix checks who may use the whole-server routes, so the operator switch is on.
+    cfg.bridge.allow_whole_server = true;
     cfg.bridge.discord_api = Some(format!("http://127.0.0.1:{dead}/api/v10"));
     cfg.bridge.discord_gateway = Some(format!("ws://127.0.0.1:{dead}/gateway"));
     // RDY-SEC-012: voice is on, so that the stage routes are reached past the module gate. The embedded SFU
@@ -3015,6 +3017,15 @@ async fn seed(
     // proxy-token route has a real instance (its own channel id: no other activity route is touched).
     {
         let instance = ids.generate().get() as i64;
+        let activity_channel = ids.generate().get() as i64;
+        sqlx::query(
+            "INSERT INTO channels (id, guild_id, type, name, position) VALUES ($1, $2, 0, 'activity', 91)",
+        )
+        .bind(activity_channel)
+        .bind(ga)
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::query(
             "INSERT INTO activity_instances (id, application_id, guild_id, channel_id, channel_type, started_by) \
              VALUES ($1, $2::text::bigint, $3, $4, 'text', $5)",
@@ -3022,7 +3033,7 @@ async fn seed(
         .bind(instance)
         .bind(aid.to_string())
         .bind(ga)
-        .bind(ids.generate().get() as i64)
+        .bind(activity_channel)
         .bind(u("ownera"))
         .execute(&pool)
         .await
@@ -4086,6 +4097,7 @@ fn body_override(method: &str, path: &str) -> Option<&'static str> {
         ("PUT", "/admin/library/chapters/{chapter_id}/pages/{index}") => {
             r#"{"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAHDlN5QAAAABJRU5ErkJggg=="}"#
         }
+        ("POST", "/moderation/cases/{case_id}/ring/remove") => r#"{"reason":"authz matrix"}"#,
         ("POST", "/moderation/cases/{case_id}/holds") => {
             r#"{"kind":"message","id":"{message_id}","reason":"authz matrix"}"#
         }

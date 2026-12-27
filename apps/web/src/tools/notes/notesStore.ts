@@ -4,7 +4,8 @@
  *
  * Plaintext exists only here, in memory. Every write is encrypted first (`./crypto`), and what reaches the server
  * is the ciphertext and a revision. A save that finds the note changed elsewhere (409) never loses an edit: the
- * other browser's version is kept as the note and the local text becomes a "conflict copy".
+ * other browser's version is kept as the note and the local text becomes a "conflict copy". Text that was queued
+ * or waiting against the replaced version goes into that copy too, never over the other browser's version.
  */
 import { NOTES_PURGE_EVENT } from '../../pwa/notesKeys';
 import { ApiError, apiFetch } from '../../api/client';
@@ -52,6 +53,10 @@ export interface Note {
   updatedAt: string;
   /** This note could not be opened with the key (damaged, or made with another key). Its text is empty. */
   unreadable: boolean;
+  /** How many times another browser's version has replaced this note here. Pass it back to `save`. */
+  replaced?: number;
+  /** The copy that holds this browser's text from the last replacement. */
+  movedTo?: string;
 }
 
 export type NotesStatus = 'loading' | 'no-key' | 'ready' | 'error';
@@ -79,14 +84,28 @@ export interface NotesStore {
   /** New browser: open a recovery file and load the notes. */
   restore(bundleJson: string, passphrase: string): Promise<boolean>;
   create(text?: string): Promise<string | null>;
-  /** Resolves `true` only when the text reached the server (or was kept as a copy after a conflict). */
-  save(id: string, text: string): Promise<boolean>;
+  /**
+   * Resolves `true` only when the text reached the server (or was kept as a copy after a conflict).
+   * `version` is the note's `replaced` count when this text was started. An editor that holds text for a while
+   * must pass it, so that text written against a replaced version goes to the copy.
+   */
+  save(id: string, text: string, version?: number): Promise<boolean>;
   remove(id: string): Promise<void>;
   /** Give up on notes that cannot be opened: delete them all on the server and start again with a new key. */
   startOver(): Promise<void>;
   /** The recovery file the member keeps: the notes key wrapped with their passphrase. Never contains plaintext. */
   exportFile(): string | null;
-  /** Forget the key in this browser (sign-out on a shared computer). The notes stay on the server. */
+  /**
+   * A surface that holds text before saving it registers here. `send` hands that text to `save` at once and
+   * returns the save, or returns `null` when it holds nothing. Returns the unregister function.
+   */
+  hold(send: () => Promise<unknown> | null): () => void;
+  /**
+   * Send everything still unsent, then forget the key. Resolves `false`, still unlocked, when some text could
+   * not be saved: locking would lose it.
+   */
+  lockIfSaved(): Promise<boolean>;
+  /** Forget the key in this browser, unsent text or not (sign-out). The notes stay on the server. */
   lock(): Promise<void>;
 }
 
@@ -115,6 +134,19 @@ export function createNotesStore(deps: NotesDeps): NotesStore {
   const listeners = new Set<() => void>();
   // Saves of one note run one after another, so each starts from the revision the last one returned.
   const chains = new Map<string, Promise<unknown>>();
+  // Both keyed by note and version. `latest` is the newest text asked to be saved; `copies` is the conflict copy
+  // of a replaced version and the text last put into it.
+  const latest = new Map<string, string>();
+  const copies = new Map<string, { id: string; text: string }>();
+  // Text handed to `save` that the server does not have yet, by the same key as `latest`.
+  const unsent = new Map<string, { id: string; version: number; text: string; failed: boolean }>();
+  const holders = new Set<() => Promise<unknown> | null>();
+  const removed = new Set<string>();
+
+  const forgetUnsent = (id: string) => {
+    removed.add(id);
+    for (const [edit, e] of unsent) if (e.id === id) unsent.delete(edit);
+  };
 
   const set = (patch: Partial<NotesState>) => {
     state = { ...state, ...patch };
@@ -155,6 +187,36 @@ export function createNotesStore(deps: NotesDeps): NotesStore {
     if (e instanceof ApiError && e.status === 409) return 'full';
     if (e instanceof ApiError && e.status === 400) return 'tooBig';
     return 'offline';
+  };
+
+  const versionOf = (id: string) => state.notes.find((n) => n.id === id)?.replaced ?? 0;
+
+  /**
+   * Keep the text of the replaced version `edit` in its conflict copy, creating the copy the first time.
+   * `placed` runs once the copy (if one is needed) is in the list, before it has reached the server.
+   */
+  const keepAsCopy = async (edit: string, placed?: (copyId?: string) => void): Promise<boolean> => {
+    const text = latest.get(edit) ?? '';
+    const had = copies.get(edit);
+    const here = had ? state.notes.find((n) => n.id === had.id) : undefined;
+    if (had && here) {
+      placed?.(had.id);
+      if (had.text !== text) {
+        had.text = text;
+        return store.save(had.id, text);
+      }
+      // Already there. If the copy never reached the server, send what it holds now (which may be newer).
+      return here.revision > 0 ? true : store.save(had.id, here.text);
+    }
+    if (text.trim() === '') {
+      placed?.();
+      return true;
+    }
+    const id = uuid();
+    copies.set(edit, { id, text });
+    upsert({ id, text, revision: 0, updatedAt: new Date().toISOString(), unreadable: false });
+    placed?.(id);
+    return store.save(id, text);
   };
 
   const loadAll = async () => {
@@ -238,7 +300,16 @@ export function createNotesStore(deps: NotesDeps): NotesStore {
       return id;
     },
 
-    save(id, text) {
+    save(id, text, version) {
+      // Read now, not when the queue reaches this save: a save queued before a conflict is stale after it.
+      const seen = version ?? versionOf(id);
+      const edit = `${id} ${seen}`;
+      latest.set(edit, text);
+      // Nothing to lose in a locked store, a deleted note, or a new note with nothing in it.
+      const empty = text === '' && state.notes.find((n) => n.id === id)?.revision === 0;
+      if (key && !removed.has(id) && !empty) {
+        unsent.set(edit, { id, version: seen, text, failed: false });
+      } else unsent.delete(edit);
       const run = async (): Promise<boolean> => {
         if (!key) return false;
         if (new TextEncoder().encode(text).length > MAX_NOTE_TEXT_BYTES) {
@@ -247,11 +318,12 @@ export function createNotesStore(deps: NotesDeps): NotesStore {
         }
         const cur = state.notes.find((n) => n.id === id);
         if (!cur) return false;
+        if (seen !== versionOf(id)) return keepAsCopy(edit);
         const wire = toBase64(await encryptNote(key, text, id));
         try {
           const saved = await api.put(id, wire, cur.revision === 0 ? null : cur.revision);
           upsert({
-            id,
+            ...cur,
             text,
             revision: saved.revision,
             updatedAt: saved.updated_at,
@@ -262,12 +334,21 @@ export function createNotesStore(deps: NotesDeps): NotesStore {
         } catch (e) {
           if (e instanceof ApiError && e.status === 409 && cur.revision !== 0) {
             // Changed elsewhere: take the other version as the note and keep ours as a copy.
-            const remote = (await api.list()).find((r) => r.note_id === id);
-            if (remote) {
-              upsert(await open(remote));
-              if (text.trim() !== '') await store.create(text);
-              set({ problem: null });
-              return true;
+            try {
+              const remote = (await api.list()).find((r) => r.note_id === id);
+              if (remote) {
+                const theirs = await open(remote);
+                // The copy goes in first, so whoever sees the note replaced also sees where our text went.
+                const kept = await keepAsCopy(edit, (copyId) =>
+                  upsert({ ...theirs, replaced: seen + 1, movedTo: copyId }),
+                );
+                // A copy that did not reach the server keeps its own problem on show.
+                if (kept) set({ problem: null });
+                return kept;
+              }
+            } catch (listError) {
+              set({ problem: fail(listError) });
+              return false;
             }
           }
           set({ problem: fail(e) });
@@ -275,7 +356,14 @@ export function createNotesStore(deps: NotesDeps): NotesStore {
         }
       };
       const prev = chains.get(id) ?? Promise.resolve();
-      const next = prev.then(run, run);
+      const next = prev.then(run, run).then((ok) => {
+        const entry = unsent.get(edit);
+        if (entry?.text === text) {
+          if (ok) unsent.delete(edit);
+          else entry.failed = true;
+        }
+        return ok;
+      });
       chains.set(id, next);
       return next;
     },
@@ -283,14 +371,14 @@ export function createNotesStore(deps: NotesDeps): NotesStore {
     async remove(id) {
       const had = state.notes.find((n) => n.id === id);
       set({ notes: state.notes.filter((n) => n.id !== id) });
-      if (!had || had.revision === 0) return;
+      if (!had || had.revision === 0) return forgetUnsent(id);
       try {
         await api.remove(id);
+        forgetUnsent(id);
       } catch (e) {
-        if (!(e instanceof ApiError && e.status === 404)) {
-          upsert(had);
-          set({ problem: fail(e) });
-        }
+        if (e instanceof ApiError && e.status === 404) return forgetUnsent(id);
+        upsert(had);
+        set({ problem: fail(e) });
       }
     },
 
@@ -300,6 +388,8 @@ export function createNotesStore(deps: NotesDeps): NotesStore {
         await Promise.all(remote.map((r) => api.remove(r.note_id)));
         await deps.keys.clear();
         key = null;
+        latest.clear();
+        copies.clear();
         set({ status: 'no-key', notes: [], remoteCount: 0, bundle: null, problem: null });
       } catch (e) {
         set({ problem: fail(e) });
@@ -312,9 +402,32 @@ export function createNotesStore(deps: NotesDeps): NotesStore {
       return JSON.stringify({ kind: 'sideroom-notes', v: 1, key: state.bundle });
     },
 
+    hold(send) {
+      holders.add(send);
+      return () => holders.delete(send);
+    },
+
+    async lockIfSaved() {
+      // Text typed while a pass is in flight is picked up by the next; someone who never stops gets `false`.
+      for (let pass = 0; pass < 5; pass++) {
+        const sends = [...holders].map((send) => send()).filter((p) => p !== null);
+        for (const e of [...unsent.values()]) sends.push(store.save(e.id, e.text, e.version));
+        if (sends.length === 0) {
+          await store.lock();
+          return true;
+        }
+        await Promise.all(sends);
+        if ([...unsent.values()].some((e) => e.failed)) return false;
+      }
+      return false;
+    },
+
     async lock() {
       await deps.keys.clear();
       key = null;
+      latest.clear();
+      copies.clear();
+      unsent.clear();
       set({ status: 'no-key', notes: [], bundle: null });
     },
   };

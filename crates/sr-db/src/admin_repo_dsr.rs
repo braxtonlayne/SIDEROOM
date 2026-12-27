@@ -27,7 +27,10 @@ fn cols() -> String {
         "r.id, r.kind, r.person_id, r.account_id, a.username::text AS username, r.state, r.note, \
          {} AS received_ms, {} AS due_ms, {} AS ext_ms, r.extension_reason, r.verified_by, \
          {} AS verified_ms, r.export_id, r.outcome, r.retained, {} AS completed_ms, r.created_by, \
-         {} AS extended_ms, {} AS notified_ms, {} AS hidden_ms, r.activity_hidden_reason, {} AS rnotified_ms, r.restriction_notice_failed",
+         {} AS extended_ms, {} AS notified_ms, {} AS hidden_ms, r.activity_hidden_reason, {} AS rnotified_ms, r.restriction_notice_failed, \
+         (r.kind = 'erasure' AND r.state IN ('open', 'verified', 'running') AND a.state <> 'deleted' \
+          AND a.email_verified_at IS NULL AND (a.state = 'platform_banned' OR EXISTS(SELECT 1 FROM person_bans b \
+          WHERE b.person_id = a.person_id AND b.lifted_at IS NULL))) AS address_free",
         ms("r.received_at"),
         ms("r.due_at"),
         ms("r.extended_until"),
@@ -82,6 +85,7 @@ fn row(r: &PgRow) -> Result<DataRequest, sqlx::Error> {
         activity_hidden_reason: r.try_get("activity_hidden_reason")?,
         restriction_notified_at_ms: r.try_get("rnotified_ms")?,
         restriction_notice_failed: r.try_get("restriction_notice_failed")?,
+        address_free_after_erasure: r.try_get("address_free")?,
         created_by: r.try_get("created_by")?,
     })
 }
@@ -116,7 +120,13 @@ impl PgAdminRepo {
             "WITH held AS ( \
                SELECT hold_id FROM messages WHERE author_id = $1 AND hold_id IS NOT NULL \
                UNION SELECT hold_id FROM attachments WHERE uploader_id = $1 AND hold_id IS NOT NULL \
-               UNION SELECT hold_id FROM status_rings WHERE author_id = $1 AND hold_id IS NOT NULL) \
+               UNION SELECT hold_id FROM status_rings WHERE author_id = $1 AND hold_id IS NOT NULL \
+               UNION SELECT r.hold_id FROM moderation_hold_rows r JOIN messages m \
+                 ON r.kind = 'messages' AND r.row_id = m.id WHERE m.author_id = $1 \
+               UNION SELECT r.hold_id FROM moderation_hold_rows r JOIN attachments a \
+                 ON r.kind = 'attachments' AND r.row_id = a.id WHERE a.uploader_id = $1 \
+               UNION SELECT r.hold_id FROM moderation_hold_rows r JOIN status_rings s \
+                 ON r.kind = 'status_rings' AND r.row_id = s.id WHERE s.author_id = $1) \
              UPDATE moderation_holds h SET \
                erasure_request_id = COALESCE(h.erasure_request_id, $2), \
                erasure_flagged_at = COALESCE(h.erasure_flagged_at, now()) \
@@ -527,10 +537,16 @@ impl DataRequestRepository for PgAdminRepo {
             held_rows,
             ..ErasureReport::default()
         };
-        match account_deletion::delete_account_in(&mut tx, r.account_id, self.next_id())
+        // D-1104: staff erase a suspended, deactivated or banned account too.
+        let by = account_deletion::DeletedBy::Staff {
+            actor_id: audit.actor_id,
+            ban_id: self.next_id(),
+        };
+        let erased = account_deletion::delete_account_in(&mut tx, r.account_id, self.next_id(), by)
             .await
-            .map_err(|e| AdminError::Storage(e.to_string()))?
-        {
+            .map_err(|e| AdminError::Storage(e.to_string()))?;
+        // Whether the archived address will block a new registration (D-1104); the outcome says which.
+        let address_verified = match erased {
             Ok(d) => {
                 report.guilds_left = d.guilds_left;
                 report.friends = d.friends;
@@ -542,9 +558,10 @@ impl DataRequestRepository for PgAdminRepo {
                 report.profile_media_keys = d.profile_media_keys;
                 report.mounts_erased = d.mounts_erased;
                 report.bridge_deletions_queued = d.bridge_deletions_queued;
+                d.email_verified
             }
             Err(Blocked::NotActive) => {
-                // Deleted by its owner in the meantime, or never active: finish the request only
+                // Deleted by its owner in the meantime, or no such account: finish the request only
                 // when the account really is deleted.
                 let state: Option<String> =
                     sqlx::query_scalar("SELECT state::text FROM accounts WHERE id = $1")
@@ -553,11 +570,17 @@ impl DataRequestRepository for PgAdminRepo {
                         .await
                         .map_err(db)?;
                 if state.as_deref() != Some("deleted") {
-                    return Err(AdminError::Conflict(
-                        "The account is not active, so there is nothing to erase".into(),
-                    ));
+                    return Err(AdminError::Conflict("There is no account to erase".into()));
                 }
                 report.already_deleted = true;
+                sqlx::query_scalar(
+                    "SELECT email_verified FROM deleted_accounts WHERE account_id = $1",
+                )
+                .bind(r.account_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?
+                .unwrap_or(false)
             }
             Err(Blocked::OwnsGuilds(g)) => {
                 return Err(AdminError::Conflict(format!(
@@ -575,7 +598,7 @@ impl DataRequestRepository for PgAdminRepo {
                     "The account is the platform Owner".into(),
                 ));
             }
-        }
+        };
         // N-06: the member also asked for their messages. Queued after the account is erased, so a
         // blocked erasure leaves everything as it was; the job finds the messages by author id.
         if opts.delete_messages {
@@ -606,7 +629,15 @@ impl DataRequestRepository for PgAdminRepo {
             self.flag_held_holds_in(&mut tx, r.account_id, id, audit.actor_id, &mut report)
                 .await?;
         }
-        let outcome = erasure_outcome(&report, opts.invoice_years);
+        let address_note = if address_verified {
+            "The archived email address is also used to refuse a new registration while a ban is in force."
+        } else {
+            "The email address was never verified, so it does not refuse a new registration, even while a ban is in force."
+        };
+        let outcome = format!(
+            "{} {address_note}",
+            erasure_outcome(&report, opts.invoice_years)
+        );
         let done = sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE data_requests SET state = 'completed', outcome = $2, retained = $3, completed_at = {} \
              WHERE id = $1 AND state = 'verified'",

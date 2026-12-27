@@ -7,6 +7,7 @@
 //! * [`gateway_handler`] / [`routes`] adapt it to an axum WebSocket upgrade.
 //! * [`Authenticator`] and [`GuildDirectory`] decouple it from auth and the DB.
 
+mod channel_sync;
 pub mod compress;
 pub mod conn;
 pub mod guest;
@@ -37,8 +38,8 @@ pub use hub::{Gateway, GatewayConfig, LARGE_THRESHOLD_DEFAULT, LARGE_THRESHOLD_M
 pub use protocol::{Identify, Payload, PresenceUpdate, Resume, close, intents, op};
 pub use session::SessionHandle;
 pub use traits::{
-    AuthError, AuthedUser, Authenticator, GuildDirectory, MemberRequest, OpHandler,
-    RequestedMembers,
+    AuthError, AuthedUser, Authenticator, ChannelView, ChannelViews, GuildDirectory, MemberRequest,
+    OpHandler, RequestedMembers,
 };
 pub use voice::{
     JoinDenied, ModAction, ModError, ModOutcome, ModPatch, VoiceChannelInfo, VoiceChannelKind,

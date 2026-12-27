@@ -1,7 +1,7 @@
 name: Media pipeline (real ffmpeg)
 
 # RDY-MED-003, 004, 005. Runs the whole Cinema and Live TV media path with a real ffmpeg on the runner:
-# a lavfi source (video, two audio tracks, one subtitle) is uploaded as the Owner, probed by the server, turned
+# a lavfi source (video, two audio tracks, one subtitle) is uploaded as the Owner, probed, turned
 # into a review proxy and an HLS ladder by a real `sr-transcoder` worker (CPU path) over the Worker API, played
 # back and checked with ffprobe; then the slate, a scheduled channel with the slate around the episode, a
 # re-transcode, the Patron download, and the resilience scenarios (corrupt source, two workers, a killed worker).
@@ -23,6 +23,9 @@ on:
       - "crates/sr-cli/src/tv.rs"
       - "deploy/scripts/media-*"
       - "deploy/compose/**"
+      - "deploy/docker/**"
+      - "crates/sr-db/src/media_repo/**"
+      - "crates/sr-server/src/media_jobs.rs"
       - ".github/workflows/media.yml"
 
 concurrency:
@@ -53,6 +56,9 @@ jobs:
     # 24.04 ships ffmpeg 6.1, which the transcoder's arguments assume (-fps_mode needs 5.1 or newer).
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # This job runs the plain binaries with the server probing in-process; `images` covers the worker probe.
+    env:
+      SR_FFPROBE: ffprobe
     steps:
       - uses: actions/checkout@v4
 
@@ -149,3 +155,87 @@ jobs:
             ${{ runner.temp }}/media-smoke/*.m3u8
           if-no-files-found: ignore
           retention-days: 7
+
+  # D-1074: the built server image has no ffprobe, so one video goes through the built server and CPU worker
+  # images, and the worker must be the one that probed it.
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg (the driver makes and checks the video; the images bring their own)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build the server and transcoder images
+        run: |
+          docker buildx build --load -f deploy/docker/server.Dockerfile -t sideroom-server:ci .
+          docker buildx build --load -f deploy/docker/transcoder-cpu.Dockerfile -t sideroom-transcoder:ci .
+
+      - name: Start Postgres and Garage
+        run: |
+          docker compose -f deploy/compose/dev.yml up -d --wait postgres
+          docker compose -f deploy/compose/dev.yml up -d garage
+          ./deploy/compose/garage/bootstrap.sh
+
+      - name: Export the dev Garage credentials and a server secret to later steps
+        run: |
+          set -a; . deploy/compose/.env.example; set +a
+          {
+            echo "SR_TEST_S3_BUCKET=$GARAGE_BUCKET"
+            echo "SR_TEST_S3_ACCESS_KEY=$GARAGE_ACCESS_KEY"
+            echo "SR_TEST_S3_SECRET_KEY=$GARAGE_SECRET_KEY"
+            echo "SR_STORAGE__ENDPOINT=$SR_TEST_S3_ENDPOINT"
+            echo "SR_STORAGE__REGION=$SR_TEST_S3_REGION"
+            echo "SR_STORAGE__BUCKET=$GARAGE_BUCKET"
+            echo "SR_STORAGE__ACCESS_KEY=$GARAGE_ACCESS_KEY"
+            echo "SR_STORAGE__SECRET_KEY=$GARAGE_SECRET_KEY"
+            echo "SR_SERVER__SECRET_KEY=$(openssl rand -hex 32)"
+            echo "SR_SEARCH__DIR=/tmp/sr-search"
+            echo "MEDIA_SMOKE_DIR=$RUNNER_TEMP/media-smoke"
+          } >> "$GITHUB_ENV"
+
+      - name: Create the database, migrate, bootstrap the Owner, start the server image
+        run: |
+          PGPASSWORD=sideroom_dev psql -h 127.0.0.1 -U sideroom -d postgres -c 'CREATE DATABASE sr_media'
+          env | grep '^SR_' > "$RUNNER_TEMP/server.env"
+          cli() {
+            docker run --rm --network host --env-file "$RUNNER_TEMP/server.env" \
+              --entrypoint /usr/local/bin/sr-cli sideroom-server:ci "$@"
+          }
+          cli migrate
+          cli bootstrap --owner-username owner --owner-email owner@example.test
+          docker run -d --name sr-server --network host --env-file "$RUNNER_TEMP/server.env" sideroom-server:ci
+          timeout 90 bash -c 'until curl -fs http://127.0.0.1:8092/readyz >/dev/null; do sleep 1; done' || {
+            echo "sr-server did not become ready:" >&2
+            docker logs sr-server >&2
+            exit 1
+          }
+
+      - name: One video through the two images
+        run: |
+          mkdir -p "$MEDIA_SMOKE_DIR"
+          cat > "$RUNNER_TEMP/transcoder" <<'WRAPPER'
+          #!/bin/sh
+          exec docker run --rm --init --network host --user "$(id -u):$(id -g)" \
+            -v "$MEDIA_SMOKE_DIR:$MEDIA_SMOKE_DIR" --entrypoint /usr/local/bin/sr-transcoder \
+            sideroom-transcoder:ci "$@"
+          WRAPPER
+          chmod +x "$RUNNER_TEMP/transcoder"
+          SR_TRANSCODER_BIN="$RUNNER_TEMP/transcoder" node deploy/scripts/media-smoke.mjs pipeline
+          probed=$(PGPASSWORD=sideroom_dev psql -h 127.0.0.1 -U sideroom -d sr_media -tAc \
+            "SELECT count(*) FROM transcode_jobs WHERE kind = 'probe' AND state = 'succeeded'")
+          echo "probe jobs run by the worker: $probed"
+          test "$probed" -ge 1
+
+      - name: Server log
+        if: always()
+        run: docker logs --tail 300 sr-server || true

@@ -2,6 +2,7 @@
  * Search box helpers (LNG-SRC-004/005/006): filter suggestions for the token being typed, grouping of hits
  * by channel, sort options and the recent-query history. Pure or tiny-state, so they are unit-tested.
  */
+import { SEARCH_HISTORY_KEY } from './drafts';
 
 export type SearchSort = 'new' | 'old' | 'relevant';
 
@@ -154,13 +155,12 @@ export function groupByChannel<T extends { channel_id: string }>(
   return out;
 }
 
-const HISTORY_KEY = 'sr.lounge.searchHistory';
 const HISTORY_MAX = 10;
 
 export const searchHistory = {
   list(): string[] {
     try {
-      const v: unknown = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '[]');
+      const v: unknown = JSON.parse(localStorage.getItem(SEARCH_HISTORY_KEY) ?? '[]');
       return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
     } catch {
       return [];
@@ -171,7 +171,7 @@ export const searchHistory = {
     if (!q) return this.list();
     const next = [q, ...this.list().filter((x) => x !== q)].slice(0, HISTORY_MAX);
     try {
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
+      localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next));
     } catch {
       /* history is a convenience */
     }
@@ -179,7 +179,7 @@ export const searchHistory = {
   },
   clear() {
     try {
-      localStorage.removeItem(HISTORY_KEY);
+      localStorage.removeItem(SEARCH_HISTORY_KEY);
     } catch {
       /* ignore */
     }

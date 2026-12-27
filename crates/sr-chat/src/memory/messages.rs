@@ -25,6 +25,8 @@ pub struct Data {
     pub channels: HashMap<ChannelId, Channel>,
     pub overwrites: HashMap<ChannelId, Vec<Overwrite>>,
     pub recipients: HashSet<(ChannelId, UserId)>,
+    /// Who joined which thread (tests seed this; private threads gate access on it).
+    pub thread_members: Vec<crate::threads::model::ThreadMember>,
     pub messages: Vec<Message>,
     pub edits: Vec<(MessageId, String)>,
     pub pins: HashMap<MessageId, i64>,
@@ -211,9 +213,21 @@ impl ChannelRepository for MemoryBackend {
             .data()
             .channels
             .values()
-            .filter(|c| c.guild_id == Some(guild))
+            .filter(|c| c.guild_id == Some(guild) && !c.kind.is_thread())
             .cloned()
             .collect())
+    }
+
+    async fn list_guild_threads(&self, guild: GuildId) -> RepoResult<Vec<Channel>> {
+        let mut v: Vec<Channel> = self
+            .data()
+            .channels
+            .values()
+            .filter(|c| c.guild_id == Some(guild) && c.kind.is_thread())
+            .cloned()
+            .collect();
+        v.sort_by_key(|c| c.id);
+        Ok(v)
     }
 
     async fn get_threads(&self, ids: &[ChannelId]) -> RepoResult<Vec<Channel>> {
@@ -267,6 +281,14 @@ impl ChannelRepository for MemoryBackend {
         Ok(s.messages.iter().any(|m| {
             m.hold_id.is_some() && (m.channel_id == id || threads.contains(&m.channel_id))
         }))
+    }
+
+    async fn is_thread_member(&self, channel: ChannelId, user: UserId) -> RepoResult<bool> {
+        Ok(self
+            .data()
+            .thread_members
+            .iter()
+            .any(|m| m.thread_id == channel && m.user_id == user))
     }
 
     async fn is_recipient(&self, channel: ChannelId, user: UserId) -> RepoResult<bool> {

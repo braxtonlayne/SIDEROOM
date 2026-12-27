@@ -40,21 +40,50 @@ The `jobs_processed_total{outcome="failed|dead"}` series names the `kind`. Faile
 
 ## Lost or suspect secret key
 
-`server.secret_key` seals every TOTP secret and every application's interactions signing seed. If it leaked, or you only suspect it, rotate it; ask members to re-enroll TOTP only if a database dump leaked as well (the key alone opens nothing without the database). See BACKUP.md "Secrets rotation" for the backups.
+`server.secret_key` seals every TOTP secret, every application's interactions signing seed, every storage mount's secret key, the Web Push key, the Discord bridge's bot and webhook tokens and the arcade signing seeds. If it leaked, or you only suspect it, rotate it; ask members to re-enroll TOTP only if a database dump leaked as well (the key alone opens nothing without the database). See BACKUP.md "Secrets rotation" for the backups.
 
-This drill is run end to end by `drill_lost_or_suspect_secret_key` in `crates/sr-cli/tests/drills.rs` (Postgres); the commands below are the ones it ran.
+This drill is run by `drill_lost_or_suspect_secret_key` and `rotating_the_secret_key_covers_every_sealed_column` in `crates/sr-cli/tests/drills.rs` (Postgres).
 
-1. Make a new key (64 hex characters, mode 0600 file or `SR_SERVER__SECRET_KEY_FILE`). Put the **old** value in `server.secret_key_previous` (`SR_SERVER__SECRET_KEY_PREVIOUS_FILE`, one key per line) and the new one in `server.secret_key`. Do not restart the server yet.
-2. Re-encrypt everything under the new key:
+1. **Take a backup first** (`backup.sh`, or `sr-cli backup`), and keep a copy of the old key with it.
+2. Make a new key (64 hex characters, mode 0600 file or `SR_SERVER__SECRET_KEY_FILE`). Put the **old** value in `server.secret_key_previous` (`SR_SERVER__SECRET_KEY_PREVIOUS_FILE`, one key per line) and the new one in `server.secret_key`.
+3. **Restart the server** (every server, if you run several) with that configuration. From now on it seals with the new key and still reads what the old one sealed. A server left on the old key would go on sealing with it.
+4. Re-encrypt everything, with the same configuration:
 
    ```
    sr-cli rotate-secret-key
    ```
 
-   Expected: `re-encrypted N TOTP secret(s) under the current key` and `re-encrypted M interactions signing seed(s) under the current key`. If you forgot step 1 the command stops with `re-encrypting TOTP secrets (is the old key still listed in server.secret_key_previous?)` and exit code 1, and changes nothing (one transaction).
-3. Restart the server with the same configuration. Every TOTP secret and signing seed now opens under the new key alone.
-4. Remove the old key from `server.secret_key_previous` and restart again. From then on the old key opens nothing in the database. Running `sr-cli rotate-secret-key` again is harmless.
-5. Keep both keys with the backups made before the rotation: an older dump needs the key that was current when it was made.
+   It must exit 0. It prints how many values were still sealed with a previous key, then one `re-encrypted ... under the current key` line each for TOTP secrets, interactions signing seeds, storage mount secrets, the Web Push key, bridge tokens and arcade signing seeds. The command can be stopped and run again. A value it cannot re-encrypt is named after `not re-encrypted:` by table and id; the others are still done and the exit code is 1. If you forgot to list the old key in step 2, every value is named that way and nothing changes.
+5. **Run it a second time.** It must exit 0 and print `0 value(s) were still sealed with a previous key`. Any other number means something is still sealing with the old key: go back to step 3.
+6. Only now remove the old key from `server.secret_key_previous` and restart again. Keep the old key somewhere safe with the backups made before the rotation: an older dump needs the key that was current when it was made.
+
+### The old key is lost
+
+Everything sealed with it is gone for good: TOTP enrolments, applications' interactions signing seeds, storage mounts' secret keys, the Web Push key, the Discord bridge's tokens and the arcade signing key. The server does not start while the Web Push key cannot be opened. On the Compose route:
+
+```
+cd /opt/sideroom/deploy/compose
+dc="docker compose -f prod.yml --env-file .env.prod"
+sql() { $dc exec -T postgres psql -X -v ON_ERROR_STOP=1 -U sideroom -d sideroom -c "$1"; }
+
+# Needed to start. A new key is made at start; every device's push subscription is void.
+sql 'DELETE FROM push_vapid_key; DELETE FROM push_subscriptions;'
+# Application owners save their interactions endpoint URL again to get a new signing key.
+sql 'UPDATE applications SET interactions_signing_seed_sealed = NULL;'
+# The next `sr-cli arcade sign-code` makes a new signing key.
+sql 'UPDATE arcade_signing_keys SET retired_at = now() WHERE retired_at IS NULL;'
+$dc up -d sr-server
+$dc run --rm --no-deps --entrypoint /usr/local/bin/sr-cli sr-server storage set-instance-mount
+```
+
+Then, as they apply:
+
+- Members turn notifications off and on again on each device.
+- Each member with TOTP: `sr-cli user reset-2fa <user>` (also removes their recovery codes and passkeys), then they enrol again.
+- Owners of their own storage mounts enter the secret key again.
+- Set each Discord bridge up again. `sql 'DELETE FROM bridges;'` removes the unreadable ones, with their channel mappings.
+
+These statements clear every sealed value of their kind, including any already sealed with the new key, so use them only when the old key is really gone.
 
 ## Compromised staff account
 

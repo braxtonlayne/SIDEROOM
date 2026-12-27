@@ -6,8 +6,9 @@
 //!   system user (id 1) through the ordinary message service, so they are real messages with mention rules,
 //!   history and gateway events. The system user joins a server the first time a module speaks there, and needs
 //!   `Send Messages` in the channel like any bot; a role ping works when the role is mentionable.
-//! * A scheduled message is sent as its author through the same service, so slowmode, channel permissions and
-//!   AutoMod are checked at send time.
+//! * A scheduled message is sent as its author through the same service and passes the same checks as a live
+//!   send at send time (D-1054): account state and restriction, DM block, Verification Level, channel
+//!   permissions, slowmode, emoji and AutoMod.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -16,15 +17,19 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sr_admin::SYSTEM_USER_ID;
+use sr_api::auth::AccountRestrictions;
 use sr_api::routes::guilds::backend::GuildBackend;
+use sr_api::routes::messages::deps::{PostRefusal, PosterFacts, PosterStanding};
+use sr_api::routes::messages::error::MsgError;
+use sr_api::routes::messages::rich_create::gate_external_emoji;
 use sr_api::routes::messages::{MessagesDeps, render::event_payload, store::EmojiKey};
-use sr_api::routes::settings::{AutoModGate, MessageCheck};
+use sr_api::routes::settings::{MessageCheck, SettingsDeps};
 use sr_chat::message::{Embed, EmbedField, EmbedFooter, EmbedMedia};
 use sr_chat::message_hooks::MessageHooks;
 use sr_chat::message_rules::AllowedMentions;
 use sr_chat::social::repo::DmRepository;
 use sr_chat::{ChatError, Message, MessageType, SendMessage};
-use sr_core::{ChannelId, GuildId, MessageId, RoleId, UserId};
+use sr_core::{ChannelId, ErrorCode, GuildId, MessageId, RoleId, UserId};
 use sr_db::DbResult;
 use sr_db::jobs::{self, Job};
 use sr_db::runner::{HandlerError, JobRunner};
@@ -34,8 +39,10 @@ use sr_net::SafeClient;
 use sr_userfeat::announcers::PartyAnnouncement;
 use sr_userfeat::features::LEVELING_ID;
 use sr_userfeat::leveling::{pick_xp, roles_between};
-use sr_userfeat::tick::Ticker;
+use sr_userfeat::tick::{SENDER_GONE, Ticker};
 use sr_userfeat::{Card, Poster, SendFailure, UserFeatures};
+
+use crate::graduated_mod::PgRestrictions;
 
 pub const TICK_KIND: &str = "userfeat.tick";
 /// Reserved singleton id of the scheduler job.
@@ -50,8 +57,82 @@ pub struct SystemPoster {
     pool: PgPool,
     messages: Arc<MessagesDeps>,
     guilds: Arc<dyn GuildBackend>,
-    automod: Option<Arc<dyn AutoModGate>>,
+    /// AutoMod and its alert messages.
+    settings: Option<Arc<SettingsDeps>>,
     base_url: String,
+}
+
+/// The account facts behind the Verification Level and unattended sends (D-1054, D-1070).
+pub struct PgPosterStanding(pub PgPool);
+
+#[async_trait]
+impl PosterStanding for PgPosterStanding {
+    async fn facts(&self, user: UserId) -> Result<PosterFacts, String> {
+        let id = raw(user.get());
+        let row: Option<(bool, bool, i64, bool)> = sqlx::query_as(
+            "SELECT a.state = 'active', a.email_verified_at IS NOT NULL, \
+             (extract(epoch from a.created_at) * 1000)::bigint, \
+             EXISTS (SELECT 1 FROM mfa_totp t WHERE t.account_id = a.id AND t.confirmed_at IS NOT NULL) \
+             OR EXISTS (SELECT 1 FROM passkey_credentials p WHERE p.account_id = a.id) \
+             FROM accounts a WHERE a.id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.0)
+        .await
+        .map_err(|e| e.to_string())?;
+        let (active, email_verified, created_at_ms, two_factor) =
+            row.unwrap_or((false, false, 0, false));
+        // The same question the posting routes ask.
+        let restricted = PgRestrictions(self.0.clone())
+            .restricted_from_posting(id)
+            .await?;
+        Ok(PosterFacts {
+            active,
+            restricted,
+            email_verified,
+            created_at_ms,
+            two_factor,
+        })
+    }
+}
+
+/// Why a check of [`MessagesDeps`] ends a scheduled send, or only delays it.
+fn refused(r: PostRefusal) -> SendFailure {
+    match r {
+        PostRefusal::AccountInactive => SendFailure::Permanent(SENDER_GONE.into()),
+        PostRefusal::Restricted => {
+            SendFailure::Permanent("Your account could not post at the time this was due.".into())
+        }
+        // Says nothing about a block.
+        PostRefusal::DmClosed => {
+            SendFailure::Permanent("This message could not be delivered to this person.".into())
+        }
+        PostRefusal::Unavailable(e) => {
+            tracing::warn!(error = %e, "a posting check failed; trying again later");
+            SendFailure::Retry("The server could not check the message.".into())
+        }
+        other => SendFailure::Permanent(other.message().into()),
+    }
+}
+
+/// An API refusal as a send failure: a server fault is tried again, everything else is final.
+fn request_failure(e: MsgError) -> SendFailure {
+    let api = match e {
+        MsgError::Api(api) => api,
+        MsgError::RetryAfter { api, .. } => return SendFailure::Retry(api.message),
+    };
+    match api.code {
+        ErrorCode::SrInternal | ErrorCode::ApiResourceOverloaded => {
+            SendFailure::Retry("The server could not check the message.".into())
+        }
+        ErrorCode::MissingAccess | ErrorCode::MissingPermissions => SendFailure::Permanent(
+            "You no longer have permission to send messages in that channel.".into(),
+        ),
+        ErrorCode::UnknownChannel => {
+            SendFailure::Permanent("That channel no longer exists.".into())
+        }
+        _ => SendFailure::Permanent(api.message),
+    }
 }
 
 fn system() -> UserId {
@@ -152,14 +233,17 @@ impl SystemPoster {
         pool: PgPool,
         messages: Arc<MessagesDeps>,
         guilds: Arc<dyn GuildBackend>,
-        automod: Option<Arc<dyn AutoModGate>>,
+        settings: Option<Arc<SettingsDeps>>,
         public_url: &str,
     ) -> Self {
+        // The message routes hold the same `MessagesDeps`, so this also serves the Verification Level of live
+        // sends.
+        messages.set_poster_standing(Arc::new(PgPosterStanding(pool.clone())));
         Self {
             pool,
             messages,
             guilds,
-            automod,
+            settings,
             base_url: public_url.trim_end_matches('/').to_owned(),
         }
     }
@@ -201,28 +285,53 @@ impl SystemPoster {
         channel: ChannelId,
         req: SendMessage,
     ) -> Result<MessageId, SendFailure> {
+        // The checks are for people, not for the platform's own voice.
+        let person = author != system();
+        if person {
+            self.messages
+                .require_account_may_post(author)
+                .await
+                .map_err(refused)?;
+        }
         let acc = self
             .messages
             .access(author, channel)
             .await
-            .map_err(|e| SendFailure::Permanent(format!("{e:?}")))?;
-        // AutoMod applies to people, not to the platform's own voice.
-        if author != system()
-            && let (Some(gate), Some(guild)) = (&self.automod, acc.channel.guild_id)
-        {
-            let check = MessageCheck {
-                guild,
-                channel,
+            .map_err(request_failure)?;
+        let mut req = req;
+        let mut verdict = None;
+        if person {
+            acc.require_view().map_err(request_failure)?;
+            self.messages
+                .may_post(&acc, author)
+                .await
+                .map_err(refused)?;
+            req.content = gate_external_emoji(
+                &self.messages,
                 author,
-                content: req.content.clone(),
-                ..MessageCheck::default()
-            };
-            if let Ok(v) = gate.evaluate(&check).await
-                && v.block.is_some()
-            {
-                return Err(SendFailure::Permanent(
-                    "The message was blocked by this server's AutoMod rules.".into(),
-                ));
+                acc.channel.guild_id,
+                acc.perms,
+                req.content,
+            )
+            .await
+            .map_err(request_failure)?;
+            if let (Some(s), Some(guild)) = (&self.settings, acc.channel.guild_id) {
+                let check = MessageCheck {
+                    guild,
+                    channel,
+                    author,
+                    content: req.content.clone(),
+                    ..MessageCheck::default()
+                };
+                verdict = self
+                    .messages
+                    .screen_automod(s.as_ref(), Some(s.as_ref()), &check)
+                    .await
+                    .map_err(|_| {
+                        SendFailure::Permanent(
+                            "The message was blocked by this server's AutoMod rules.".into(),
+                        )
+                    })?;
             }
         }
         let plan = self.messages.plan_dm_announce(&acc.channel, author).await;
@@ -244,6 +353,11 @@ impl SystemPoster {
                 data,
             })
             .await;
+        if let (Some(v), Some(guild)) = (&verdict, msg.guild_id) {
+            self.messages
+                .publish_automod_alerts(self.settings.as_deref(), guild, v, Some(msg.id))
+                .await;
+        }
         if !msg.embeds.is_empty() || msg.content.contains("http") {
             self.messages.schedule_unfurl(&msg).await;
         }

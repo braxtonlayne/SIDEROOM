@@ -186,6 +186,8 @@ export const approve = (id: string, reason?: string) =>
   post<SubmissionDetail>(`${R}/submissions/${enc(id)}/approve`, { reason: reason ?? null });
 export const publish = (id: string) =>
   post<SubmissionDetail>(`${R}/submissions/${enc(id)}/publish`);
+export const publishNow = (id: string) =>
+  post<SubmissionDetail>(`${R}/submissions/${enc(id)}/publish-now`);
 
 /** Every message of a Discord-style field error tree (`errors.problems.0._errors[0].message`). */
 export function errorMessages(e: unknown, fallback = 'Something went wrong. Try again.'): string[] {

@@ -84,6 +84,10 @@
 .body:empty {
   display: none;
 }
+/* A dialog with only a description: keep its last line off the footer's border. */
+.body:empty + .footer {
+  margin-top: 16px;
+}
 .footer {
   display: flex;
   flex-wrap: wrap;

@@ -281,6 +281,18 @@ pub async fn create_channel(
     refuse_region(&body.rtc_region)?;
     input.video_quality_mode = body.video_quality_mode;
     input.forum = forum_patch(&body.forum, body.flags)?;
+    input.copy_from = body
+        .copy_from_channel_id
+        .as_deref()
+        .map(|s| id::<ChannelId>("copy_from_channel_id", s))
+        .transpose()?;
+    if input.copy_from.is_some() && room.is_some() {
+        return Err(invalid(
+            "copy_from_channel_id",
+            "BASE_TYPE_INVALID",
+            "A watch party room cannot be a copy.",
+        ));
+    }
     let mut overwrites = Vec::with_capacity(body.permission_overwrites.len());
     for (n, o) in body.permission_overwrites.iter().enumerate() {
         let raw = o.id.as_deref().ok_or_else(|| {
@@ -518,11 +530,15 @@ pub async fn get_channel(
     responses((status = 200, body = ChannelObject), (status = 400, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)),
     security(("authorization" = []), ("session" = []))
 )]
+#[allow(clippy::too_many_arguments)] // axum extractors
 pub async fn modify_channel(
     p: Principal,
     Api(api): Api,
     gate: super::safety::MfaGate,
     MaybeExt(threads): MaybeExt<ThreadsDeps>,
+    MaybeExt(messages): MaybeExt<crate::routes::messages::MessagesDeps>,
+    MaybeExt(automod): MaybeExt<crate::routes::settings::AutoModGateHandle>,
+    MaybeExt(settings): MaybeExt<crate::routes::settings::SettingsDeps>,
     Path(channel_id): Path<String>,
     Json(body): Json<ModifyChannelBody>,
 ) -> ApiResult<Json<ChannelObject>> {
@@ -532,7 +548,38 @@ pub async fn modify_channel(
     if let Some(t) = thread_service(threads.as_ref(), cid).await? {
         thread_gate(&gate, &*api, user, cid).await?;
         let patch = thread_patch(&body)?;
+        // A thread title is text a member posts: the posting checks and AutoMod read a rename too (D-1070).
+        let mut alerts = None;
+        if let (Some(m), Some(gate), Some(name)) = (&messages, &automod, body.name.as_deref()) {
+            use crate::routes::messages::error::MsgError;
+            let refuse = |e: MsgError| match e {
+                MsgError::Api(a) | MsgError::RetryAfter { api: a, .. } => HttpError(a),
+            };
+            let acc = m.access(user, cid).await.map_err(refuse)?;
+            acc.require_view().map_err(refuse)?;
+            m.may_post(&acc, user).await.map_err(|r| refuse(r.into()))?;
+            if let Some(guild) = acc.channel.guild_id {
+                let check = crate::routes::settings::MessageCheck {
+                    guild,
+                    channel: cid,
+                    author: user,
+                    content: name.to_owned(),
+                    ..Default::default()
+                };
+                alerts = m
+                    .screen_automod(gate.0.as_ref(), settings.as_deref(), &check)
+                    .await
+                    .map_err(refuse)?
+                    .map(|verdict| (guild, verdict));
+            }
+        }
         let obj = t.modify(user, cid, patch).await.map_err(ce)?;
+        if let (Some(m), Some((guild, verdict))) = (&messages, &alerts) {
+            // Not blocked, so the alert names a message: a thread shares its starter message's id.
+            let starter = sr_core::MessageId::new(cid.get());
+            m.publish_automod_alerts(settings.as_deref(), *guild, verdict, Some(starter))
+                .await;
+        }
         return Ok(Json(obj));
     }
     gate.require_channel_perm(

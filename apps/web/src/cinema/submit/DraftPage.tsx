@@ -20,6 +20,7 @@ import { useT, type MessageKey } from '../../i18n';
 import * as rv from '../../review/api';
 import { errorMessages } from '../../review/api';
 import { ArtworkField } from '../../review/ArtworkField';
+import { PublishNowButton } from '../../review/PublishNowButton';
 import { UploadDock } from '../../review/UploadDock';
 import {
   STATE_LABEL,
@@ -325,6 +326,7 @@ export function CinemaDraftPage({ id }: { id: string }) {
             {t('cinema.submit.withdraw')}
           </Button>
         )}
+        <PublishNowButton submission={s} onPublished={put} onFailed={refresh} />
       </div>
       {submit.isError && <Problems messages={errorMessages(submit.error)} />}
       {withdraw.isError && <Problems messages={errorMessages(withdraw.error)} />}
@@ -350,7 +352,7 @@ export function CinemaDraftPage({ id }: { id: string }) {
       <ConfirmDialog
         open={confirm}
         title={t('cinema.submit.withdrawTitle')}
-        description={t('cinema.submit.withdrawDescription')}
+        description={`${t('cinema.submit.withdrawDescription')} ${t('review.withdraw.purged')}`}
         confirmLabel={t('cinema.submit.withdraw')}
         danger
         loading={withdraw.isPending}

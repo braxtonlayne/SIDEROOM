@@ -199,6 +199,10 @@ pub struct InstanceView {
     /// them all). `datachannel`: `sdk.state` and `sdk.input` through the SFU.
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// Who made the working guest links, one entry per link (D-1090). Only these members bridge guests, so a
+    /// client believes a relayed guest message from nobody else.
+    #[serde(default)]
+    pub guest_link_creators: Vec<String>,
 }
 
 /// A running Activity the caller could join now (D-483, D-484): the game, where it is and how many play. Names

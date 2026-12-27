@@ -121,6 +121,7 @@ pub async fn list_audit_log(
     let guild_id: GuildId = id("guild_id", &guild_id)?;
     let acc = deps.guild_access(user, guild_id).await?;
     let mut query = AuditQuery::new(guild_id);
+    query.viewer = Some(user);
     if let Some(u) = &q.user_id {
         query.actor_id = Some(id::<UserId>("user_id", u)?);
     }
@@ -221,12 +222,29 @@ mod tests {
     }
 }
 
+/// Whether the entry names a moderation case (a case outcome, or an action taken from one).
+fn names_a_case(entry: &AuditEntry) -> bool {
+    entry
+        .options
+        .as_ref()
+        .is_some_and(|o| o.get("case_id").is_some())
+        || entry
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.starts_with("case:"))
+}
+
 /// An audit observer that announces each stored entry on the bus as
 /// `GUILD_AUDIT_LOG_ENTRY_CREATE` (the gateway delivers it only to members with
 /// `VIEW_AUDIT_LOG`). Install it on every `SettingsService` that records audit
 /// entries. The publish runs on a spawned task so recording never waits on it.
+/// An entry that names a case is not published: the gateway filters by permission only, so it would reach
+/// a moderator the case is about (D-1063). Readers get it from the log route, which leaves theirs out.
 pub fn bus_audit_observer(bus: std::sync::Arc<dyn sr_events::EventBus>) -> AuditObserver {
     std::sync::Arc::new(move |entry: &AuditEntry| {
+        if names_a_case(entry) {
+            return;
+        }
         let guild = entry.guild_id;
         let mut payload = serde_json::to_value(AuditEntryObject::of(entry)).unwrap_or_default();
         if let Some(o) = payload.as_object_mut() {
@@ -265,6 +283,18 @@ mod observer_tests {
             1_000,
         )
         .unwrap();
+        // An entry that names a case is stored but never pushed (D-1063): the first event is the other one.
+        let tagged = AuditEntry::new(
+            8,
+            GuildId::new(1),
+            UserId::new(2),
+            AuditAction::MemberUpdate,
+            Some(5),
+            Some("case:7"),
+            1_000,
+        )
+        .unwrap();
+        observe(&tagged);
         observe(&entry);
         let ev = tokio::time::timeout(std::time::Duration::from_secs(2), s.next())
             .await

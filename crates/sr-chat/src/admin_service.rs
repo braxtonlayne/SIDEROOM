@@ -362,6 +362,11 @@ impl<R: ChatRepository + GuildAdminRepository> ChatService<R> {
     }
 
     /// Bulk position/parent update (`PATCH /guilds/{id}/channels`).
+    ///
+    /// D-1057: an entry that changes something needs what editing that one channel needs, `MANAGE_CHANNELS`
+    /// there with its overwrites applied (which includes seeing it), and `lock_permissions` is honoured only
+    /// with `MANAGE_ROLES` there. One refused entry refuses the whole request before anything is written;
+    /// entries that change nothing are ignored.
     pub async fn reorder_channels(
         &self,
         actor: UserId,
@@ -370,15 +375,44 @@ impl<R: ChatRepository + GuildAdminRepository> ChatService<R> {
     ) -> ChatResult<Vec<ChannelWithOverwrites>> {
         let c = self.ctx(actor, id).await?;
         let all = self.repo.list_guild_channels(id).await?;
-        let changed = plan_channel_moves(&c.actor, id, &all, &moves)?;
+        let planned = plan_channel_moves(&c.actor, id, &all, &moves)?;
+        let mut changed = Vec::new();
+        let mut to_sync: Vec<ChannelId> = Vec::new();
+        for ch in planned {
+            let moved = all
+                .iter()
+                .find(|b| b.id == ch.id)
+                .is_none_or(|b| b.position != ch.position || b.parent_id != ch.parent_id);
+            let lock = moves
+                .iter()
+                .any(|(cid, m)| *cid == ch.id && m.lock_permissions);
+            let unsynced = match ch.parent_id {
+                Some(parent) if lock => !channel_rules::is_synced(
+                    &self.repo.get_overwrites(ch.id).await?,
+                    &self.repo.get_overwrites(parent).await?,
+                ),
+                _ => false,
+            };
+            if !moved && !unsynced {
+                continue;
+            }
+            let perms = self.access(actor, ch.id).await?.perms;
+            if !perms.has(Permissions::VIEW_CHANNEL) || !perms.has(Permissions::MANAGE_CHANNELS) {
+                return Err(ChatError::MissingPermissions);
+            }
+            let sync = unsynced && perms.has(Permissions::MANAGE_ROLES);
+            if sync {
+                to_sync.push(ch.id);
+            }
+            if moved || sync {
+                changed.push(ch);
+            }
+        }
         self.check_category_moves(actor, &all, &changed).await?;
         self.repo.update_channel_layout(&changed).await?;
         let mut out = Vec::with_capacity(changed.len());
         for ch in changed {
-            let locked = moves
-                .iter()
-                .any(|(cid, m)| *cid == ch.id && m.lock_permissions);
-            if locked {
+            if to_sync.contains(&ch.id) {
                 self.sync_with_parent(&ch).await?;
             }
             out.push(self.with_overwrites(ch).await?);

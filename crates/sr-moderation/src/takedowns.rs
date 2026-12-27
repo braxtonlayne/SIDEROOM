@@ -14,7 +14,7 @@ use sr_admin::{AccessKind, AuditEntry};
 use sr_core::PlatformPermissions as P;
 
 use crate::error::{ModError, ModResult, conflict, invalid};
-use crate::holds::{HoldRequest, HoldScope, place_hold_in, release_hold_in};
+use crate::holds::{HoldRequest, HoldScope, lock_holds, place_hold_in, release_hold_in};
 use crate::model::{
     CountedNotice, DigestState, ItemKind, ItemState, ItemStatus, NewItem, NewNotice, NoticeDetail,
     NoticeEvent, NoticeState, NoticeSummary, RejectOutcome, StrikeCount, TakedownItem,
@@ -834,6 +834,31 @@ async fn disable_item(
     Ok(prior)
 }
 
+/// Whether another notice still has this item's target disabled (moderation-admin-server-4). That notice then
+/// takes over what there is to put back: it found the item already unavailable, so only the first notice knows
+/// it was published or visible.
+async fn hand_to_other_notice(conn: &mut PgConnection, item: &ItemRow) -> ModResult<bool> {
+    let restore: serde_json::Map<String, Value> = item
+        .prior
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, v)| v.as_bool() == Some(true))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let others = sqlx::query(
+        "UPDATE takedown_items o SET prior = o.prior || $2 FROM takedown_items me \
+         WHERE me.id = $1 AND o.id <> me.id AND o.kind = me.kind AND o.target_id = me.target_id \
+           AND me.kind <> 'storage_object' AND o.state = 'disabled'",
+    )
+    .bind(item.id)
+    .bind(Value::Object(restore))
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    Ok(others > 0)
+}
+
 /// Put an item back the way it was and lift its holds. The blocks of the whole notice are lifted by the caller.
 async fn enable_item(
     conn: &mut PgConnection,
@@ -843,18 +868,21 @@ async fn enable_item(
     reason: &str,
 ) -> ModResult<()> {
     let id = item.target_id;
-    let was_published = item
-        .prior
-        .get("published")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let elsewhere = hand_to_other_notice(conn, item).await?;
+    let was_published = !elsewhere
+        && item
+            .prior
+            .get("published")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
     match item.kind {
         ItemKind::Message => {
-            if item
-                .prior
-                .get("was_visible")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
+            if !elsewhere
+                && item
+                    .prior
+                    .get("was_visible")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
             {
                 let channel: Option<i64> = sqlx::query_scalar(
                     "UPDATE messages SET visibility = 'visible', deleted_at = NULL, purge_after = NULL \
@@ -1254,6 +1282,7 @@ impl Moderation {
     async fn detail_in(
         &self,
         conn: &mut PgConnection,
+        viewer: i64,
         id: i64,
         now: i64,
     ) -> ModResult<NoticeDetail> {
@@ -1268,7 +1297,7 @@ impl Moderation {
         let events = events_of(conn, id).await?;
         let policy = self.policy().await;
         let strikes = strike_counts(conn, id, &policy, now).await?;
-        Ok(NoticeDetail {
+        let mut detail = NoticeDetail {
             summary: n.summary,
             notifier_contact: n.notifier_contact,
             legal_basis: n.legal_basis,
@@ -1283,7 +1312,15 @@ impl Moderation {
             items,
             events,
             strikes,
-        })
+        };
+        // D-1063: a notice about the reader hides the case link and who complained.
+        if !crate::self_cases::own_notices(conn, viewer, &[id])
+            .await?
+            .is_empty()
+        {
+            crate::self_cases::redact_detail(&mut detail);
+        }
+        Ok(detail)
     }
 
     async fn reload_blocklist(&self) {
@@ -1350,7 +1387,7 @@ impl Moderation {
             json!({ "kind": n.kind.as_str(), "case_id": case_id.to_string() }),
         )
         .await?;
-        let d = self.detail_in(&mut tx, id, now).await?;
+        let d = self.detail_in(&mut tx, who.user_id(), id, now).await?;
         tx.commit().await?;
         Ok(d)
     }
@@ -1372,16 +1409,25 @@ impl Moderation {
             .bind(limit.clamp(1, 500))
             .fetch_all(&self.pool)
             .await?;
-        rows.iter()
+        let mut list = rows
+            .iter()
             .map(|r| notice_from(r, now).map(|n| n.summary))
-            .collect()
+            .collect::<ModResult<Vec<_>>>()?;
+        // D-1063: a row about the reader stays, without its case link and complainant.
+        let ids: Vec<i64> = list.iter().map(|n| n.id).collect();
+        let mut conn = self.pool.acquire().await?;
+        let own = crate::self_cases::own_notices(&mut conn, who.user_id(), &ids).await?;
+        for n in list.iter_mut().filter(|n| own.contains(&n.id)) {
+            crate::self_cases::redact_summary(n);
+        }
+        Ok(list)
     }
 
     pub async fn get_notice(&self, who: &Who<'_>, id: i64) -> ModResult<NoticeDetail> {
         Self::tk_staff(who)?;
         // Reading a notice shows a third party's contact details and text: it is logged (SEC-AUD-084).
         let mut tx = self.pool.begin().await?;
-        let detail = self.detail_in(&mut tx, id, now_ms()).await?;
+        let detail = self.detail_in(&mut tx, who.user_id(), id, now_ms()).await?;
         log_staff(
             &mut tx,
             who,
@@ -1488,7 +1534,9 @@ impl Moderation {
             json!({ "kind": item.kind.as_str(), "target_id": item.id.to_string() }),
         )
         .await?;
-        let d = self.detail_in(&mut tx, notice_id, now).await?;
+        let d = self
+            .detail_in(&mut tx, who.user_id(), notice_id, now)
+            .await?;
         tx.commit().await?;
         Ok(d)
     }
@@ -1545,7 +1593,9 @@ impl Moderation {
             json!({ "item_id": item_id.to_string() }),
         )
         .await?;
-        let d = self.detail_in(&mut tx, notice_id, now).await?;
+        let d = self
+            .detail_in(&mut tx, who.user_id(), notice_id, now)
+            .await?;
         tx.commit().await?;
         Ok(d)
     }
@@ -1563,6 +1613,7 @@ impl Moderation {
         let reason = rules::reason(reason)?;
         let now = now_ms();
         let mut tx = self.pool.begin().await?;
+        lock_holds(&mut tx).await?;
         let n = lock_notice(&mut tx, id, now).await?;
         if n.summary.state != NoticeState::Triage {
             return Err(conflict("Only a notice in triage can be held"));
@@ -1596,7 +1647,7 @@ impl Moderation {
             json!({ "items": held }),
         )
         .await?;
-        let d = self.detail_in(&mut tx, id, now).await?;
+        let d = self.detail_in(&mut tx, who.user_id(), id, now).await?;
         tx.commit().await?;
         Ok(d)
     }
@@ -1614,6 +1665,7 @@ impl Moderation {
         let reason = rules::reason(reason)?;
         let now = now_ms();
         let mut tx = self.pool.begin().await?;
+        lock_holds(&mut tx).await?;
         let n = lock_notice(&mut tx, id, now).await?;
         let rows = item_rows(&mut tx, id).await?;
         let mut missing: Vec<&str> = missing_parts(
@@ -1684,6 +1736,7 @@ impl Moderation {
         let policy = self.policy().await;
         let now = now_ms();
         let mut tx = self.pool.begin().await?;
+        lock_holds(&mut tx).await?;
         let n = lock_notice(&mut tx, id, now).await?;
         if n.summary.state != NoticeState::Triage {
             return Err(conflict(
@@ -1963,7 +2016,7 @@ impl Moderation {
             json!({ "restore_after_ms": restore_after }),
         )
         .await?;
-        let d = self.detail_in(&mut tx, id, now).await?;
+        let d = self.detail_in(&mut tx, who.user_id(), id, now).await?;
         tx.commit().await?;
         Ok(d)
     }
@@ -2023,7 +2076,7 @@ impl Moderation {
             json!({ "noted": noted }),
         )
         .await?;
-        let d = self.detail_in(&mut tx, id, now).await?;
+        let d = self.detail_in(&mut tx, who.user_id(), id, now).await?;
         tx.commit().await?;
         Ok(d)
     }
@@ -2152,6 +2205,7 @@ impl Moderation {
         let reason = rules::reason(reason)?;
         let now = now_ms();
         let mut tx = self.pool.begin().await?;
+        lock_holds(&mut tx).await?;
         let n = lock_notice(&mut tx, id, now).await?;
         self.restore_in(
             &mut tx,
@@ -2177,7 +2231,7 @@ impl Moderation {
         )
         .await?;
         let items = items_of(&mut tx, id).await?;
-        let d = self.detail_in(&mut tx, id, now).await?;
+        let d = self.detail_in(&mut tx, who.user_id(), id, now).await?;
         tx.commit().await?;
         self.reload_blocklist().await;
         let reference = notice_ref(id);
@@ -2201,6 +2255,7 @@ impl Moderation {
         let mut restored = Vec::new();
         for id in due {
             let mut tx = self.pool.begin().await?;
+            lock_holds(&mut tx).await?;
             let n = lock_notice(&mut tx, id, now_ms).await?;
             if !restore_due(
                 n.summary.state,
@@ -2267,7 +2322,7 @@ impl Moderation {
                 .await?;
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
-            out.push(self.detail_in(&mut tx, id, now).await?);
+            out.push(self.detail_in(&mut tx, who.user_id(), id, now).await?);
         }
         log_staff(
             &mut tx,

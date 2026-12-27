@@ -7,8 +7,9 @@
 //! use, but scoped to the one series of the submission. The service never hands the member's
 //! session publisher rights; the ops act with a *sponsored* actor only after the caller
 //! (the HTTP layer) proved the submission is theirs and still editable, and every call checks
-//! that the chapter belongs to the submission's series. Publishing happens in the kind's
-//! `publish` hook, after a reviewer approved, with the same sponsored actor.
+//! that the chapter is one of the submission's own items (the series is shared: LC-1).
+//! Publishing happens in the kind's `publish` hook, after a reviewer approved, with the same
+//! sponsored actor.
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -54,6 +55,11 @@ fn sponsor(user_id: i64) -> Actor {
 fn series_of(s: &Submission) -> ReviewResult<i64> {
     s.ref_id
         .ok_or_else(|| ReviewError::Storage("the submission has no series".into()))
+}
+
+/// Whether the chapter is one of the submission's items.
+fn owns(mine: &[SubmissionItem], chapter: i64) -> bool {
+    mine.iter().any(|i| i.ref_id == chapter)
 }
 
 fn payload_id(p: &Value, key: &str) -> Option<i64> {
@@ -125,12 +131,37 @@ impl LibraryDraftOps {
         Self { svc }
     }
 
-    async fn own_chapter(&self, s: &Submission, chapter: i64) -> ReviewResult<ChapterRecord> {
+    /// A chapter of the submission: in its series AND one of its items (`mine`). The series alone
+    /// says nothing about whose chapter it is: other members add chapters to the same series
+    /// (LC-1), and the answer for theirs is the same as for one that does not exist.
+    async fn own_chapter(
+        &self,
+        s: &Submission,
+        mine: &[SubmissionItem],
+        chapter: i64,
+    ) -> ReviewResult<ChapterRecord> {
         let series = series_of(s)?;
         match self.svc.repo.get_chapter(chapter, None).await? {
-            Some(c) if c.series_id == series => Ok(c),
+            Some(c) if c.series_id == series && owns(mine, chapter) => Ok(c),
             _ => Err(ReviewError::NotFound("chapter")),
         }
+    }
+
+    /// The series of a `library.series` submission may still be written only while unpublished.
+    async fn draft_series(&self, s: &Submission, user: i64) -> ReviewResult<i64> {
+        let series = series_of(s)?;
+        if self
+            .svc
+            .admin_series(sponsor(user), series)
+            .await?
+            .series
+            .published
+        {
+            return Err(ReviewError::Conflict(
+                "a published series cannot be edited here".into(),
+            ));
+        }
+        Ok(series)
     }
 
     /// Edit the metadata of the draft series (`library.series` only; an existing series is
@@ -147,10 +178,8 @@ impl LibraryDraftOps {
             ));
         }
         input.cover_key = None;
-        Ok(self
-            .svc
-            .update_series(sponsor(user), series_of(s)?, input)
-            .await?)
+        let series = self.draft_series(s, user).await?;
+        Ok(self.svc.update_series(sponsor(user), series, input).await?)
     }
 
     /// Set the cover of the draft series from an image the member uploaded (G-78): one JPEG or
@@ -189,7 +218,7 @@ impl LibraryDraftOps {
             .as_ref()
             .map(|i| i.storage.clone())
             .ok_or_else(|| ReviewError::Conflict("uploads are not available".into()))?;
-        let series = series_of(s)?;
+        let series = self.draft_series(s, user).await?;
         let key = format!(
             "library/{series}/cover-{}.{}",
             (self.svc.ids)(),
@@ -241,10 +270,11 @@ impl LibraryDraftOps {
         &self,
         s: &Submission,
         user: i64,
+        mine: &[SubmissionItem],
         chapter: i64,
         mut input: ChapterInput,
     ) -> ReviewResult<Chapter> {
-        let c = self.own_chapter(s, chapter).await?;
+        let c = self.own_chapter(s, mine, chapter).await?;
         if c.published {
             return Err(ReviewError::Conflict(
                 "a published chapter cannot be edited here".into(),
@@ -267,9 +297,10 @@ impl LibraryDraftOps {
         &self,
         s: &Submission,
         user: i64,
+        mine: &[SubmissionItem],
         chapter: i64,
     ) -> ReviewResult<()> {
-        let c = self.own_chapter(s, chapter).await?;
+        let c = self.own_chapter(s, mine, chapter).await?;
         if c.published {
             return Err(ReviewError::Conflict(
                 "a published chapter cannot be deleted here".into(),
@@ -282,10 +313,11 @@ impl LibraryDraftOps {
         &self,
         s: &Submission,
         user: i64,
+        mine: &[SubmissionItem],
         chapter: i64,
         req: UploadRequest,
     ) -> ReviewResult<UploadSlot> {
-        let c = self.own_chapter(s, chapter).await?;
+        let c = self.own_chapter(s, mine, chapter).await?;
         if c.published {
             return Err(ReviewError::Conflict(
                 "a published chapter cannot be re-uploaded here".into(),
@@ -294,22 +326,48 @@ impl LibraryDraftOps {
         Ok(self.svc.begin_upload(sponsor(user), chapter, req).await?)
     }
 
-    async fn own_upload(&self, s: &Submission, user: i64, upload: i64) -> ReviewResult<Upload> {
+    /// An upload of one of the submission's own chapters.
+    async fn own_upload(
+        &self,
+        s: &Submission,
+        user: i64,
+        mine: &[SubmissionItem],
+        upload: i64,
+    ) -> ReviewResult<Upload> {
         let u = self.svc.upload_status(sponsor(user), upload).await?;
-        if Some(u.series_id) == s.ref_id {
+        if Some(u.series_id) == s.ref_id && owns(mine, u.chapter_id) {
             Ok(u)
         } else {
             Err(ReviewError::NotFound("upload"))
         }
     }
 
+    /// [`Self::own_upload`] for a call that changes what the chapter holds: not once it is
+    /// published (staff may publish a chapter while its submission is still a draft).
+    async fn writable_upload(
+        &self,
+        s: &Submission,
+        user: i64,
+        mine: &[SubmissionItem],
+        upload: i64,
+    ) -> ReviewResult<()> {
+        let u = self.own_upload(s, user, mine, upload).await?;
+        if self.own_chapter(s, mine, u.chapter_id).await?.published {
+            return Err(ReviewError::Conflict(
+                "a published chapter cannot be re-uploaded here".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn complete_upload(
         &self,
         s: &Submission,
         user: i64,
+        mine: &[SubmissionItem],
         upload: i64,
     ) -> ReviewResult<Upload> {
-        self.own_upload(s, user, upload).await?;
+        self.writable_upload(s, user, mine, upload).await?;
         Ok(self.svc.complete_upload(sponsor(user), upload).await?)
     }
 
@@ -317,9 +375,10 @@ impl LibraryDraftOps {
         &self,
         s: &Submission,
         user: i64,
+        mine: &[SubmissionItem],
         upload: i64,
     ) -> ReviewResult<Upload> {
-        self.own_upload(s, user, upload).await
+        self.own_upload(s, user, mine, upload).await
     }
 
     /// Resume a multipart upload: the parts that arrived and URLs for the rest.
@@ -327,9 +386,10 @@ impl LibraryDraftOps {
         &self,
         s: &Submission,
         user: i64,
+        mine: &[SubmissionItem],
         upload: i64,
     ) -> ReviewResult<crate::multipart::UploadParts> {
-        self.own_upload(s, user, upload).await?;
+        self.writable_upload(s, user, mine, upload).await?;
         Ok(self.svc.upload_parts(sponsor(user), upload).await?)
     }
 
@@ -338,9 +398,10 @@ impl LibraryDraftOps {
         &self,
         s: &Submission,
         user: i64,
+        mine: &[SubmissionItem],
         upload: i64,
     ) -> ReviewResult<crate::ingest::inspect::ArchiveReport> {
-        self.own_upload(s, user, upload).await?;
+        self.own_upload(s, user, mine, upload).await?;
         Ok(self.svc.inspect_upload(sponsor(user), upload).await?)
     }
 
@@ -349,9 +410,10 @@ impl LibraryDraftOps {
         &self,
         s: &Submission,
         user: i64,
+        mine: &[SubmissionItem],
         upload: i64,
     ) -> ReviewResult<Upload> {
-        self.own_upload(s, user, upload).await?;
+        self.own_upload(s, user, mine, upload).await?;
         Ok(self.svc.abort_upload(sponsor(user), upload).await?)
     }
 
@@ -359,18 +421,26 @@ impl LibraryDraftOps {
         &self,
         s: &Submission,
         user: i64,
+        mine: &[SubmissionItem],
         chapter: i64,
     ) -> ReviewResult<UploadList> {
-        self.own_chapter(s, chapter).await?;
+        self.own_chapter(s, mine, chapter).await?;
         Ok(self.svc.chapter_uploads(sponsor(user), chapter).await?)
     }
 
-    /// The chapters of the submission's series, drafts included.
-    pub async fn chapters(&self, s: &Submission, user: i64) -> ReviewResult<ChapterList> {
-        Ok(self
+    /// The chapters of the submission (its items), drafts included.
+    pub async fn chapters(
+        &self,
+        s: &Submission,
+        user: i64,
+        mine: &[SubmissionItem],
+    ) -> ReviewResult<ChapterList> {
+        let mut list = self
             .svc
             .admin_chapters(sponsor(user), series_of(s)?, ChapterQuery::default())
-            .await?)
+            .await?;
+        list.chapters.retain(|c| owns(mine, c.id));
+        Ok(list)
     }
 
     /// Signed page URLs of a chapter of the submission, for the submitter or a reviewer.
@@ -378,9 +448,10 @@ impl LibraryDraftOps {
         &self,
         s: &Submission,
         viewer: i64,
+        mine: &[SubmissionItem],
         chapter: i64,
     ) -> ReviewResult<PageManifest> {
-        self.own_chapter(s, chapter).await?;
+        self.own_chapter(s, mine, chapter).await?;
         Ok(self
             .svc
             .admin_page_manifest(sponsor(viewer), chapter)
@@ -547,22 +618,13 @@ impl SubmissionKind for LibraryKind {
         current: &[SubmissionItem],
     ) -> ReviewResult<Vec<NewItem>> {
         let chapters = self.chapters_of(series_of(s)?).await?;
-        let mut out = Vec::new();
-        if self.new_series {
-            for c in &chapters {
-                out.push((c.id, chapter_label(c.number, c.title.as_deref())));
-            }
-        } else {
-            // Only the chapters the member added through this submission, and only the ones
-            // that still exist.
-            for it in current {
-                if let Some(c) = chapters.iter().find(|c| c.id == it.ref_id) {
-                    out.push((c.id, chapter_label(c.number, c.title.as_deref())));
-                }
-            }
-        }
-        Ok(out
-            .into_iter()
+        // Only the chapters added through this submission, and only the ones that still exist.
+        // Never every chapter of the series: that would make another submission's chapters this
+        // one's to read and delete (LC-1).
+        Ok(chapters
+            .iter()
+            .filter(|c| owns(current, c.id))
+            .map(|c| (c.id, chapter_label(c.number, c.title.as_deref())))
             .enumerate()
             .map(|(i, (ref_id, label))| NewItem {
                 ref_id,
@@ -617,16 +679,13 @@ impl SubmissionKind for LibraryKind {
         let series = series_of(s)?;
         let detail = self.svc.admin_series(sponsor(0), series).await?;
         let chapters = self.chapters_of(series).await?;
-        let items = if self.new_series {
-            chapters.iter().collect::<Vec<_>>()
-        } else {
-            // The chapters of this submission: the unpublished ones it registered. Another member's pending
-            // chapters for the same series are theirs, not this submission's (SEC-AUD-034).
-            chapters
-                .iter()
-                .filter(|c| !c.published && mine.iter().any(|i| i.ref_id == c.id))
-                .collect()
-        };
+        // The chapters this submission registered (for new chapters of a live series, only the
+        // unpublished ones). Another member's pending chapters for the same series are theirs, not
+        // this submission's, for both kinds and also once it is published (SEC-AUD-034, LC-1).
+        let items = chapters
+            .iter()
+            .filter(|c| owns(mine, c.id) && (self.new_series || !c.published))
+            .collect::<Vec<_>>();
         Ok(json!({
             "series_id": series.to_string(),
             "new_series": self.new_series,
@@ -691,6 +750,16 @@ impl SubmissionKind for LibraryKind {
             return Ok(());
         }
         for it in items.iter().filter(|i| i.state != ItemState::Published) {
+            // Published content stays, also when staff published the chapter outside this review.
+            if self
+                .svc
+                .repo
+                .get_chapter(it.ref_id, None)
+                .await?
+                .is_some_and(|c| c.published)
+            {
+                continue;
+            }
             match self.svc.delete_chapter(by, it.ref_id).await {
                 Ok(()) | Err(LibraryError::NotFound(_)) => {}
                 Err(e) => return Err(e.into()),

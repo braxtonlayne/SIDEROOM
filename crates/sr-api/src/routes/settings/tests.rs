@@ -2058,6 +2058,43 @@ async fn events_in_a_hidden_voice_channel_are_not_listed_got_or_rsvpable() {
         e.get(&format!("{path}/{xid}"), "bob").await.0,
         StatusCode::OK
     );
+    // Manage Events does not reach an event in a channel he cannot view (P2SET-5).
+    let events_role = RoleId::new(e.guild.get() + 1);
+    {
+        let mut d = e.backend.data();
+        d.roles.push(Role {
+            id: events_role,
+            guild_id: e.guild,
+            name: "events".into(),
+            color: 0,
+            secondary_color: None,
+            tertiary_color: None,
+            hoist: false,
+            position: 2,
+            permissions: Permissions::MANAGE_EVENTS,
+            mentionable: false,
+            managed: false,
+            unicode_emoji: None,
+            icon_key: None,
+        });
+        for m in d.members.iter_mut().filter(|m| m.user_id.get() == BOB) {
+            m.role_ids.push(events_role);
+        }
+    }
+    assert_eq!(
+        e.patch(
+            &format!("{path}/{vid}"),
+            "bob",
+            json!({"name": "Taken over"})
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        e.delete(&format!("{path}/{vid}"), "bob").await.0,
+        StatusCode::NOT_FOUND
+    );
     // Someone who still sees the channel keeps the event.
     let (_, list) = e.get(&path, "owner").await;
     assert_eq!(names(&list), ["Movie night", "Park"]);
@@ -2266,18 +2303,34 @@ async fn onboarding_and_welcome_screen() {
     let url = e.g("/onboarding");
     let role = e.mod_role();
 
+    let form = json!({"enabled": false, "default_channel_ids": [],
+        "prompts": [{"title": "Interests", "single_select": false, "required": true,
+                     "options": [{"title": "Manga", "channel_ids": [e.ch.to_string()],
+                                  "role_ids": [role]}]}]});
+    let manage_roles = |on: bool| {
+        let mut d = e.backend.data();
+        for r in d.roles.iter_mut().filter(|r| r.name == "mods") {
+            r.permissions.set(Permissions::MANAGE_ROLES, on);
+        }
+    };
+
+    // An answer hands its role to whoever picks it, so adding one needs what assigning it needs:
+    // Manage Roles, and a role below the saver's own.
+    for with_manage_roles in [false, true] {
+        manage_roles(with_manage_roles);
+        assert_eq!(
+            e.put(&url, "mod", form.clone()).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    manage_roles(false);
+
     // Disabled onboarding may carry questions; ids are assigned.
-    let (s, o) = e
-        .put(
-            &url,
-            "mod",
-            json!({"enabled": false, "default_channel_ids": [],
-                   "prompts": [{"title": "Interests", "single_select": false, "required": true,
-                                "options": [{"title": "Manga", "channel_ids": [e.ch.to_string()],
-                                             "role_ids": [role]}]}]}),
-        )
-        .await;
+    let (s, o) = e.put(&url, "owner", form.clone()).await;
     assert_eq!(s, StatusCode::OK, "{o}");
+    // A role an answer already grants can be saved again.
+    let (s, again) = e.put(&url, "mod", form).await;
+    assert_eq!(s, StatusCode::OK, "{again}");
     assert!(o["prompts"][0]["id"].is_string());
     assert!(o["prompts"][0]["options"][0]["id"].is_string());
     assert_eq!(o["prompts"][0]["in_onboarding"], true);

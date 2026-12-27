@@ -61,7 +61,8 @@ pub fn email(raw: &str) -> Result<String, &'static str> {
         && !domain.starts_with(['.', '-'])
         && !domain.ends_with(['.', '-'])
         && !domain.contains("..")
-        && !e.contains(['<', '>', ',', ';', '"', '\\']);
+        && !e.contains(['<', '>', ',', ';', '"', '\\'])
+        && !sr_auth::store::is_held_address(&e);
     if ok { Ok(e) } else { err }
 }
 
@@ -170,7 +171,15 @@ mod tests {
     fn emails() {
         assert_eq!(email(" A@B.co ").unwrap(), "a@b.co");
         for bad in [
-            "", "a", "a@b", "@b.co", "a@@b.co", "a b@c.co", "a@b..co", "a@.co",
+            "",
+            "a",
+            "a@b",
+            "@b.co",
+            "a@@b.co",
+            "a b@c.co",
+            "a@b..co",
+            "a@.co",
+            "account.1@held.invalid",
         ] {
             assert!(email(bad).is_err(), "{bad}");
         }

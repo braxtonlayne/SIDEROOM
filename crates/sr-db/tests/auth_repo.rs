@@ -426,58 +426,92 @@ async fn account_identity_edits_enforce_uniqueness_and_email_change_tokens() {
     assert_eq!(store.find_by_id(a).await.unwrap().unwrap().username, fresh);
     assert!(store.username_exists(fresh).await.unwrap());
 
-    // Email change: the token remembers the new address; single use; supersedes.
+    // Email change: the request keeps the new address; single use; supersedes.
     let t = now();
+    let session = uid();
+    let cookie = SessionToken::generate().unwrap();
+    sqlx::query(
+        "INSERT INTO sessions (id, account_id, token_hash, expires_at) \
+         VALUES ($1, $2, $3, now() + interval '1 hour')",
+    )
+    .bind(session)
+    .bind(a)
+    .bind(cookie.hash().as_bytes().as_slice())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let current = store.find_by_id(a).await.unwrap().unwrap();
+    let request = |new_email: &'static str, token: &EmailToken, expires_at: i64| {
+        sr_auth::store::EmailChangeRequest {
+            user_id: a,
+            session_id: session,
+            old_email: &current.email,
+            old_verified: current.email_verified,
+            new_email,
+            hash: token.hash(),
+            expires_at,
+            undo_hash: EmailToken::generate(EmailTokenPurpose::RevertEmailChange)
+                .unwrap()
+                .hash(),
+            undo_expires_at: expires_at,
+        }
+    };
+    let undo = || sr_auth::store::UndoLinks {
+        restore: EmailToken::generate(EmailTokenPurpose::RevertEmailChange)
+            .unwrap()
+            .hash(),
+        cancel: EmailToken::generate(EmailTokenPurpose::CancelEmailChange)
+            .unwrap()
+            .hash(),
+        expires_at: t + 100,
+    };
     let first = EmailToken::generate(EmailTokenPurpose::ChangeEmail).unwrap();
     let second = EmailToken::generate(EmailTokenPurpose::ChangeEmail).unwrap();
-    let new_email = format!("new{}@example.test", uid());
-    store
-        .email_change_put(a, "stale@example.test", &first.hash(), t + 100)
-        .await
-        .unwrap();
-    store
-        .email_change_put(a, &new_email, &second.hash(), t + 100)
-        .await
-        .unwrap();
-    assert_eq!(
-        store.email_change_consume(&first.hash(), t).await.unwrap(),
-        None
-    );
+    let new_email: &'static str = format!("new{}@example.test", uid()).leak();
+    for (address, token) in [("stale@example.test", &first), (new_email, &second)] {
+        assert!(
+            store
+                .email_change_request(&request(address, token, t + 100))
+                .await
+                .unwrap()
+        );
+    }
+    let gone = store.email_change_apply(&first.hash(), t, &undo()).await;
+    assert!(gone.unwrap().is_none());
     // A verify-email token is not a change token.
     let verify = EmailToken::generate(EmailTokenPurpose::VerifyEmail).unwrap();
     store
         .email_token_put(a, EmailTokenPurpose::VerifyEmail, &verify.hash(), t + 100)
         .await
         .unwrap();
-    assert_eq!(
-        store.email_change_consume(&verify.hash(), t).await.unwrap(),
-        None
-    );
-    assert_eq!(
-        store.email_change_consume(&second.hash(), t).await.unwrap(),
-        Some((a, new_email.clone()))
-    );
-    assert_eq!(
-        store.email_change_consume(&second.hash(), t).await.unwrap(),
-        None
-    );
+    let wrong = store.email_change_apply(&verify.hash(), t, &undo()).await;
+    assert!(wrong.unwrap().is_none());
     // Expired.
     let third = EmailToken::generate(EmailTokenPurpose::ChangeEmail).unwrap();
-    store
-        .email_change_put(a, "late@example.test", &third.hash(), t + 10)
-        .await
-        .unwrap();
-    assert_eq!(
+    assert!(
         store
-            .email_change_consume(&third.hash(), t + 11)
+            .email_change_request(&request("late@example.test", &third, t + 10))
             .await
-            .unwrap(),
-        None
+            .unwrap()
     );
+    let late = store
+        .email_change_apply(&third.hash(), t + 11, &undo())
+        .await;
+    assert!(late.unwrap().is_none());
 
-    // Applying it: taken addresses are refused, free ones become verified.
+    // Applying it: taken addresses are refused, free ones become verified, once.
+    let fourth = EmailToken::generate(EmailTokenPurpose::ChangeEmail).unwrap();
+    assert!(
+        store
+            .email_change_request(&request(new_email, &fourth, t + 100))
+            .await
+            .unwrap()
+    );
+    let applied = store.email_change_apply(&fourth.hash(), t, &undo()).await;
+    assert!(!applied.unwrap().unwrap().taken);
+    let again = store.email_change_apply(&fourth.hash(), t, &undo()).await;
+    assert!(again.unwrap().is_none());
     assert!(!store.set_email(a, &b_rec.email).await.unwrap());
-    assert!(store.set_email(a, &new_email).await.unwrap());
     let after = store.find_by_id(a).await.unwrap().unwrap();
     assert_eq!(after.email, new_email);
     assert!(after.email_verified);
@@ -781,4 +815,134 @@ async fn discord_link_and_unlink_are_audited_in_the_same_transaction() {
         .unwrap();
     assert!(unlinked.is_err(), "{unlinked:?}");
     assert!(store.discord_linked(user).await.unwrap(), "still linked");
+}
+
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn sign_ins_are_written_to_the_login_history() {
+    use sr_auth::store::AuthStore;
+    let pool = pool().await;
+    let store = sr_db::auth_store::PgAuthStore::new(pool.clone(), repo(&pool), Arc::new(uid));
+    let a = account(&pool).await;
+    let ip = "2001:db8::7".parse().unwrap();
+    store.record_login(a, Some(ip), true, now()).await.unwrap();
+    store.record_login(a, None, false, now()).await.unwrap();
+    let rows: Vec<(Option<String>, bool)> = sqlx::query_as(
+        "SELECT host(ip), success FROM login_events WHERE account_id = $1 ORDER BY id",
+    )
+    .bind(a)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![(Some("2001:db8::7".to_owned()), true), (None, false)]
+    );
+}
+
+/// A change asked from a live session and confirmed; returns the revert link's token.
+async fn move_address(
+    store: &sr_db::auth_store::PgAuthStore,
+    pool: &PgPool,
+    account: i64,
+    new_email: &str,
+) -> EmailToken {
+    use sr_auth::store::{AuthStore, EmailChangeRequest, UndoLinks};
+    let t = now();
+    let session = uid();
+    let cookie = SessionToken::generate().unwrap();
+    sqlx::query(
+        "INSERT INTO sessions (id, account_id, token_hash, expires_at) \
+         VALUES ($1, $2, $3, now() + interval '1 hour')",
+    )
+    .bind(session)
+    .bind(account)
+    .bind(cookie.hash().as_bytes().as_slice())
+    .execute(pool)
+    .await
+    .unwrap();
+    let change = EmailToken::generate(EmailTokenPurpose::ChangeEmail).unwrap();
+    let asked = EmailToken::generate(EmailTokenPurpose::RevertEmailChange).unwrap();
+    let done = EmailToken::generate(EmailTokenPurpose::RevertEmailChange).unwrap();
+    let old = store.find_by_id(account).await.unwrap().unwrap().email;
+    let request = EmailChangeRequest {
+        user_id: account,
+        session_id: session,
+        old_email: &old,
+        old_verified: true,
+        new_email,
+        hash: change.hash(),
+        expires_at: t + 100,
+        undo_hash: asked.hash(),
+        undo_expires_at: t + 100,
+    };
+    assert!(store.email_change_request(&request).await.unwrap());
+    let undo = UndoLinks {
+        restore: done.hash(),
+        cancel: EmailToken::generate(EmailTokenPurpose::CancelEmailChange)
+            .unwrap()
+            .hash(),
+        expires_at: t + 100,
+    };
+    let applied = store.email_change_apply(&change.hash(), t, &undo).await;
+    assert!(!applied.unwrap().unwrap().taken);
+    done
+}
+
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn a_revert_link_restores_once_and_removes_newer_sign_in_methods() {
+    use sr_auth::store::{AuthStore, EmailRevertOutcome, held_address};
+    let pool = pool().await;
+    let store = sr_db::auth_store::PgAuthStore::new(pool.clone(), repo(&pool), Arc::new(uid));
+    let a = account(&pool).await;
+    let old = store.find_by_id(a).await.unwrap().unwrap().email;
+    let t = now();
+    let taken_over = format!("bad{}@example.test", uid());
+    let first = move_address(&store, &pool, a, &taken_over).await;
+    // Enrolled after the change was asked for.
+    store.totp_put_pending(a, &[7; 20]).await.unwrap();
+    store.totp_confirm(a, 1).await.unwrap();
+    store
+        .link_discord(a, uid(), &format!("d{a}"), t)
+        .await
+        .unwrap();
+    let newer = move_address(&store, &pool, a, &format!("bad{}@example.test", uid())).await;
+
+    let used = store.email_revert(&first.hash(), t).await.unwrap().unwrap();
+    assert!(matches!(
+        used.outcome,
+        EmailRevertOutcome::Restored { ref restored, .. } if *restored == old
+    ));
+    let rec = store.find_by_id(a).await.unwrap().unwrap();
+    assert_eq!(rec.email, old);
+    assert!(rec.email_verified);
+    assert_eq!(rec.password_hash, "!");
+    assert!(store.totp_get(a).await.unwrap().is_none());
+    assert!(!store.discord_linked(a).await.unwrap());
+    assert!(
+        store
+            .email_revert(&first.hash(), t)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .email_revert(&newer.hash(), t)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // The old address now belongs to someone else: the account is left unreachable.
+    let again = move_address(&store, &pool, a, &format!("bad{}@example.test", uid())).await;
+    let other = account(&pool).await;
+    assert!(store.set_email(other, &old).await.unwrap());
+    let used = store.email_revert(&again.hash(), t).await.unwrap().unwrap();
+    assert!(matches!(used.outcome, EmailRevertOutcome::AddressTaken));
+    let rec = store.find_by_id(a).await.unwrap().unwrap();
+    assert_eq!(rec.email, held_address(a));
+    assert!(!rec.email_verified);
+    assert!(store.find_by_email(&rec.email).await.unwrap().is_none());
 }

@@ -156,6 +156,29 @@ describe('app interactions in the Lounge', () => {
     expect(calls.some((c) => c.key.startsWith('DELETE'))).toBe(false);
   });
 
+  it('shows the buttons of a private reply off, with the reason, and sends nothing', async () => {
+    seedLounge({
+      messages: [
+        msg('100', {
+          content: 'sure?',
+          flags: 64,
+          components: [
+            { type: 1, components: [{ type: 2, style: 1, label: 'Confirm', custom_id: 'ok' }] },
+          ],
+        }),
+      ],
+    });
+    at('/channels/g1/c1');
+    const log = await screen.findByRole('log');
+    const button = await within(log).findByRole('button', { name: 'Confirm' });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(
+      'Buttons on private bot replies are not supported yet.',
+    );
+    await userEvent.click(button);
+    expect(lastInteraction()).toBeUndefined();
+  });
+
   it('offers app commands in the picker and runs one through its option form', async () => {
     seedLounge({ messages: [msg('100', { content: 'hi' })], users: { '2': bob } });
     at('/channels/g1/c1');

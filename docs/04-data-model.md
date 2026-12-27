@@ -51,7 +51,7 @@ Unique (provider, provider_user_id) applies **across all accounts, including del
 Standard. Tokens are stored as SHA-256 hashes. Migration 0180 renames `webauthn_credentials` to `passkey_credentials` (`credential_id` unique, `cose_key`, `alg`, `sign_count`, `backup_eligible`, `backup_state`, `aaguid`, `name` 1 to 64 characters, `last_used_at`) and adds `accounts.user_handle` (32 random bytes, the WebAuthn `user.id`, never the account id).
 
 ### `login_events` (migration 0001)
-Login IP history, kept 180 days (doc 09 §1). Visible to staff with `MANAGE_ACCOUNTS`.
+Login IP history, kept 180 days (doc 09 §1). Visible to staff with `MANAGE_ACCOUNTS`. Written on every successful sign-in and on failures for known accounts (wave 116).
 
 ### `accounts.age_confirmed` (migration 0001)
 Nullable boolean beside `age_confirmed_at`. `true`/`false` records the age-gate answer (doc 06 §7); `age_confirmed_at` records the yes.
@@ -90,7 +90,7 @@ One row per server that asked to be listed (migration 0620, D-012): `guild_id` p
 id, guild_id, name, color, secondary_color, tertiary_color (migration 0963; the gradient stops, a tertiary stop needs a secondary one, enforced by a check), icon_key, unicode_emoji, hoist, position, permissions (bigint, Discord bit layout), mentionable, managed, tags jsonb.
 
 ### `channels`
-id, guild_id null (null = DM/group DM), type (Discord enum: 0 text, 1 DM, 2 voice, 3 group DM, 4 category, 5 announcement, 10/11/12 threads, 13 stage, 15 forum, 16 media), name, topic, position, parent_id, nsfw, rate_limit_per_user, bitrate, user_limit, rtc_region, video_quality_mode, default_auto_archive_duration, default_thread_rate_limit, available_tags jsonb, default_reaction_emoji, default_sort_order, default_forum_layout, last_message_id, owner_id (group DM/thread), icon_key (group DM), flags.
+id, guild_id null (null = DM/group DM), type (Discord enum: 0 text, 1 DM, 2 voice, 3 group DM, 4 category, 5 announcement, 10/11/12 threads, 13 stage, 15 forum, 16 media), name, topic, position, parent_id, nsfw, rate_limit_per_user, bitrate, user_limit, rtc_region, video_quality_mode, default_auto_archive_duration, default_thread_rate_limit, available_tags jsonb, default_reaction_emoji, default_sort_order, default_forum_layout, last_message_id, owner_id (group DM/thread), icon_key (group DM), flags. Since migration 3060 the table is `channels_all` with a `deleted_at` column, and `channels` is a view of the live rows; new foreign keys and triggers go on `channels_all` (D-1059).
 
 ### `permission_overwrites`
 (channel_id, target_id) pk, target_type (role/member), allow bigint, deny bigint.
@@ -167,7 +167,7 @@ id, message_id, uploader_id, filename, content_type, size_bytes, width, height, 
 
 `staff_appointments` (account_id, appointed_by, appointed_at, revoked_at, revoked_by, reason, revoke_reason, revoked_reason `left`|`kicked`|`revoked`, migration 0790). Staff status = active appointment **AND** current member of the staff guild (D-130/D-132). `appointment_delegations` (who may appoint). `staff_access_log` (append-only and hash-chained, migration 0130: seq (contiguous from 1), at_us, actor_id, kind `admin_action`|`read`|`private_read`|`denied`, action, target_kind, target_id, reason (required for `private_read`), ip, detail, prev_hash, hash). `audit_log_entries` (guild-scoped, Discord-compatible) + `platform_audit_log` (platform-scoped).
 
-`moderation_holds` (id, reason, created_by, case_ref). Phase 7 expands these into cases and reports.
+`moderation_holds` (id, reason, created_by, case_ref). Phase 7 expands these into cases and reports. `moderation_hold_rows` (migration 3061) records every row each hold covers, so releasing one hold leaves what another still needs.
 
 ## 8. Libraries (shared)
 
@@ -243,10 +243,10 @@ The sections above are the original logical model plus "as built" notes up to ab
 | Area | Tables | Migration | Read |
 |---|---|---|---|
 | Platform settings | `platform_settings`, `feature_state`, `entrance_copy` | 0003, 0680, 0843 | doc 11, doc 09 |
-| Trusted devices and account hygiene | `trusted_devices`, `account_known_devices`, `account_delete_requests`, `deleted_accounts`, `data_exports`, `age_gate_resets` | 0043, 0880, 0131, 0660, 1140 | doc 09 |
+| Trusted devices and account hygiene | `trusted_devices`, `account_known_devices`, `account_delete_requests`, `deleted_accounts` (`email_verified`, migration 3070), `data_exports`, `age_gate_resets` | 0043, 0880, 0131, 0660, 1140, 3070 | doc 09 |
 | Staff and abuse signals | `staff_role_templates`, `staff_appointment_offers`, `staff_alerts`, `platform_announcements`, `person_bans`, `suspicion_events`, `evasion_signals`, `csp_report_counters` | 0130, 0131, 0650, 1150, 1230 | doc 07 |
 | Servers (built names) | `guild_bans`, `guild_invites`, `guild_onboarding`, `guild_welcome_screens`, `guild_insights_daily`, `guild_insights_channel_daily`, `guild_guides`, `guild_application_forms`, `guild_applications`, `guild_appearance`, `guild_pack_items`, `guild_sticker_settings`, `group_dm_invites`, `dm_channels` | 0010, 0011, 0030, 0036, 0632, 0633, 0634, 0796, 1060, 1080 | doc 06, lounge-chat |
-| Notifications and push | `notification_settings`, `channel_notification_overrides`, `user_connections`, `user_presence_prefs`, `push_subscriptions`, `push_vapid_key` | 0022, 0023, 0670 | LNG-NTF |
+| Notifications and push | `notification_settings`, `channel_notification_overrides`, `user_connections`, `user_presence_prefs`, `push_subscriptions` (`session_id`: each row belongs to a browser session, migration 3071), `push_vapid_key` | 0022, 0023, 0670, 3071 | LNG-NTF |
 | Feature modules | `scheduled_messages`, `message_bookmarks`, `user_birthdays`, `birthday_announcements`, `member_xp`, `rss_feeds`, `poll_templates`, `suggestions`, `tickets`, `feature_cursors`, `message_self_deletes`, `automod_alerts` | 0760, 0966, 1102 | inventory 09 |
 | Cinema social, media, downloads | `cinema_progress`, `cinema_watching`, `cinema_lists`, `cinema_ratings`, `cinema_reviews`, `cinema_comments`, `cinema_reports`, `video_renditions`, `video_audio_tracks`, `video_subtitle_tracks`, `worker_tokens`, `transcode_workers`, `transcode_uploads`, `cinema_downloads`, `cinema_media_gc`, `cinema_submission_uploads` | 0400 to 0403, 0420 to 0423, 1240, 2890 | cinema-media |
 | Live TV | `tv_channels`, `tv_blocks`, `tv_reminders`, `tv_schedule_slots`, `tv_guide_imports`, `tv_favorites` | 0460, 0461, 0780, 1000 | cinema-live-tv |
@@ -259,7 +259,7 @@ The sections above are the original logical model plus "as built" notes up to ab
 | Storage mounts and shelves (BYOS) | `storage_mounts`, `storage_mount_shares`, `guild_storage_grants`, `storage_mount_uploads`, `storage_mount_part_notes`, `storage_mount_attachments`, `storage_objects`, `storage_index_runs`, `storage_object_transcodes`, `storage_figures`, `attachment_multipart`; wave 41: `shelf_objects`, `shelf_grants`, `shelf_delist_strikes` | 1350, 1400, 1410, 1440, 1441, 1450, 1501, 1030, 2020 | D-393, D-394, D-401, D-402 |
 | Music | `music_tracks`, `music_playlists`, `music_playlist_items`, `music_favorites`, `music_recent`, `jukebox_sessions`, `jukebox_queue`, `jukebox_votes`, `jukebox_listeners`, `listening_rooms` | 1450, 1550, 1570, 1580 | MUS-* |
 | Utility drawer | `fx_rates`, `fx_fetch_state`, `scratch_notes` (ciphertext only), `loot_tables`, `tool_rooms`, `invite_cards`, `invite_card_claims` | 1620, 1630, 1660, 1670, 2320 | UTL-* |
-| Profiles | `profile_privacy`, `scrapbook_targets`, `scrapbook_entries`, `scrapbook_objects`, `scrapbook_removals`, `status_rings`, `status_ring_guilds`, `status_ring_views`, `status_ring_posts`, `profile_vouches` | 1680, 1690, 1710, 2130 | PRF-*, D-382, D-425 |
+| Profiles | `profile_privacy`, `scrapbook_targets`, `scrapbook_entries`, `scrapbook_objects`, `scrapbook_removals`, `scrapbook_removed` (server id, message id and a time only), `status_rings`, `status_ring_guilds`, `status_ring_views`, `status_ring_posts`, `profile_vouches` | 1680, 1690, 1710, 2130, 3100 | PRF-*, D-382, D-425 |
 | Discord bridge | `bridges`, `bridge_channel_maps`, `bridge_message_map`, `bridge_outbox`, `bridge_members`, `bridge_reactions`, `bridge_role_maps`, `bridge_sync_ops`, `bridge_sync_plans`, `bridge_conflicts` and others | 1720 to 1754 | BRG-*, D-386, D-391 |
 | Invite controls | `invite_inactive_roots`, `invite_prune_runs` | 1890 | OPS-INV-001 |
 | Moderation and compliance | `moderation_cases`, `moderation_reports`, `moderation_case_evidence`, `moderation_case_notes`, `moderation_case_events`, `moderation_appeals`, `takedown_notices`, `takedown_items`, `takedown_events`, `takedown_strike_reviews`, `blocked_objects`, `data_requests`; wave 44-A: `account_activity`, `moderation_subtree_cases`, `moderation_subtree_nodes`, `member_restrictions`, `moderation_requests`, `moderation_notices` | 1090, 1100, 1120, 2120 | moderation-compliance, D-395, D-420 to D-424 |

@@ -2,7 +2,7 @@
 //! No database dependency; generic over [`ChatRepository`] and an injected clock.
 
 use crate::channel_rules::{self, NewChannel};
-use crate::domain::{Channel, Guild, Member, Message, Role, Visibility};
+use crate::domain::{Channel, ChannelWithOverwrites, Guild, Member, Message, Role, Visibility};
 use crate::error::{ChatError, ChatResult};
 use crate::guild_rules::{self, GuildBlueprint};
 use crate::limits::ChatLimits;
@@ -15,7 +15,8 @@ use crate::message_rules::{
 use crate::perms::{GuildActor, channel_permissions, dm_permissions};
 use crate::repo::ChatRepository;
 use crate::role_rules::{self, NewRole};
-use sr_core::permissions::Permissions;
+use crate::threads::model::{ForumPatch, channel_flags};
+use sr_core::permissions::{Overwrite, OverwriteKind, Permissions};
 use sr_core::{
     AttachmentId, ChannelId, Clock, GuildId, MessageId, RoleId, SnowflakeGenerator, UserId,
 };
@@ -237,17 +238,58 @@ impl<R: ChatRepository> ChatService<R> {
         &self,
         actor: UserId,
         guild_id: GuildId,
-        mut input: NewChannel,
+        input: NewChannel,
     ) -> ChatResult<Channel> {
+        Ok(self
+            .create_channel_with(actor, guild_id, input, Vec::new())
+            .await?
+            .channel)
+    }
+
+    /// Create a channel together with its overwrites. Everything is checked first and written by one
+    /// `insert_channel`, so the channel never exists in a more open state, and a refusal creates nothing.
+    ///
+    /// The overwrites are those of `input.copy_from` (D-1105) or those the request names (`named`, each
+    /// checked like a single overwrite edit). With neither, or when the copied channel has none, the channel
+    /// starts with its category's (D-1108).
+    pub async fn create_channel_with(
+        &self,
+        actor: UserId,
+        guild_id: GuildId,
+        mut input: NewChannel,
+        named: Vec<Overwrite>,
+    ) -> ChatResult<ChannelWithOverwrites> {
         let guild = self.guild(guild_id).await?;
         let (member, roles) = self.guild_actor(&guild, actor).await?;
         let a = GuildActor::new(&guild, &member, &roles);
+        let source = match input.copy_from {
+            Some(id) => Some(self.copy_source(&guild, &member, &roles, id).await?),
+            None => None,
+        };
+        if let Some((src, _)) = &source {
+            if !named.is_empty() {
+                return Err(ChatError::invalid(
+                    "permission_overwrites",
+                    "BASE_TYPE_INVALID",
+                    "A copy takes the permissions of its source.",
+                ));
+            }
+            input.kind = src.kind;
+            input.topic.clone_from(&src.topic);
+            input.position = input.position.or(Some(src.position));
+            input.nsfw = src.nsfw;
+            input.rate_limit_per_user = src.rate_limit_per_user;
+            input.bitrate = src.bitrate;
+            input.user_limit = src.user_limit;
+            input.video_quality_mode = src.kind.is_voice_like().then_some(src.video_quality_mode);
+            input.forum = ForumPatch::default();
+        }
         input.forum.assign_tag_ids(|| self.ids.generate().get());
         let existing = self.repo.list_guild_channels(guild_id).await?;
         let parent = input
             .parent_id
             .and_then(|pid| existing.iter().find(|c| c.id == pid));
-        let channel = channel_rules::plan_create_channel(
+        let mut channel = channel_rules::plan_create_channel(
             &a,
             guild_id,
             ChannelId::from(self.ids.generate()),
@@ -256,8 +298,77 @@ impl<R: ChatRepository> ChatService<R> {
             input,
             &self.limits,
         )?;
-        self.repo.insert_channel(&channel, &[]).await?;
-        Ok(channel)
+        let mut overwrites = Vec::new();
+        if let Some((src, copied)) = source {
+            channel.forum = src.forum;
+            for tag in &mut channel.forum.available_tags {
+                tag.id = self.ids.generate().get();
+            }
+            channel.flags = src.flags & !channel_flags::PINNED;
+            channel.music_allowed = src.music_allowed;
+            channel.music_bitrate_kbps = src.music_bitrate_kbps;
+            overwrites = copied;
+        }
+        for o in named {
+            // Judged against what is planned so far, as one-by-one overwrite edits would be.
+            let perms = channel_permissions(&guild, &member, &roles, &overwrites, self.now());
+            let role = match o.kind {
+                OverwriteKind::Role => Some(
+                    roles
+                        .iter()
+                        .find(|r| r.id.snowflake() == o.id)
+                        .ok_or(ChatError::UnknownRole)?,
+                ),
+                OverwriteKind::Member => {
+                    self.repo
+                        .get_member(guild_id, UserId::from(o.id))
+                        .await?
+                        .ok_or(ChatError::UnknownMember)?;
+                    None
+                }
+            };
+            channel_rules::check_overwrite_edit(&a, perms, o.kind, role, o.allow, o.deny)?;
+            channel_rules::apply_overwrite(&mut overwrites, o);
+        }
+        if overwrites.is_empty()
+            && let Some(category) = channel.parent_id
+        {
+            overwrites =
+                channel_rules::synced_overwrites(&self.repo.get_overwrites(category).await?);
+        }
+        self.repo.insert_channel(&channel, &overwrites).await?;
+        Ok(ChannelWithOverwrites {
+            channel,
+            overwrites,
+        })
+    }
+
+    /// The channel a copy is made from and its overwrites (D-1105): the actor must see it and hold
+    /// `MANAGE_CHANNELS` there, and `MANAGE_ROLES` there as well when it has any overwrite.
+    async fn copy_source(
+        &self,
+        guild: &Guild,
+        member: &Member,
+        roles: &[Role],
+        id: ChannelId,
+    ) -> ChatResult<(Channel, Vec<Overwrite>)> {
+        let source = self
+            .repo
+            .get_channel(id)
+            .await?
+            .filter(|c| c.guild_id == Some(guild.id) && !c.kind.is_thread())
+            .ok_or(ChatError::UnknownChannel)?;
+        let overwrites = self.repo.get_overwrites(source.id).await?;
+        let perms = channel_permissions(guild, member, roles, &overwrites, self.now());
+        if !perms.has(Permissions::VIEW_CHANNEL) {
+            return Err(ChatError::MissingAccess);
+        }
+        if !perms.has(Permissions::MANAGE_CHANNELS)
+            || (!overwrites.is_empty() && !perms.has(Permissions::MANAGE_ROLES))
+        {
+            return Err(ChatError::MissingPermissions);
+        }
+        Ok((source, overwrites))
     }
 
     /// Install the post-send hooks (reopen DMs, mention counts; open questions 114

@@ -535,6 +535,16 @@ pub trait MediaRepository: JobStore {
     async fn set_original_downloads(&self, id: i64, on: bool) -> MediaResult<Option<Asset>>;
     /// Slots still `awaiting_upload` created before `before_ms`, marked `expired`.
     async fn expire_slots(&self, before_ms: i64, limit: u32) -> MediaResult<Vec<Asset>>;
+    /// Remember (or forget, with `None`) the multipart upload of an asset's original, so an abandoned one can
+    /// be aborted.
+    async fn set_multipart_upload(&self, _id: i64, _upload_id: Option<&str>) -> MediaResult<()> {
+        Ok(())
+    }
+    /// Assets that will never finish (expired, removed, rejected) and still have a multipart upload recorded:
+    /// `(asset id, object key, upload id)`, least recently touched first.
+    async fn abandoned_uploads(&self, _limit: u32) -> MediaResult<Vec<(i64, String, String)>> {
+        Ok(Vec::new())
+    }
 
     async fn list_jobs(&self, q: &JobQuery) -> MediaResult<Vec<JobSummary>>;
     async fn job_detail(&self, job_id: i64) -> MediaResult<Option<JobDetail>>;
@@ -622,6 +632,15 @@ pub trait MediaRepository: JobStore {
 
     /// Facts for the retention sweep, oldest first, at most `limit`.
     async fn retention_facts(&self, limit: u32) -> MediaResult<Vec<AssetFacts>>;
+    /// The page of [`Self::retention_facts`] after asset id `after` (ids ascend). The sweep pages with this
+    /// until a page is empty; the default is the single page of `retention_facts`.
+    async fn retention_facts_after(&self, after: u64, limit: u32) -> MediaResult<Vec<AssetFacts>> {
+        if after == 0 {
+            self.retention_facts(limit).await
+        } else {
+            Ok(Vec::new())
+        }
+    }
     /// Assets in scope of a re-transcode request.
     async fn retranscode_summaries(
         &self,

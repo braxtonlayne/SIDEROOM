@@ -51,3 +51,29 @@ export const drafts = {
     }
   },
 };
+
+/** Where `searchUi.ts` keeps past searches. */
+export const SEARCH_HISTORY_KEY = 'sr.lounge.searchHistory';
+const OWNER_KEY = 'sr.lounge.typedBy';
+
+/** Unsent drafts and past searches leave this browser (sign-out, or a session that ended). */
+export function clearTypedText(): void {
+  drafts.clear();
+  try {
+    localStorage.removeItem(SEARCH_HISTORY_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** A session can end unseen (expired while the tab was closed): another account finds nothing typed here. */
+export function claimTypedText(userId: string): void {
+  try {
+    const owner = localStorage.getItem(OWNER_KEY);
+    if (owner === userId) return;
+    if (owner) clearTypedText();
+    localStorage.setItem(OWNER_KEY, userId);
+  } catch {
+    /* storage blocked: nothing was persisted either */
+  }
+}

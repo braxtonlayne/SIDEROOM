@@ -180,6 +180,10 @@ pub async fn create_webhook(
     let user = actor(&p)?;
     let cid: ChannelId = id("channel_id", &channel_id)?;
     let acc = deps.channel_access(user, cid).await?;
+    // Webhooks belong to channels; one is executed into a thread with `thread_id`.
+    if acc.channel.kind.is_thread() {
+        return Err(ErrorCode::CannotExecuteOnChannelType.into());
+    }
     acc.guild
         .require_mfa(&gate, user, Permissions::MANAGE_WEBHOOKS)
         .await?;
@@ -405,6 +409,9 @@ async fn modify_inner(
             // The destination needs what creating a webhook there needs: VIEW_CHANNEL (the access check)
             // and MANAGE_WEBHOOKS in that channel (D-607, SEC-AUD-076).
             let dest = deps.channel_access(actor_id, cid).await?;
+            if dest.channel.kind.is_thread() {
+                return Err(ErrorCode::CannotExecuteOnChannelType.into());
+            }
             if !dest.perms.has(Permissions::MANAGE_WEBHOOKS) {
                 return Err(se(SettingsError::MissingPermissions));
             }

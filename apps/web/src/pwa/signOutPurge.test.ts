@@ -10,7 +10,9 @@ vi.mock('./shareFiles', () => ({
 }));
 
 import { OFFLINE_CACHE, REGISTRY_KEY } from '../library/reader/offlineCache';
+import { claimTypedText, drafts, SEARCH_HISTORY_KEY } from '../lounge/drafts';
 import { NOTES_PURGE_EVENT } from './notesKeys';
+import { setPushOwner } from './pushLocal';
 import { purgeOnSignOut } from './signOutPurge';
 
 describe('purgeOnSignOut', () => {
@@ -92,5 +94,46 @@ describe('purgeOnSignOut and the Notes key', () => {
     const done = purgeOnSignOut();
     await vi.advanceTimersByTimeAsync(2500);
     await expect(done).resolves.toBeUndefined();
+  });
+});
+
+describe('purgeOnSignOut, typed text and push', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    drafts.clear();
+    vi.stubGlobal('caches', {
+      keys: () => Promise.resolve([]),
+      delete: () => Promise.resolve(true),
+      open: () => Promise.reject(new Error('unused')),
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('clears drafts and searches and drops the push subscription', async () => {
+    const unsubscribe = vi.fn(() => Promise.resolve(true));
+    vi.stubGlobal('navigator', {
+      serviceWorker: {
+        getRegistration: () =>
+          Promise.resolve({
+            pushManager: { getSubscription: () => Promise.resolve({ unsubscribe }) },
+          }),
+      },
+    });
+    setPushOwner('1');
+    drafts.set('c1', 'not sent yet');
+    localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(['secret']));
+    await purgeOnSignOut();
+    expect(drafts.get('c1')).toBeUndefined();
+    expect(localStorage.getItem(SEARCH_HISTORY_KEY)).toBeNull();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears them for another account, not for the same one', () => {
+    claimTypedText('1');
+    drafts.set('c1', 'mine');
+    claimTypedText('1');
+    expect(drafts.get('c1')).toBe('mine');
+    claimTypedText('2');
+    expect(drafts.get('c1')).toBeUndefined();
   });
 });

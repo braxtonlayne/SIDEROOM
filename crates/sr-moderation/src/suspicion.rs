@@ -147,6 +147,8 @@ impl Moderation {
     ) -> ModResult<SuspicionPanel> {
         require_staff(who, P::MANAGE_INVITES, "MANAGE_INVITES")?;
         let see_signals = matches!(who, Who::Staff(c) if c.permissions.has(P::MANAGE_ACCOUNTS));
+        // D-1063: the panel never points the viewer at a case about themselves.
+        let own = self.own_case_ids(who.user_id()).await?;
         let mut tx = self.pool.begin().await?;
         let level: Option<i32> =
             sqlx::query_scalar("SELECT suspicion_level::int FROM persons WHERE id = $1")
@@ -171,7 +173,7 @@ impl Moderation {
         })
         .collect::<ModResult<_>>()?;
 
-        let events = sqlx::query(sqlx::AssertSqlSafe(format!(
+        let mut events = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT e.id, e.delta::int AS delta, e.level_after, e.reason, e.kind AS ekind, e.source_account_id, \
              sa.username::text AS source_name, e.actor_id, e.case_id, {} AS created_ms \
              FROM suspicion_events e LEFT JOIN accounts sa ON sa.id = e.source_account_id \
@@ -205,7 +207,7 @@ impl Moderation {
         })
         .collect::<ModResult<Vec<_>>>()?;
 
-        let banned_descendants = sqlx::query(sqlx::AssertSqlSafe(format!(
+        let mut banned_descendants = sqlx::query(sqlx::AssertSqlSafe(format!(
             "WITH RECURSIVE tree AS ( \
                 SELECT a.id, a.person_id, 1 AS depth, ARRAY[a.id] AS path \
                 FROM accounts a JOIN platform_invites pi ON pi.id = a.invited_by_invite_id \
@@ -276,7 +278,7 @@ impl Moderation {
             });
         }
 
-        let cases = sqlx::query(sqlx::AssertSqlSafe(format!(
+        let mut cases = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT c.id, c.state, c.auto_kind, c.assignee_id, c.linked_case_id, {} AS opened_ms, \
              (SELECT (e.detail->>'into_case_id')::bigint FROM moderation_case_events e \
               WHERE e.case_id = c.id AND e.kind = 'suspicion_folded' ORDER BY e.id DESC LIMIT 1) AS folded_into \
@@ -304,7 +306,7 @@ impl Moderation {
         })
         .collect::<ModResult<Vec<_>>>()?;
 
-        let signals = if see_signals {
+        let mut signals = if see_signals {
             let sql = format!(
                 "{} WHERE s.person_id = $1 OR s.related_person_id = $1 ORDER BY s.id DESC LIMIT 50",
                 signal_select()
@@ -333,6 +335,20 @@ impl Moderation {
         )
         .await?;
         tx.commit().await?;
+        for e in &mut events {
+            e.case_id = e.case_id.filter(|c| !own.contains(c));
+        }
+        for d in &mut banned_descendants {
+            d.case_id = d.case_id.filter(|c| !own.contains(c));
+        }
+        cases.retain(|c| !own.contains(&c.id));
+        for c in &mut cases {
+            c.linked_case_id = c.linked_case_id.filter(|c| !own.contains(c));
+            c.folded_into_case_id = c.folded_into_case_id.filter(|c| !own.contains(c));
+        }
+        for s in signals.iter_mut().flatten() {
+            s.case_id = s.case_id.filter(|c| !own.contains(c));
+        }
         Ok(SuspicionPanel {
             person_id,
             level,
@@ -785,6 +801,7 @@ impl Moderation {
              ORDER BY s.id DESC LIMIT $3",
             signal_select()
         );
+        let own = self.own_case_ids(who.user_id()).await?;
         let mut tx = self.pool.begin().await?;
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(f.state.map(SignalState::as_str))
@@ -792,7 +809,7 @@ impl Moderation {
             .bind(f.limit.clamp(1, 200))
             .fetch_all(&mut *tx)
             .await?;
-        let out = rows
+        let mut out = rows
             .iter()
             .map(signal_from)
             .collect::<ModResult<Vec<_>>>()?;
@@ -807,6 +824,9 @@ impl Moderation {
         )
         .await?;
         tx.commit().await?;
+        for s in &mut out {
+            s.case_id = s.case_id.filter(|c| !own.contains(c));
+        }
         Ok(out)
     }
 
@@ -814,6 +834,7 @@ impl Moderation {
     /// addresses still inside the window and not scrubbed are shown; the read is logged.
     pub async fn signal_detail(&self, who: &Who<'_>, id: i64) -> ModResult<SignalDetail> {
         require_staff(who, P::MANAGE_ACCOUNTS, "MANAGE_ACCOUNTS")?;
+        let own = self.own_case_ids(who.user_id()).await?;
         let mut tx = self.pool.begin().await?;
         let sql = format!("{} WHERE s.id = $1", signal_select());
         let row = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -821,7 +842,8 @@ impl Moderation {
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(ModError::NotFound("signal"))?;
-        let signal = signal_from(&row)?;
+        let mut signal = signal_from(&row)?;
+        signal.case_id = signal.case_id.filter(|c| !own.contains(c));
         let lim = crate::service::limits_in(&mut *tx).await?;
         // A folded self-pair (D-350) names one Person twice: comparing its sign-ins with themselves would list
         // every address it used, so nothing is read.
@@ -938,6 +960,7 @@ impl Moderation {
         case_id: i64,
     ) -> ModResult<SignalView> {
         require_staff(who, P::MANAGE_CASES, "MANAGE_CASES")?;
+        self.refuse_own_case(who, case_id).await?;
         let mut tx = self.pool.begin().await?;
         let case: Option<i64> = sqlx::query_scalar("SELECT id FROM moderation_cases WHERE id = $1")
             .bind(case_id)

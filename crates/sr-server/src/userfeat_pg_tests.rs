@@ -10,10 +10,13 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use sr_api::routes::guilds::backend::backend;
 use sr_api::routes::messages::{FixedEntitlements, MessagesDeps};
+use sr_api::routes::social::{DynRepo, SocialDeps};
 use sr_chat::message_hooks::MessageHooks;
+use sr_chat::social::SocialLimits;
+use sr_chat::social::repo::DmRepository;
 use sr_chat::{ChatLimits, ChatService, SendMessage};
 use sr_core::{ChannelId, Clock, GuildId, SnowflakeGenerator, SystemClock, UserId};
-use sr_db::{chat_repo::PgChatRepo, testing::TestDb};
+use sr_db::{chat_repo::PgChatRepo, social_repo::PgSocialRepo, testing::TestDb};
 use sr_events::InProcessBus;
 use sr_features::{FeatureRegistry, FeatureService, ScopeRef};
 use sr_storage::ObjectStoreStorage;
@@ -99,6 +102,17 @@ async fn fx() -> Fx {
     .unwrap();
 
     let bus = Arc::new(InProcessBus::new());
+    // The block check of live sends, as the server wires it.
+    let social = SocialDeps::new(
+        DynRepo::new(PgSocialRepo::new(pool.clone())),
+        Arc::new(PgChatRepo::new(pool.clone())),
+        bus.clone(),
+        clock.clone(),
+        SocialLimits::default(),
+        30,
+        30,
+    )
+    .unwrap();
     let messages = Arc::new(
         MessagesDeps::new(
             PgChatRepo::new(pool.clone()),
@@ -112,7 +126,8 @@ async fn fx() -> Fx {
             26,
             26,
         )
-        .unwrap(),
+        .unwrap()
+        .with_dm_gate(Arc::new(social)),
     );
     let mut registry = FeatureRegistry::new();
     register_all(&mut registry).unwrap();
@@ -987,4 +1002,229 @@ mod http {
         assert_eq!(all.as_array().unwrap().len(), 2);
         f.db.cleanup().await.unwrap();
     }
+}
+
+/// Make every pending scheduled message due.
+async fn make_due(f: &Fx) {
+    sqlx::query("UPDATE scheduled_messages SET send_at = now() - interval '1 second' WHERE status = 'pending'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+}
+
+async fn schedule_for_member(f: &Fx, content: &str) -> i64 {
+    f.uf.schedule_message(
+        f.member,
+        f.channel,
+        Some(f.guild),
+        content,
+        now_ms() + 90_000,
+    )
+    .await
+    .unwrap()
+    .id
+    .parse()
+    .unwrap()
+}
+
+async fn dm_count(f: &Fx, user: i64) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM messages m JOIN dm_channels d ON d.channel_id = m.channel_id \
+         WHERE d.user_a = $1 OR d.user_b = $1",
+    )
+    .bind(user)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap()
+}
+
+/// D-1054: a message that falls due while its author may not post is never sent.
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn a_scheduled_message_is_checked_again_when_it_falls_due() {
+    let f = fx().await;
+
+    // A platform timeout: failed, and the author is told.
+    let frozen = schedule_for_member(&f, "while frozen").await;
+    sqlx::query(
+        "INSERT INTO member_restrictions (id, account_id, kind, reason, imposed_by, ends_at) \
+         VALUES (1, $1, 'timeout', 'test', $2, now() + interval '1 day')",
+    )
+    .bind(f.member)
+    .bind(f.owner)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    make_due(&f).await;
+    let r = f.ticker.run_once(true).await;
+    assert_eq!((r.scheduled_sent, r.scheduled_failed), (0, 1));
+    let row = f.uf.get_scheduled(f.member, frozen).await.unwrap();
+    assert_eq!(row.status, "failed");
+    assert_eq!(dm_count(&f, f.member).await, 1);
+    sqlx::query("UPDATE member_restrictions SET state = 'lifted'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+
+    // The server's Verification Level, for an account with no verified email.
+    schedule_for_member(&f, "unverified").await;
+    sqlx::query("UPDATE guilds SET verification_level = 1 WHERE id = $1")
+        .bind(f.guild)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    make_due(&f).await;
+    let r = f.ticker.run_once(true).await;
+    assert_eq!((r.scheduled_sent, r.scheduled_failed), (0, 1));
+    sqlx::query("UPDATE guilds SET verification_level = 0 WHERE id = $1")
+        .bind(f.guild)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+
+    // A banned account: failed, and nothing is sent to it.
+    let told = dm_count(&f, f.member).await;
+    schedule_for_member(&f, "after the ban").await;
+    sqlx::query("UPDATE accounts SET state = 'platform_banned' WHERE id = $1")
+        .bind(f.member)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    make_due(&f).await;
+    let r = f.ticker.run_once(true).await;
+    assert_eq!((r.scheduled_sent, r.scheduled_failed), (0, 1));
+    assert_eq!(dm_count(&f, f.member).await, told, "no notice");
+
+    assert!(
+        f.messages_in(f.channel).await.is_empty(),
+        "nothing went out"
+    );
+    f.db.cleanup().await.unwrap();
+}
+
+async fn run_sql(f: &Fx, sql: &'static str) {
+    sqlx::query(sql).execute(&f.pool).await.unwrap();
+}
+
+/// Messages `author` has written in any DM.
+async fn dms_by(f: &Fx, author: i64) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT coalesce(m.content, '') || coalesce(m.embeds::text, '') FROM messages m JOIN dm_channels d ON d.channel_id = m.channel_id \
+         WHERE m.author_id = $1 ORDER BY m.id",
+    )
+    .bind(author)
+    .fetch_all(&f.pool)
+    .await
+    .unwrap()
+}
+
+/// D-1054: a recipient who blocks the sender after scheduling never gets the message, also not after unblocking.
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn a_block_after_scheduling_stops_the_scheduled_dm_for_good() {
+    let f = fx().await;
+    let dm = f.messages.next_id().get();
+    PgSocialRepo::new(f.pool.clone())
+        .insert_dm(
+            ChannelId::new(dm),
+            UserId::new(f.member as u64),
+            UserId::new(f.owner as u64),
+        )
+        .await
+        .unwrap();
+    let dm = dm as i64;
+    let schedule = |text: &'static str| {
+        f.uf.schedule_message(f.member, dm, None, text, now_ms() + 90_000)
+    };
+
+    // Without a block it goes out.
+    schedule("hello").await.unwrap();
+    make_due(&f).await;
+    let r = f.ticker.run_once(true).await;
+    assert_eq!((r.scheduled_sent, r.scheduled_failed), (1, 0));
+
+    let held = schedule("second").await.unwrap();
+    sqlx::query("INSERT INTO relationships (user_id, target_id, type) VALUES ($1, $2, 2)")
+        .bind(f.owner)
+        .bind(f.member)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    make_due(&f).await;
+    let r = f.ticker.run_once(true).await;
+    assert_eq!((r.scheduled_sent, r.scheduled_failed), (0, 1));
+    assert_eq!(dms_by(&f, f.member).await.len(), 1, "only the first");
+    let row =
+        f.uf.get_scheduled(f.member, held.id.parse().unwrap())
+            .await
+            .unwrap();
+    assert_eq!(row.status, "failed");
+    // The notice says nothing about a block.
+    let notices = dms_by(&f, 1).await.join("\n");
+    assert!(notices.contains("could not be delivered to this person"));
+    assert!(!notices.to_lowercase().contains("block"), "{notices}");
+
+    run_sql(&f, "DELETE FROM relationships").await;
+    make_due(&f).await;
+    let r = f.ticker.run_once(true).await;
+    assert_eq!((r.scheduled_sent, r.scheduled_failed), (0, 0));
+    assert_eq!(dms_by(&f, f.member).await.len(), 1);
+    f.db.cleanup().await.unwrap();
+}
+
+/// D-1054: nothing goes out for a deleted account and nobody is written to. The row is left pending here, as it
+/// is when deletion has not removed it.
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn a_deleted_accounts_scheduled_message_is_dropped_silently() {
+    let f = fx().await;
+    let id = schedule_for_member(&f, "from beyond").await;
+    sqlx::query("UPDATE accounts SET state = 'deleted' WHERE id = $1")
+        .bind(f.member)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM guild_members WHERE user_id = $1")
+        .bind(f.member)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    make_due(&f).await;
+    let r = f.ticker.run_once(true).await;
+    assert_eq!((r.scheduled_sent, r.scheduled_failed), (0, 1));
+    assert!(f.messages_in(f.channel).await.is_empty());
+    assert!(dms_by(&f, 1).await.is_empty(), "no notice");
+    let row = f.uf.get_scheduled(f.member, id).await.unwrap();
+    assert_eq!(row.status, "failed");
+    f.db.cleanup().await.unwrap();
+}
+
+/// D-1054: a check that cannot be read delays the send. It neither lets the message out nor fails it.
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn a_scheduled_message_is_retried_when_a_check_cannot_be_read() {
+    let f = fx().await;
+    let id = schedule_for_member(&f, "eventually").await;
+    run_sql(
+        &f,
+        "ALTER TABLE member_restrictions RENAME TO member_restrictions_away",
+    )
+    .await;
+    make_due(&f).await;
+    let r = f.ticker.run_once(true).await;
+    assert_eq!((r.scheduled_sent, r.scheduled_failed), (0, 0));
+    assert!(f.messages_in(f.channel).await.is_empty());
+    let row = f.uf.get_scheduled(f.member, id).await.unwrap();
+    assert_eq!(row.status, "pending");
+
+    run_sql(
+        &f,
+        "ALTER TABLE member_restrictions_away RENAME TO member_restrictions",
+    )
+    .await;
+    make_due(&f).await;
+    let r = f.ticker.run_once(true).await;
+    assert_eq!((r.scheduled_sent, r.scheduled_failed), (1, 0));
+    assert_eq!(f.messages_in(f.channel).await.len(), 1);
+    f.db.cleanup().await.unwrap();
 }

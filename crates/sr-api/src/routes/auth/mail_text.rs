@@ -23,8 +23,14 @@ pub enum MailKind {
     ChangeEmailNotice,
     /// Tell the old address the change went through.
     EmailChanged,
+    /// [`MailKind::ChangeEmailNotice`] for a link that cannot restore the address.
+    ChangeEmailNoticeNoRestore,
+    /// [`MailKind::EmailChanged`] for a link that cannot restore the address.
+    EmailChangedNoRestore,
     /// Tell the old address a staff member changed it (D-561).
     EmailChangedByStaff,
+    /// Tell an address that a "This wasn't me" link took it off an account (D-1089).
+    EmailRemoved,
     /// A signed-in password change happened.
     PasswordChanged,
     /// Reset-password link.
@@ -91,7 +97,17 @@ const EN: Catalog = Catalog {
                 heading: "Your email is about to change",
                 body: "Someone asked to change the email on your SIDE ROOM account to {new_email}. Nothing changes until that address is confirmed. If this was you, you can ignore this message.",
                 button: "This wasn't me",
-                outro: "If this was not you, use the button to cancel the change. If it already went through, the same link signs every device out. The link works for 7 days.",
+                outro: "If this was not you, use the button and confirm on the page that opens. It cancels a change that is still waiting. If the change already went through, it puts this address back, signs out every device and trusted device, removes passkeys, the Discord sign-in and connected apps, removes any authenticator or recovery codes added since the change was asked for, and asks you to set a new password. The link works for 7 days.",
+            },
+        ),
+        (
+            MailKind::ChangeEmailNoticeNoRestore,
+            Template {
+                subject: "Your SIDE ROOM email is being changed",
+                heading: "Your email is about to change",
+                body: "Someone asked to change the email on your SIDE ROOM account to {new_email}. Nothing changes until that address is confirmed. If this was you, you can ignore this message.",
+                button: "This wasn't me",
+                outro: "If this was not you, use the button and confirm on the page that opens. It signs out every device and cancels a change that is still waiting. It cannot put this address back, because this address was never confirmed: contact the operator. The link works for 7 days.",
             },
         ),
         (
@@ -101,7 +117,17 @@ const EN: Catalog = Catalog {
                 heading: "Your email was changed",
                 body: "The email address on your SIDE ROOM account was just changed to a new one. If this was you, no action is needed.",
                 button: "This wasn't me",
-                outro: "If this was not you, use the button to sign out every device, then reset your password and contact the operator. The link works for 7 days.",
+                outro: "If this was not you, use the button and confirm on the page that opens. It cancels a change that is still waiting. If the change already went through, it puts this address back, signs out every device and trusted device, removes passkeys, the Discord sign-in and connected apps, removes any authenticator or recovery codes added since the change was asked for, and asks you to set a new password. The link works for 7 days.",
+            },
+        ),
+        (
+            MailKind::EmailChangedNoRestore,
+            Template {
+                subject: "Your SIDE ROOM email was changed",
+                heading: "Your email was changed",
+                body: "The email address on your SIDE ROOM account was just changed to a new one. If this was you, no action is needed.",
+                button: "This wasn't me",
+                outro: "If this was not you, use the button and confirm on the page that opens. It signs out every device and cancels a change that is still waiting. It cannot put this address back, because this address was never confirmed: contact the operator. The link works for 7 days.",
             },
         ),
         (
@@ -112,6 +138,16 @@ const EN: Catalog = Catalog {
                 body: "A member of the SIDE ROOM staff changed the email address on your account to a new one. This was a staff action, not a change made from your own settings. If you asked them to, no action is needed.",
                 button: "This wasn't me",
                 outro: "If you did not ask for this, use the button to sign out every device, then contact the operator. The link works for 7 days.",
+            },
+        ),
+        (
+            MailKind::EmailRemoved,
+            Template {
+                subject: "An address was removed from a SIDE ROOM account",
+                heading: "This address was removed",
+                body: "This address was removed from a SIDE ROOM account because the change was reported as not genuine. If you made the change, contact the operator.",
+                button: "",
+                outro: "",
             },
         ),
         (
@@ -205,12 +241,15 @@ pub fn fill(text: &str, vars: &[(&str, &str)]) -> String {
 mod tests {
     use super::*;
 
-    const ALL: [MailKind; 10] = [
+    const ALL: [MailKind; 13] = [
         MailKind::VerifyEmail,
         MailKind::ChangeEmail,
         MailKind::ChangeEmailNotice,
         MailKind::EmailChanged,
+        MailKind::ChangeEmailNoticeNoRestore,
+        MailKind::EmailChangedNoRestore,
         MailKind::EmailChangedByStaff,
+        MailKind::EmailRemoved,
         MailKind::PasswordChanged,
         MailKind::ResetPassword,
         MailKind::TwoFactorReset,

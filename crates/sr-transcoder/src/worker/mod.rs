@@ -31,7 +31,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -286,6 +286,8 @@ pub struct Worker<'a> {
     pub caps: FfmpegCaps,
     /// Job ids the server asked us to cancel (filled by the heartbeat).
     cancelled: Mutex<HashSet<String>>,
+    /// Job ids in hand, named in each heartbeat.
+    active: Mutex<HashSet<String>>,
     draining: AtomicBool,
 }
 
@@ -310,6 +312,7 @@ impl<'a> Worker<'a> {
             cfg,
             caps,
             cancelled: Mutex::new(HashSet::new()),
+            active: Mutex::new(HashSet::new()),
             draining: AtomicBool::new(false),
         }
     }
@@ -322,6 +325,7 @@ impl<'a> Worker<'a> {
             concurrency: self.cfg.concurrency,
             ffmpeg_version: self.caps.version.clone(),
             libplacebo: self.caps.has_libplacebo(),
+            probe: true,
             gpu: if self.cfg.force_cpu {
                 None
             } else {
@@ -373,8 +377,32 @@ impl<'a> Worker<'a> {
         Ok(resp.job.map(|job| self.process_job(&job)))
     }
 
+    /// What a heartbeat says: the jobs in hand, so the server keeps their leases through a long download or
+    /// upload that reports no progress.
+    pub fn heartbeat_request(&self) -> HeartbeatRequest {
+        HeartbeatRequest {
+            active_jobs: self
+                .active
+                .lock()
+                .map(|s| s.iter().cloned().collect())
+                .unwrap_or_default(),
+        }
+    }
+
     /// Run one claimed job to a terminal state, reporting to the server.
     pub fn process_job(&self, job: &ClaimedJob) -> JobOutcome {
+        // Held until the result is reported, so the lease cannot lapse in between.
+        if let Ok(mut set) = self.active.lock() {
+            set.insert(job.job_id.clone());
+        }
+        let outcome = self.settle_job(job);
+        if let Ok(mut set) = self.active.lock() {
+            set.remove(&job.job_id);
+        }
+        outcome
+    }
+
+    fn settle_job(&self, job: &ClaimedJob) -> JobOutcome {
         let started = Instant::now();
         let mut notes = String::new();
         let result = self.run_job(job, started, &mut notes);
@@ -484,6 +512,9 @@ impl<'a> Worker<'a> {
         let input_str = input
             .to_string_lossy()
             .replace(std::path::MAIN_SEPARATOR, "/");
+        if matches!(job.spec, JobSpec::Probe) {
+            return self.run_probe(&input_str, started, notes);
+        }
         // A mount job carries no plan: probe the downloaded file and plan here, then run it as the ladder or
         // the single MP4 it asked for (BYOS-CNV-003).
         let planned: Option<JobSpec> = match &job.spec {
@@ -510,7 +541,7 @@ impl<'a> Worker<'a> {
             JobSpec::Ladder { plan } => (plan.source.duration_secs, Some(plan.as_ref())),
             JobSpec::Proxy { plan } => (plan.duration_secs, None),
             JobSpec::Remux { plan } => (plan.duration_secs, None),
-            JobSpec::MountTranscode { .. } => {
+            JobSpec::MountTranscode { .. } | JobSpec::Probe => {
                 return Err(JobError::fail(
                     Stage::Video,
                     "the job was not planned",
@@ -534,7 +565,7 @@ impl<'a> Worker<'a> {
                 JobSpec::Ladder { plan } => ladder_steps(plan, &ctx),
                 JobSpec::Proxy { plan } => proxy_steps(plan, &ctx),
                 JobSpec::Remux { plan } => remux_steps(plan, &dir.input_dir(), ctx.out_dir),
-                JobSpec::MountTranscode { .. } => Err(BuildError::NoEncoder),
+                JobSpec::MountTranscode { .. } | JobSpec::Probe => Err(BuildError::NoEncoder),
             }
             .map_err(|e| JobError::fail(Stage::Video, e.to_string(), false))
         };
@@ -608,6 +639,52 @@ impl<'a> Worker<'a> {
             encoder: encoder.name().to_string(),
             wall_secs: started.elapsed().as_secs_f64(),
             log_tail: (!notes.is_empty()).then(|| notes.clone()),
+            probe: None,
+        })
+    }
+
+    /// D-1074: run `ffprobe` on the downloaded original and send its JSON back; the server parses it.
+    fn run_probe(
+        &self,
+        input: &str,
+        started: Instant,
+        notes: &str,
+    ) -> Result<CompleteRequest, JobError> {
+        sr_media::probe::check_input_path(input)
+            .map_err(|e| JobError::fail(Stage::Video, e.to_string(), false))?;
+        let spec = CommandSpec::new(
+            self.cfg.ffprobe.clone(),
+            sr_media::probe::ffprobe_args(input),
+        )
+        .with_timeout(Duration::from_secs(120))
+        .with_max_stdout(sr_media::probe::MAX_PROBE_JSON_BYTES);
+        let out = self.runner.run(&spec).map_err(|e| {
+            JobError::fail(Stage::Video, format!("could not run ffprobe: {e}"), true)
+        })?;
+        let refused = if out.timed_out {
+            Some("ffprobe timed out reading the file")
+        } else if out.stdout_truncated {
+            Some("the file's metadata is too large")
+        } else if out.stdout.is_empty() {
+            Some("ffprobe could not read the file")
+        } else {
+            None
+        };
+        if let Some(message) = refused {
+            return Err(JobError::Failed {
+                stage: Stage::Video,
+                message: message.to_string(),
+                log: out.stderr_tail,
+                retryable: false,
+            });
+        }
+        Ok(CompleteRequest {
+            outputs: Vec::new(),
+            segment_index: Vec::new(),
+            encoder: "ffprobe".to_string(),
+            wall_secs: started.elapsed().as_secs_f64(),
+            log_tail: (!notes.is_empty()).then(|| notes.to_string()),
+            probe: Some(String::from_utf8_lossy(&out.stdout).into_owned()),
         })
     }
 
@@ -719,6 +796,7 @@ impl<'a> Worker<'a> {
             encoder: "copy".to_string(),
             wall_secs: started.elapsed().as_secs_f64(),
             log_tail: (!notes.is_empty()).then(|| notes.clone()),
+            probe: None,
         })
     }
 
@@ -963,23 +1041,32 @@ impl<'a> Worker<'a> {
                 left -= 1;
             }
         };
+        let threads = self.cfg.concurrency.max(1);
+        // The heartbeat outlives `shutdown` for as long as a job thread is still finishing.
+        let busy = AtomicUsize::new(threads as usize);
+        let done = || shutdown.load(Ordering::SeqCst) && busy.load(Ordering::SeqCst) == 0;
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                while !shutdown.load(Ordering::SeqCst) {
+                while !done() {
                     if let Ok(hb) = self
                         .api
-                        .heartbeat(&reg.worker_id, &HeartbeatRequest::default())
+                        .heartbeat(&reg.worker_id, &self.heartbeat_request())
                     {
                         self.draining.store(hb.drain, Ordering::SeqCst);
                         if let Ok(mut set) = self.cancelled.lock() {
                             set.extend(hb.cancel_jobs);
                         }
                     }
-                    sleep(reg.heartbeat_secs);
+                    let mut left = u64::from(reg.heartbeat_secs.max(1)) * 10;
+                    while left > 0 && !done() {
+                        std::thread::sleep(Duration::from_millis(100));
+                        left -= 1;
+                    }
                 }
             });
-            for _ in 0..self.cfg.concurrency.max(1) {
+            for _ in 0..threads {
                 scope.spawn(|| {
+                    let _busy = Busy(&busy);
                     while !shutdown.load(Ordering::SeqCst) && !self.draining.load(Ordering::SeqCst)
                     {
                         match self.poll_once(&reg.worker_id) {
@@ -991,6 +1078,15 @@ impl<'a> Worker<'a> {
             }
         });
         Ok(())
+    }
+}
+
+/// Counts a job thread out when it ends, however it ends.
+struct Busy<'a>(&'a AtomicUsize);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

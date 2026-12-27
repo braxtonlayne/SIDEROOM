@@ -28,6 +28,7 @@ import { findBridgedMember, useBridgedMembers } from './bridge/members';
 import { useHiddenAuthors } from './shell/hiddenAuthors';
 import { useNotifSettings } from './shell/notifSettings';
 import { failWith, reportActionError } from './actionError';
+import { claimTypedText } from './drafts';
 import { markLoadFailed, useLoadFailed } from './loadFailures';
 import {
   basePermissions,
@@ -187,31 +188,46 @@ function guildChannels(
   // Until the viewer's member object is loaded, the server decides; the composer stays enabled.
   const loaded = !!viewer || (!!g.owner_id && g.owner_id === s.currentUserId);
   const canSend = loaded ? (base & PERM.SEND_MESSAGES) === PERM.SEND_MESSAGES : true;
-  {
-    const mapped = (s.channelIdsByGuild[gid] ?? [])
-      .map((id) => s.channels[id])
-      .filter((c): c is S.Channel => !!c)
-      .sort(byPosition)
-      .map((c) =>
-        toLoungeChannel(
-          c,
-          gid,
-          s.readStates[c.id],
-          canSend,
-          s.engine
-            ? computeChannelPermissions(s.engine, {
-                guildId: gid,
-                ownerId: g.owner_id,
-                viewerId: s.currentUserId ?? '',
-                viewer,
-                roleById,
-                channel: c,
-              })
-            : undefined,
-        ),
-      );
-    return { mapped, base };
-  }
+  const mapped = (s.channelIdsByGuild[gid] ?? [])
+    .map((id) => s.channels[id])
+    .filter((c): c is S.Channel => !!c)
+    .sort(byPosition)
+    .map((c) =>
+      toLoungeChannel(
+        c,
+        gid,
+        s.readStates[c.id],
+        canSend,
+        s.engine
+          ? computeChannelPermissions(s.engine, {
+              guildId: gid,
+              ownerId: g.owner_id,
+              viewerId: s.currentUserId ?? '',
+              viewer,
+              roleById,
+              channel: c,
+            })
+          : undefined,
+      ),
+    );
+  // Without the @everyone role nothing computed means anything: hide nothing until it is here.
+  return { mapped: roleById.has(gid) ? viewableChannels(mapped) : mapped, base };
+}
+
+/**
+ * D-1056: the channels the viewer may see. A channel whose permissions are unknown stays. A category stays
+ * with a visible child, or for someone who can see it and manage channels.
+ */
+function viewableChannels(all: Channel[]): Channel[] {
+  const hidden = (c: Channel) => c.permissions?.view === false;
+  const parents = new Set(
+    all.filter((c) => c.type !== 'category' && !hidden(c)).map((c) => c.parentId),
+  );
+  return all.filter((c) => {
+    if (c.type !== 'category') return !hidden(c);
+    if (parents.has(c.id) || !c.permissions) return true;
+    return c.permissions.view && c.permissions.manageChannels;
+  });
 }
 
 function finishSnapshot(
@@ -346,7 +362,10 @@ export function useEnsureGuild(guildId: string | undefined, active: boolean) {
 
 /** Loads a guild's member list once per guild; a failure is shown in the member list (as above). */
 export function useEnsureMembers(guildId: string | undefined, active: boolean) {
-  const loaded = useStore((s) => (guildId ? s.memberIdsByGuild[guildId] !== undefined : true));
+  // A list that member events alone started is not the roster.
+  const loaded = useStore((s) =>
+    guildId ? s.memberIdsByGuild[guildId] !== undefined && !s.partialMemberLists[guildId] : true,
+  );
   const failed = useLoadFailed('members', guildId);
   useEffect(() => {
     if (!active || !guildId || guildId === DM_GUILD || loaded || failed) return;
@@ -555,8 +574,15 @@ export const LIVE_ACTIONS: LoungeActions = {
 /** Opens the gateway for as long as the Lounge is mounted (one connection per page). */
 export function LiveDataConnection({ children }: { children: ReactNode }) {
   useEffect(() => {
+    const offOwner = useStore.subscribe((s, prev) => {
+      if (s.currentUserId && s.currentUserId !== prev.currentUserId)
+        claimTypedText(s.currentUserId);
+    });
     connectGateway();
-    return () => disconnectGateway();
+    return () => {
+      offOwner();
+      disconnectGateway();
+    };
   }, []);
   return <>{children}</>;
 }

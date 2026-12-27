@@ -486,6 +486,11 @@ export function DataRequestsSection() {
       >
         {dialog?.kind === 'run' && dialog.req.kind === 'erasure' && (
           <>
+            {dialog.req.address_free_after_erasure && (
+              <Notice variant="warning" role="alert">
+                {t('admin.dataRequests.addressFreeWarning')}
+              </Notice>
+            )}
             <Checkbox
               label={t('admin.dataRequests.run.deleteMessages')}
               checked={deleteMessages}

@@ -88,7 +88,7 @@ async fn seed(pool: &PgPool) -> i64 {
     for t in [
         "accounts",
         "guild_members",
-        "channels",
+        "channels_all",
         "messages",
         "read_states",
         "member_roles",

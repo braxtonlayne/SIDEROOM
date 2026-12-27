@@ -433,6 +433,9 @@
 .ent-notice {
   margin: 0;
 }
+.ent-notice + .ent-sub {
+  margin-top: 16px;
+}
 .ent-newhere {
   display: flex;
   align-items: center;

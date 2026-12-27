@@ -1,0 +1,14 @@
+# Route: Compose route (it stops and starts Garage with docker compose). The plain-binary route uses backup.sh.
+[Unit]
+Description=SIDE ROOM weekly copy of the file uploads (the two Garage volumes) off this machine
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/sideroom
+# SR_BACKUP_REPOSITORY and RUSTIC_PASSWORD_FILE. Without a repository the script refuses and stops nothing.
+EnvironmentFile=-/etc/sideroom/backup.env
+ExecStart=/bin/sh /opt/sideroom/deploy/scripts/backup-objects.sh
+Nice=10
+IOSchedulingClass=idle

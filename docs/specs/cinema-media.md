@@ -50,7 +50,7 @@ See the cinema-live-tv spec.
 
 ## 4. Ingest & transcoding (D-086)
 1. Upload original (any size) → `video_assets.state = uploaded`.
-2. Probe (`ffprobe` JSON, see 4.1): duration, streams, codecs, HDR flags, interlace detection, audio languages, embedded subtitles.
+2. Probe (`ffprobe` JSON, see 4.1): duration, streams, codecs, HDR flags, interlace detection, audio languages, embedded subtitles. The transcode worker runs it on the downloaded original (D-1074); the server probes in-process only when `SR_FFPROBE` is set.
 3. A low-res **review proxy** (480p, fast CPU encode or the first GPU job) lets reviewers watch before approval.
 4. On approval: enqueue a **ladder job** → GPU worker produces:
    - H.264 High, CMAF/fMP4 HLS, 6s segments, 2s GOP, closed GOP aligned across rungs.
@@ -652,10 +652,13 @@ exists). `sr_media::playback::playback_grant(&pb, signer, now)` turns it into th
 
 ### 11.5 Jobs
 
-`cinema.probe` (per upload, 3 attempts, 2 at a time): spools the original to `SR_MEDIA_SPOOL` (default OS temp dir,
-needs room for the largest original), runs `SR_FFPROBE` (default `ffprobe`) through `CommandRunner`, stores the probe,
-plans and enqueues the proxy (priority 9) and, for `auto_ladder` assets, the ladder (priority 5). A missing ffprobe,
-an unreadable file or an unplannable video fails the asset with an explanation (`error`); "Probe again" retries.
+`cinema.probe` (per upload, 3 attempts, 2 at a time): a `probe` transcode job comes first. The worker (capability `probe`;
+older workers are not given it) runs `ffprobe` on the original and returns the JSON, which the server treats as untrusted
+(4 MiB and 256 streams) and stores; `cinema.probe` then plans and enqueues the proxy (priority 9) and, for `auto_ladder`
+assets, the ladder (priority 5). With `SR_FFPROBE` set the server spools the original to `SR_MEDIA_SPOOL` (default OS
+temp dir, needs room for the largest original) and probes it itself. With no worker the upload stays `uploaded` and is
+not failed. An unreadable file or an unplannable video fails the asset with an explanation (`error`); "Probe again"
+clears the stored probe and retries. A heartbeat renews only the leases of the jobs it names.
 `cinema.transcode.reap` (every 30 s) requeues running jobs whose lease (120 s) expired, 3 attempts, then `failed`
 (heartbeats also reap). `cinema.media.sweep` (hourly): `retention::plan_cleanup` (originals and proxies; **moves to the
 cold tier are only counted, no second bucket exists**), upload slots older than a day, unreferenced transcode

@@ -272,8 +272,9 @@ test('the drill installs the previous release, backs up, upgrades to the new fil
   const apply = calls(fake).slice(beforeApply);
   const dry = indexOf(apply, 'sr-cli sr-server upgrade --dry-run');
   const migrate = indexOf(apply, 'sr-cli sr-server upgrade --no-backup');
-  const restart = indexOf(apply, 'up -d sr-server');
-  assert.ok(dry < migrate && migrate < restart, apply.join('\n'));
+  const stopOld = indexOf(apply, 'stop sr-server');
+  const restart = indexOf(apply, 'up -d --force-recreate sr-server');
+  assert.ok(dry < stopOld && stopOld < migrate && migrate < restart, apply.join('\n'));
   assert.ok(
     apply.every((c) => !/ pull/.test(c)),
     'the image is loaded, not pulled',

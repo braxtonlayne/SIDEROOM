@@ -34,7 +34,7 @@ use sr_chat::{
     social::repo::DmRepository,
     threads::StartThread,
 };
-use sr_core::permissions::Permissions;
+use sr_core::permissions::{Overwrite, OverwriteKind, Permissions};
 use sr_core::{ChannelId, GuildId, MessageId, RoleId, UserId};
 use sr_db::social_repo::PgSocialRepo;
 use sr_events::DomainEvent;
@@ -45,6 +45,31 @@ use sr_features::actions::{
 
 /// Content limit of a message (Discord: 2000 characters).
 const CONTENT_MAX: usize = 2000;
+
+/// Add what a temporary room's creator may do to `overwrites`, keeping the entries already there. A member
+/// entry the creator already has is combined with it; the allow wins for these four permissions.
+fn grant_room_owner(overwrites: &mut Vec<Overwrite>, owner: UserId) {
+    let grant = Permissions::VIEW_CHANNEL
+        | Permissions::CONNECT
+        | Permissions::MANAGE_CHANNELS
+        | Permissions::MOVE_MEMBERS;
+    let id = sr_core::Snowflake::new(owner.get());
+    match overwrites
+        .iter_mut()
+        .find(|o| o.kind == OverwriteKind::Member && o.id == id)
+    {
+        Some(own) => {
+            own.allow |= grant;
+            own.deny -= grant;
+        }
+        None => overwrites.push(Overwrite {
+            id,
+            kind: OverwriteKind::Member,
+            allow: grant,
+            deny: Permissions::empty(),
+        }),
+    }
+}
 
 /// Why a voice move failed.
 #[derive(Debug)]
@@ -194,6 +219,37 @@ impl PgFeatureActions {
             .ok_or(ActionError::NotFound)
     }
 
+    /// The overwrites a channel made in `category` starts from. An entry for a member who has left or a role
+    /// that is gone is left out: naming one refuses the whole channel, and it applies to nobody today. A
+    /// category that cannot be read is an error, so no channel is made more open than it.
+    async fn category_overwrites(
+        &self,
+        guild: GuildId,
+        category: ChannelId,
+    ) -> ActionResult<Vec<Overwrite>> {
+        let parent = self.channel(category).await?;
+        if parent.guild_id != Some(guild) || parent.kind != ChannelType::Category {
+            return Err(ActionError::NotFound);
+        }
+        let repo = &self.messages.repo;
+        let roles = repo.list_roles(guild).await.map_err(backend)?;
+        let mut out = Vec::new();
+        for o in repo.get_overwrites(category).await.map_err(backend)? {
+            let applies = match o.kind {
+                OverwriteKind::Role => roles.iter().any(|r| r.id.snowflake() == o.id),
+                OverwriteKind::Member => repo
+                    .get_member(guild, UserId::from(o.id))
+                    .await
+                    .map_err(backend)?
+                    .is_some(),
+            };
+            if applies {
+                out.push(o);
+            }
+        }
+        Ok(out)
+    }
+
     /// Store a system-user message in `channel` and announce it.
     async fn store(&self, channel: ChannelId, msg: OutMessage) -> ActionResult<Message> {
         let ch = self.channel(channel).await?;
@@ -260,6 +316,16 @@ impl PgFeatureActions {
     async fn everyone_can_view(&self, ch: &sr_chat::Channel) -> bool {
         let Some(gid) = ch.guild_id else { return false };
         let repo = &self.messages.repo;
+        // A thread is read through its parent's overwrites. With the parent gone there are none to read, which
+        // would look public.
+        if ch.kind.is_thread() {
+            let Some(parent) = ch.parent_id else {
+                return false;
+            };
+            if !matches!(repo.get_channel(parent).await, Ok(Some(p)) if p.guild_id == Some(gid)) {
+                return false;
+            }
+        }
         let (Ok(Some(guild)), Ok(roles)) = (repo.get_guild(gid).await, repo.list_roles(gid).await)
         else {
             return false;
@@ -716,20 +782,17 @@ impl FeatureActions for PgFeatureActions {
         let mut input = sr_chat::channel_rules::NewChannel::new(ChannelType::Voice, name);
         input.parent_id = parent;
         input.user_limit = (user_limit > 0).then_some(user_limit);
-        // The room's creator manages that one channel: rename, limit, lock, move members.
-        let overwrites = owner
-            .map(|o| {
-                vec![sr_core::permissions::Overwrite {
-                    id: sr_core::Snowflake::new(o.get()),
-                    kind: sr_core::permissions::OverwriteKind::Member,
-                    allow: Permissions::VIEW_CHANNEL
-                        | Permissions::CONNECT
-                        | Permissions::MANAGE_CHANNELS
-                        | Permissions::MOVE_MEMBERS,
-                    deny: Permissions::empty(),
-                }]
-            })
-            .unwrap_or_default();
+        // Naming an overwrite stops a new channel from taking its category's, so a room with a creator starts
+        // from a copy of the category's: a room in a private category stays private. With no creator none is
+        // named and the room inherits.
+        let mut overwrites = Vec::new();
+        if let Some(o) = owner {
+            if let Some(category) = parent {
+                overwrites = self.category_overwrites(guild, category).await?;
+            }
+            // The room's creator manages that one channel: rename, limit, lock, move members.
+            grant_room_owner(&mut overwrites, o);
+        }
         self.guilds
             .create_channel(acting, guild, input, overwrites)
             .await

@@ -97,7 +97,7 @@ pub async fn vote(
     Path((channel, message, answer)): Path<(String, String, String)>,
 ) -> MsgResult<StatusCode> {
     let t = target(&deps, &p, &channel, &message, Some(&answer)).await?;
-    deps.require_dm_open(&t.acc, t.user).await?;
+    deps.may_post(&t.acc, t.user).await?;
     let store = deps.rich_store("poll")?;
     match store
         .cast_vote(t.message.id, t.answer, t.user, deps.now_ms())

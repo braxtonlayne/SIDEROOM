@@ -133,7 +133,7 @@ describe('the guest bridge of the link’s creator', () => {
     const { room, l } = bridge();
     await settle();
     const seen: [string, string, number[]][] = [];
-    const data = guestAwareData(room.room);
+    const data = guestAwareData(room.room, () => ['4242']);
     data.onMessage((i, from, b) => seen.push([i, from, Array.from(b)]));
     l.say({ seat: 3, role: 'guest', bytes: encodeDirect(new Uint8Array([5, 6])) });
     expect(seen).toEqual([[INST, 'g3', [5, 6]]]);
@@ -156,7 +156,7 @@ describe('guestAwareData', () => {
     const { room, l } = bridge();
     await settle();
     l.published.length = 0;
-    const data = guestAwareData(room.room);
+    const data = guestAwareData(room.room, () => ['4242']);
     expect(await data.send(INST, new Uint8Array([8]))).toBe(true);
     expect(room.sent).toEqual([[INST, [8]]]);
     expect(decodeLobby(1, 'member', l.published[0]!)).toMatchObject({ kind: 'data', from: '777' });
@@ -164,7 +164,7 @@ describe('guestAwareData', () => {
 
   it('shows another member’s client a guest under its guest id, and everything else unchanged', () => {
     const room = fakeRoom();
-    const data = guestAwareData(room.room);
+    const data = guestAwareData(room.room, () => ['4242']);
     const seen: [string, number[]][] = [];
     data.onMessage((_i, from, b) => seen.push([from, Array.from(b)]));
     room.deliver(INST, '4242', new Uint8Array([1]));
@@ -177,7 +177,7 @@ describe('guestAwareData', () => {
 
   it('is a plain pass-through when no link was made, and stops listening when unsubscribed', async () => {
     const room = fakeRoom();
-    const data = guestAwareData(room.room);
+    const data = guestAwareData(room.room, () => ['4242']);
     expect(bridgeFor(INST)).toBeUndefined();
     expect(await data.send(INST, new Uint8Array([1]))).toBe(true);
     const seen: string[] = [];
@@ -212,5 +212,68 @@ describe('host handoff through the guest bridge (D-388)', () => {
     l.join({ seat: 2, role: 'guest', callsign: 'Amber Otter 42' });
     await settle();
     expect(decodeLobby(1, 'member', l.published[0]!)).toEqual({ kind: 'sys', host: '556' });
+  });
+});
+
+describe('who a relayed guest message is believed from (ARCADEMUSIC-1)', () => {
+  it('keeps the real sender for a forged member id, and for a guest id from somebody without a link', () => {
+    const room = fakeRoom();
+    const data = guestAwareData(room.room, () => ['4242']);
+    const seen: string[] = [];
+    data.onMessage((_i, from) => seen.push(from));
+    room.deliver(INST, '4242', wrapForRoom('555', new Uint8Array([1])));
+    room.deliver(INST, '999', wrapForRoom('g3', new Uint8Array([2])));
+    expect(seen).toEqual(['4242', '999']);
+  });
+});
+
+describe('a lost lobby connection (ARCADEMUSIC-6)', () => {
+  function dropping() {
+    const ends: ((code: number) => void)[] = [];
+    const open = vi.fn(() => {
+      const l = fakeLobby();
+      return {
+        ...l.lobby,
+        onEnd: (cb: (code: number) => void) => {
+          ends.push(cb);
+          return () => undefined;
+        },
+      };
+    });
+    const onGone = vi.fn();
+    startBridge({
+      instanceId: INST,
+      lobbyToken: TOKEN,
+      gameKey: generateGameKey(),
+      hostId: '555',
+      selfId: '777',
+      room: fakeRoom().room,
+      open: open as never,
+      onGone,
+    });
+    return { open, ends, onGone };
+  }
+  afterEach(() => vi.useRealTimers());
+
+  it('is opened again after a wait', async () => {
+    const { open, ends, onGone } = dropping();
+    await settle();
+    vi.useFakeTimers();
+    ends[0]!(1006);
+    expect(open).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1000);
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(onGone).not.toHaveBeenCalled();
+  });
+
+  it('is given up when the relay says the link no longer works', async () => {
+    const { open, ends, onGone } = dropping();
+    await settle();
+    vi.useFakeTimers();
+    ends[0]!(4410);
+    vi.advanceTimersByTime(60_000);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(onGone).toHaveBeenCalledTimes(1);
+    expect(bridgeFor(INST)).toBeUndefined();
   });
 });

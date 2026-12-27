@@ -257,3 +257,54 @@ async fn a_reported_ring_is_frozen_and_its_case_can_still_act_after_it_is_gone()
         .unwrap();
     }
 }
+
+/// p116 #81 (D-1095): staff remove a reported ring from its case; the audience loses it, the evidence stays.
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn staff_remove_a_reported_ring_and_keep_its_evidence() {
+    let db = TestDb::new().await.expect("test db");
+    let pool = db.pool().clone();
+    let m = Moderation::new(pool.clone(), Arc::new(uid));
+    let (author, friend, staff_id) = (
+        account(&pool, "rmauthor").await,
+        account(&pool, "rmfriend").await,
+        account(&pool, "rmstaff").await,
+    );
+    befriend(&pool, author, friend).await;
+    let photo = ring(&pool, author, "photo", "caption", true).await;
+    m.file_report(friend, &report(photo)).await.unwrap();
+    let case: i64 = sqlx::query_scalar("SELECT id FROM moderation_cases")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let s = staff(staff_id, P::MANAGE_CASES | P::STAFF_BASIC);
+    let who = Who::Staff(&s);
+    let visible = async || -> bool {
+        sqlx::query_scalar("SELECT status_ring_visible_to($1, $2)")
+            .bind(photo)
+            .bind(friend)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+
+    // A report alone hides nothing.
+    assert!(visible().await);
+    assert_eq!(
+        m.remove_reported_ring(&who, case, "  ").await.err(),
+        Some(ModError::ReasonRequired)
+    );
+    m.remove_reported_ring(&who, case, "nasty").await.unwrap();
+    assert!(!visible().await);
+    let held: bool = sqlx::query_scalar(
+        "SELECT hold_id IS NOT NULL AND deleted_at IS NOT NULL FROM status_rings WHERE id = $1",
+    )
+    .bind(photo)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(held, "the row stays under the hold");
+    assert!(m.read_held_ring(&who, photo, "evidence").await.is_ok());
+    assert_eq!(log_count(&pool, "moderation.case.ring_remove").await, 1);
+    assert!(m.remove_reported_ring(&who, case, "again").await.is_err());
+}

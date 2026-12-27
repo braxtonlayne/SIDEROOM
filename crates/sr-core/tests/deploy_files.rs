@@ -14,7 +14,7 @@
 //! The YAML is read line by line (the file keeps to a plain two-space layout; a test pins that), which
 //! avoids a YAML dependency for one file.
 
-use sr_core::config::Config;
+use sr_core::config::{Config, with_raw_env_text};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -785,9 +785,9 @@ fn the_prod_smoke_workflow_calls_things_that_exist() {
     let unit = read("deploy/systemd/sideroom-basebackup.service");
     assert!(
         unit.lines().any(|l| l.starts_with("ExecStart=")
-            && l.contains(" exec -T postgres sh -c \"")
+            && l.contains(" exec -T -u postgres postgres sh -c \"")
             && l.ends_with('"')),
-        "sideroom-basebackup.service keeps the `exec -T postgres sh -c \"...\"` shape prod-smoke.sh parses"
+        "sideroom-basebackup.service keeps the `exec -T -u postgres postgres sh -c \"...\"` shape prod-smoke.sh parses"
     );
     // The systemd stage derives the config template from INSTALL.md section 4.
     let install = read("deploy/INSTALL.md");
@@ -1958,4 +1958,134 @@ fn the_installer_rerun_puts_the_stored_image_back() {
             .any(|l| l.trim() == "SR_IMAGE=$stored_image"),
         "the rerun branch warns but leaves the SR_IMAGE given now in force"
     );
+}
+
+/// The documented point-in-time recovery failed: no env file, and root-owned base backups and target volume.
+#[test]
+fn the_documented_recovery_can_run() {
+    let page = read("deploy/BACKUP.md");
+    assert!(page.contains("dc=\"docker compose -f prod.yml --env-file .env.prod\""));
+    assert!(page.contains("postgres chown postgres:postgres /recovered"));
+    // Old base backups are handed over before they are listed or read.
+    let at = |s: &str| {
+        page.find(s)
+            .unwrap_or_else(|| panic!("BACKUP.md lacks {s:?}"))
+    };
+    assert!(
+        at("chown -R postgres:postgres /var/backups/sideroom/base")
+            < at("pitr-restore.sh /var/backups")
+    );
+    // The switch-over writes where the postgres service really mounts its data and reads its archive.
+    let mounts = compose().services["postgres"].section("volumes").join("\n");
+    for path in [
+        "/var/lib/postgresql/data",
+        "/var/lib/postgresql/wal-archive",
+        "/var/backups/sideroom",
+    ] {
+        assert!(
+            mounts.contains(&format!(":{path}")),
+            "prod.yml mounts nothing at {path}"
+        );
+        assert!(page.contains(path), "BACKUP.md does not use {path}");
+    }
+    assert!(
+        at("pitr-restore.sh /var/backups")
+            < at("cp -a /recovered/data/. /var/lib/postgresql/data/")
+    );
+    assert!(
+        at("cp -a /var/lib/postgresql/data/. /recovered/old/")
+            < at("find /var/lib/postgresql/data -mindepth 1 -delete")
+    );
+    let unit = read("deploy/systemd/sideroom-basebackup.service");
+    assert!(unit_values(&unit, "ExecStart")[0].contains(" exec -T -u postgres postgres "));
+    assert!(unit_values(&unit, "ExecStartPre")[0].contains("chown -R postgres:postgres"));
+    assert!(
+        read("deploy/scripts/prod-smoke.sh").contains("pitr-restore.sh '$base' /recovered/data")
+    );
+}
+
+/// D-1062: the Compose route copies both Garage volumes and never leaves Garage stopped.
+#[test]
+fn the_object_backup_copies_both_volumes_and_always_restarts_garage() {
+    let script = read("deploy/scripts/backup-objects.sh");
+    let at = |s: &str| {
+        script
+            .find(s)
+            .unwrap_or_else(|| panic!("backup-objects.sh lacks {s:?}"))
+    };
+    assert!(at("set SR_BACKUP_REPOSITORY") < at("dc stop garage"));
+    assert!(at("trap start_garage EXIT") < at("dc stop garage"));
+    let c = compose();
+    let mounts = c.services["garage"].section("volumes").join("\n");
+    for v in ["garage-meta", "garage-data"] {
+        assert!(mounts.contains(&format!("{v}:")), "prod.yml has no {v}");
+        at(&format!("${{project}}_{v}"));
+        for page in ["deploy/GO-LIVE.md", "deploy/BACKUP.md"] {
+            assert!(
+                read(page).contains(&format!("sideroom_{v}")),
+                "{page} does not name {v}"
+            );
+        }
+    }
+    assert!(
+        read("deploy/GO-LIVE.md")
+            .contains("File uploads are unavailable for a short time while this runs.")
+    );
+    let timer = read("deploy/systemd/sideroom-object-backup-compose.timer");
+    assert!(timer.contains("OnCalendar=Sun "), "weekly");
+}
+
+#[test]
+fn go_live_says_what_cinema_uploads_need_and_to_publish_no_aaaa_record() {
+    let page = read("deploy/GO-LIVE.md");
+    assert!(page.contains("Turn on \"Upload and ingest review queues\" in Admin > Features"));
+    assert!(page.contains("transcode worker"));
+    assert!(page.contains("Publish no AAAA record"));
+}
+
+/// The upgrade guide as written dropped the emulator cores, started the new server before its migrations, and
+/// rolled back without rebuilding the search index.
+#[test]
+fn the_upgrade_guide_keeps_the_cores_migrates_first_and_reindexes_after_a_rollback() {
+    let page = read("deploy/UPGRADE.md");
+    let at = |s: &str| {
+        page.find(s)
+            .unwrap_or_else(|| panic!("UPGRADE.md lacks {s:?}"))
+    };
+    let migrate = at("sr-server upgrade --no-backup");
+    assert!(at("cp -a <SR_WEB_DIR>/emu/cores <new>/emu/") < migrate);
+    assert!(at("up -d --no-deps --force-recreate caddy") < migrate);
+    assert!(migrate < at("$dc up -d --force-recreate sr-server"));
+    assert!(
+        !page[..migrate].contains("--force-recreate caddy sr-server"),
+        "the server is started before the migrations"
+    );
+    assert!(at("## Rolling back") < at("sr-server reindex"));
+}
+
+/// A numeric Discord client id or a digits-only password in the operator's env file stopped the server.
+#[test]
+fn numbers_in_text_settings_of_the_server_env_file_are_kept_as_typed() {
+    let vars = [
+        ("SR_DISCORD__CLIENT_ID", "001234567890123456"),
+        ("SR_SMTP__PASSWORD", "00123"),
+    ]
+    .map(|(k, v)| (k.to_owned(), v.to_owned()));
+    let cfg: Config = with_raw_env_text(Config::figment(None), vars)
+        .extract()
+        .unwrap();
+    assert_eq!(cfg.discord.client_id, "001234567890123456");
+    assert_eq!(cfg.smtp.password.expose(), "00123");
+    assert!(read("deploy/OPERATOR.md").contains("kept exactly as typed"));
+}
+
+/// The installer's umask 077 left the emulator cores and the ingest folder unreadable to the containers.
+#[test]
+fn what_the_containers_read_is_not_left_private_by_the_installer() {
+    let fetch = read("deploy/scripts/fetch-emu-cores.sh");
+    assert!(fetch.contains("\numask 022\n"));
+    assert!(fetch.contains("chmod -R a+rX \"$dest\""));
+    let install = read("deploy/install.sh");
+    assert!(install.contains("(umask 022; mkdir -p \"$SR_INGEST_DIR\")"));
+    assert!(install.contains("chmod -R a+rX \"$SR_WEB_DIR/emu/cores\""));
 }

@@ -26,6 +26,8 @@ pub struct Settings {
     pub voice_enabled: bool,
     /// Voice endpoints handed to clients; empty means the embedded SFU behind `public_url`.
     pub voice_endpoints: Vec<String>,
+    /// `voice.announce_ips`: the media addresses the embedded SFU hands out.
+    pub voice_announce_ips: Vec<String>,
     /// `SR_PAYMENTS_ESPLORA_URL`, when payments are on.
     pub esplora_url: Option<String>,
     /// `SR_PAYMENTS_ALLOW_PRIVATE_HOSTS` is `1` or `true`: `sr-payments` then accepts a private esplora address
@@ -81,6 +83,7 @@ impl Settings {
             },
             voice_enabled: cfg.voice.enabled,
             voice_endpoints: cfg.voice.endpoints.clone(),
+            voice_announce_ips: cfg.voice.announce_ips.clone(),
             esplora_url: env("SR_PAYMENTS_ESPLORA_URL")
                 .map(|u| u.trim().to_owned())
                 .filter(|u| !u.is_empty()),

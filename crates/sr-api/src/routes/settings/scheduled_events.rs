@@ -610,6 +610,8 @@ pub async fn modify_event(
     let acc = deps.guild_access(user, gid).await?;
     check_privacy(body.privacy_level)?;
     let current = deps.service.get_event(gid, eid).await.map_err(se)?;
+    // A hidden event answers like an unknown one, for edits too.
+    require_visible(&deps, user, &current).await?;
     if !sr_chat::settings::scheduled_events::can_manage(acc.perms, &current, user) {
         return Err(ErrorCode::MissingPermissions.into());
     }
@@ -716,6 +718,8 @@ pub async fn delete_event(
     let gid: GuildId = id("guild_id", &guild_id)?;
     let eid: u64 = id("event_id", &event_id)?;
     let acc = deps.guild_access(user, gid).await?;
+    let current = deps.service.get_event(gid, eid).await.map_err(se)?;
+    require_visible(&deps, user, &current).await?;
     let ev = deps
         .service
         .delete_event(acc.perms, user, gid, eid, deps.event_world())

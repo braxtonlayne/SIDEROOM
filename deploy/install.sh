@@ -387,11 +387,17 @@ fi
 
 # The ingest folder is only read; create it when missing so the bind mount has a source.
 if [ -n "$ingest_roots" ] && [ ! -d "$SR_INGEST_DIR" ]; then
-  if mkdir -p "$SR_INGEST_DIR" 2>/dev/null; then
+  if (umask 022; mkdir -p "$SR_INGEST_DIR") 2>/dev/null; then
     say "created $SR_INGEST_DIR (read-only inside the container; put files under $SR_INGEST_DIR/library/)"
   else
     echo "warning: could not create $SR_INGEST_DIR; create it before starting the stack (mkdir -p), or compose creates it root-owned." >&2
   fi
+fi
+
+# An earlier installer ran under umask 077 and made its default folder private, which the container cannot read.
+if [ -n "$ingest_roots" ] && [ "$SR_INGEST_DIR" = /srv/sideroom/ingest ] && [ -d "$SR_INGEST_DIR" ]; then
+  chmod a+rx "$SR_INGEST_DIR" 2>/dev/null ||
+    echo "warning: could not make $SR_INGEST_DIR readable; run: sudo chmod a+rx $SR_INGEST_DIR" >&2
 fi
 
 # The operator's own files (D-1046, SEC-AUD-576): an empty server env file (mode 0600) and the secrets folder (mode 0700,
@@ -564,6 +570,12 @@ case $preflight_mode in
     ;;
   *) die "SR_INSTALL_PREFLIGHT must be warn, strict or skip (got '$preflight_mode')" ;;
 esac
+
+# The same repair for emulator cores an earlier installer fetched as private files.
+if [ -n "${SR_WEB_DIR:-}" ] && [ -d "$SR_WEB_DIR/emu/cores" ]; then
+  chmod a+rx "$SR_WEB_DIR/emu" 2>/dev/null && chmod -R a+rX "$SR_WEB_DIR/emu/cores" 2>/dev/null ||
+    echo "warning: could not make $SR_WEB_DIR/emu readable; run: sudo chmod -R a+rX $SR_WEB_DIR/emu" >&2
+fi
 
 # --- optional: emulator cores (ACT-EMU-003) ---------------------------------------------------------------
 # Fetched by pinned URL and SHA-256 into the web directory (they are never part of the release bundle). A failure is a

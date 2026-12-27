@@ -3,15 +3,17 @@
 
 use super::{UserFeatDeps, body_id, me, raw, row_id, uerr};
 use crate::routes::Ext;
+use crate::routes::MaybeExt;
 use crate::routes::messages::MessagesDeps;
-use crate::routes::messages::error::{ApiJson, ApiQuery, MsgResult, invalid, parse_id};
+use crate::routes::messages::error::{ApiJson, ApiQuery, MsgError, MsgResult, invalid, parse_id};
 use crate::routes::settings::deps::{GuildAccess, SettingsDeps};
+use crate::routes::settings::{AutoModGateHandle, MessageCheck};
 use crate::{Principal, openapi::ErrorBody};
 use axum::{Json, extract::Path, http::StatusCode};
 use serde::Deserialize;
 use sr_chat::ChannelType;
 use sr_core::permissions::Permissions;
-use sr_core::{ChannelId, ErrorCode, GuildId, UserId};
+use sr_core::{ChannelId, ErrorCode, GuildId, MessageId, UserId};
 use sr_userfeat::birthdays::{Birthday, BirthdayInput, UpcomingBirthday};
 use sr_userfeat::features::{LEVELING_ID, SUGGESTIONS_ID};
 use sr_userfeat::leveling::{LeaderboardEntry, RankCard};
@@ -558,32 +560,57 @@ pub async fn submit_suggestion(
     Ext(d): Ext<UserFeatDeps>,
     Ext(s): Ext<SettingsDeps>,
     Ext(m): Ext<MessagesDeps>,
+    MaybeExt(gate): MaybeExt<AutoModGateHandle>,
     Path(guild): Path<String>,
     ApiJson(body): ApiJson<SuggestionInput>,
 ) -> MsgResult<Json<Suggestion>> {
-    let (user, gid, _) = member(&s, &p, &guild).await?;
+    let (user, gid, access) = member(&s, &p, &guild).await?;
     d.uf.require(SUGGESTIONS_ID, Some(gid))
         .await
         .map_err(uerr)?;
-    // The member must be able to see the channel their suggestion lands in.
+    let mut verdict = None;
     if let Some(ch) =
         d.uf.settings(SUGGESTIONS_ID, Some(gid))
             .await
             .map_err(uerr)?
             .id("channel")
     {
-        m.access(user, ChannelId::new(ch as u64))
-            .await?
-            .require_view()?;
+        let channel = ChannelId::new(ch as u64);
+        // The member must be able to see the channel their suggestion lands in.
+        let acc = m.access(user, channel).await?;
+        acc.require_view()?;
+        if read_only(&access, user, m.now_ms()) {
+            return Err(ErrorCode::MissingPermissions.into());
+        }
+        m.may_post(&acc, user).await?;
+        // The card is posted by the system user, so AutoMod reads the text as the member's here.
+        if let (Some(gate), Some(guild)) = (&gate, acc.channel.guild_id) {
+            let check = MessageCheck {
+                guild,
+                channel,
+                author: user,
+                content: body.content.clone(),
+                ..MessageCheck::default()
+            };
+            verdict = m
+                .screen_automod(gate.0.as_ref(), Some(s.as_ref()), &check)
+                .await?
+                .map(|v| (guild, v));
+        }
     }
-    Ok(Json(
+    let row =
         d.uf.submit_suggestion(&*d.poster, gid, raw(user), &body.content)
             .await
-            .map_err(uerr)?,
-    ))
+            .map_err(uerr)?;
+    if let Some((guild, v)) = &verdict {
+        let card = row.message_id.parse().ok().map(MessageId::new);
+        m.publish_automod_alerts(Some(s.as_ref()), *guild, v, card)
+            .await;
+    }
+    Ok(Json(row))
 }
 
-/// The server's suggestions, newest first. Members only.
+/// The server's suggestions, newest first. Members who can see the suggestions channel only.
 #[utoipa::path(
     get,
     path = "/guilds/{guild_id}/suggestions",
@@ -600,6 +627,7 @@ pub async fn list_suggestions(
     p: Principal,
     Ext(d): Ext<UserFeatDeps>,
     Ext(s): Ext<SettingsDeps>,
+    Ext(m): Ext<MessagesDeps>,
     Path(guild): Path<String>,
     ApiQuery(q): ApiQuery<SuggestionQuery>,
 ) -> MsgResult<Json<Vec<Suggestion>>> {
@@ -609,7 +637,20 @@ pub async fn list_suggestions(
         .as_deref()
         .map(|b| body_id("before", b))
         .transpose()?;
-    Ok(Json(
+    if let Some(ch) =
+        d.uf.settings(SUGGESTIONS_ID, Some(gid))
+            .await
+            .map_err(uerr)?
+            .id("channel")
+    {
+        match m.access(user, ChannelId::new(ch as u64)).await {
+            Ok(acc) => acc.require_view()?,
+            // The configured channel was deleted: each row is still judged by its own channel below.
+            Err(MsgError::Api(a)) if a.code == ErrorCode::UnknownChannel => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let rows =
         d.uf.list_suggestions(
             gid,
             q.status.as_deref(),
@@ -618,8 +659,47 @@ pub async fn list_suggestions(
             Some(raw(user)),
         )
         .await
-        .map_err(uerr)?,
-    ))
+        .map_err(uerr)?;
+    Ok(Json(visible_to(&m, user, rows).await))
+}
+
+/// A timeout or unfinished screening leaves a member read-only. Not asked as SEND_MESSAGES: a suggestions
+/// channel is often closed to members' own messages.
+pub(super) fn read_only(access: &GuildAccess, user: UserId, now_ms: i64) -> bool {
+    !access.perms.has(Permissions::ADMINISTRATOR)
+        && access.guild.owner_id != user
+        && (access.member.is_timed_out(now_ms) || access.member.pending)
+}
+
+/// The rows whose channel `user` can see. Older suggestions may sit in a channel configured before, so each is
+/// judged by its own.
+pub(super) async fn visible_to(
+    m: &MessagesDeps,
+    user: UserId,
+    rows: Vec<Suggestion>,
+) -> Vec<Suggestion> {
+    let mut seen = std::collections::HashMap::new();
+    let mut visible = Vec::with_capacity(rows.len());
+    for row in rows {
+        let ok = match seen.get(&row.channel_id) {
+            Some(ok) => *ok,
+            None => {
+                let ok = match row.channel_id.parse() {
+                    Ok(id) => m
+                        .access(user, ChannelId::new(id))
+                        .await
+                        .is_ok_and(|a| a.require_view().is_ok()),
+                    Err(_) => false,
+                };
+                seen.insert(row.channel_id.clone(), ok);
+                ok
+            }
+        };
+        if ok {
+            visible.push(row);
+        }
+    }
+    visible
 }
 
 /// Set a suggestion's status and staff response (`MANAGE_GUILD` or the staff role). The card is edited to match.

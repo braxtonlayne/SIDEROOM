@@ -47,15 +47,26 @@ impl Default for ApiSettings {
     }
 }
 
+/// The origin a browser sends for `public_url`: scheme and host in lower case, the default port and any path
+/// left out. Every exact `Origin` comparison builds its allowed value with this. A value that is not a URL with a
+/// host is returned as written, less a trailing slash.
+pub fn public_origin(public_url: &str) -> String {
+    match url::Url::parse(public_url) {
+        Ok(u) if u.origin().is_tuple() => u.origin().ascii_serialization(),
+        _ => public_url.trim_end_matches('/').to_owned(),
+    }
+}
+
 impl ApiSettings {
     /// Defaults derived from the server's public URL (its origin is the only
     /// allowed CORS origin).
     pub fn for_public_url(public_url: &str) -> Self {
+        let origin = public_origin(public_url);
         Self {
-            allowed_origins: vec![public_url.trim_end_matches('/').to_owned()],
+            secure_cookies: origin.starts_with("https://"),
+            allowed_origins: vec![origin],
             request_timeout: Duration::from_secs(30),
             readiness_timeout: Duration::from_secs(2),
-            secure_cookies: public_url.starts_with("https://"),
             rate_limit: RateLimitConfig::default(),
             trust_forwarded_for: false,
             enforce_credential_policy: true,
@@ -223,5 +234,29 @@ impl AppStateBuilder {
             settings,
             extensions: self.extensions,
         }))
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+
+    #[test]
+    fn the_allowed_origin_is_what_a_browser_sends() {
+        for (written, sent) in [
+            ("https://Chat.Example.ORG", "https://chat.example.org"),
+            ("HTTPS://chat.example.org:443/", "https://chat.example.org"),
+            (
+                "https://chat.example.org:8443",
+                "https://chat.example.org:8443",
+            ),
+            ("http://localhost:8080/", "http://localhost:8080"),
+            ("http://[::1]:8080", "http://[::1]:8080"),
+        ] {
+            assert_eq!(public_origin(written), sent, "{written}");
+        }
+        let s = ApiSettings::for_public_url("HTTPS://Chat.Example.org");
+        assert_eq!(s.allowed_origins, ["https://chat.example.org"]);
+        assert!(s.secure_cookies);
     }
 }

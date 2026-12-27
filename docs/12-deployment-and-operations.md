@@ -80,7 +80,7 @@ The crate test `crates/sr-db/tests/secret_columns.rs` scans every migration and 
 
 **Rotation.**
 
-- `server.secret_key` (TOTP encryption): generate a new key (`openssl rand -hex 32`), move the old one to `server.secret_key_previous`, restart, then run `sr-cli rotate-secret-key` to re-encrypt every TOTP secret, every sealed interactions signing seed and every storage mount secret (each is re-sealed under the current key, so a mount whose secret still needs the old key makes the command fail with a hint instead of losing it). After it reports zero remaining, remove the old key from `server.secret_key_previous`.
+- `server.secret_key` (every value sealed in the database: TOTP secrets, interactions signing seeds, storage mount secrets, the Web Push key, bridge tokens, arcade signing seeds): back up, generate a new key (`openssl rand -hex 32`), move the old one to `server.secret_key_previous`, restart, then run `sr-cli rotate-secret-key` until a run exits 0 and reports no value still sealed with a previous key. Only then remove the old key from `server.secret_key_previous`. The exact drill, and what is lost with a lost key, are in `deploy/RUNBOOK.md`.
 - `database.url` password: create the new password in Postgres, update the secret file, restart, then drop the old password. Use a separate Postgres role per service (optional hardening, not set up by the shipped files) so each rotates independently.
 - `storage.*` keys: create a second key pair at the provider, switch the secret files, restart, delete the old pair.
 - `voice.token_secret`: the gateway and every SFU must share it. Change it on all nodes and restart them together; open voice sessions reconnect and fetch new join tokens. `voice.turn.secret` must match coturn's `static-auth-secret`; change both and restart coturn then the server.
@@ -136,7 +136,7 @@ How the rules read in practice:
 - `sr-transcoder` is a single static binary plus FFmpeg (with NVENC) in a Docker image `ghcr.io/<owner>/sideroom-transcoder:<ver>-cuda` (`<ver>` is the release tag, its leading v included).
 - Run it on a rented GPU box (Vast.ai, RunPod, Hetzner GEX) or any home PC:
   `sr-transcoder --server https://<host> --token <worker-token> --concurrency 2`
-- Workers authenticate with a worker token created in Admin → Transcoding. They claim jobs over HTTPS, download originals with signed URLs, encode, and upload renditions with presigned multipart PUTs. **No inbound ports are needed on the worker.**
+- Workers authenticate with a worker token created in Admin → Transcoding. They claim jobs over HTTPS, download originals with signed URLs, encode, and upload renditions with presigned multipart PUTs. **No inbound ports are needed on the worker.** A worker also probes every upload with its own `ffprobe` (D-1074), so Cinema needs a connected worker; `SR_FFPROBE` makes the server probe instead. Upgrade workers together with the server.
 - CPU fallback (x264) is automatic when no NVENC is detected (slow but works).
 - Admin → Transcoding shows the queue, ETA, per-worker throughput, failures with logs, and a "rent a GPU" checklist.
 - Images (CUDA and CPU), the run commands and the full "rent a GPU" guide are in [`deploy/TRANSCODER.md`](../deploy/TRANSCODER.md); the Worker API is in [`specs/cinema-media.md`](specs/cinema-media.md) section 4.4.
@@ -159,7 +159,7 @@ Shipped: `deploy/scripts/backup.sh`, `restore.sh` and `restore-drill.sh`; WAL ar
 
 ## 6. Upgrades
 
-Semantic-versioned releases. `sr-cli upgrade` checks, takes a pre-upgrade DB snapshot (skippable with `--no-backup`) and runs migrations (`--dry-run` shows what would be applied); restarting the service is the operator's step. Migrations are forward-only and must be backward-compatible with the previous release's binaries for one version (expand/contract), so rollbacks are safe.
+Semantic-versioned releases. `sr-cli upgrade` checks, takes a pre-upgrade DB snapshot (skippable with `--no-backup`) and runs migrations (`--dry-run` shows what would be applied); restarting the service is the operator's step. Migrations are forward-only and must be backward-compatible with the previous release's binaries for one version (expand/contract), so rollbacks are safe. The wave 116 release is an exception: stop the old server before migrating and do not roll back the binary alone (`deploy/UPGRADE.md`).
 
 Search indexes (D-1037): upgrading the search library does not need a reindex. The 0.27 release of the search library (tantivy) reads and writes index format 7, which 0.26.2 wrote, so the existing `search` folder is opened as it is and no `search.reindex` or other admin step is needed; `crates/sr-search/tests/index_0_26.rs` opens a copy of a 0.26.2 index, reads it and writes to it. Only a release that changes the index format would say otherwise in its upgrade notes. After a restore the search folder (`search.dir`) is not part of the database; if search is empty or stale, run `sr-cli reindex` (it queues `search.reindex`). Where the folder is (D-1039): on the systemd route `/var/lib/sideroom/search` (the unit sets `SR_SEARCH__DIR`; the library and cinema indexes are its `library/` and `cinema/` subfolders); on the Compose route `/var/lib/sideroom/search` inside the `sr-server` container, on the `search-index` volume, which `search-init` hands to uid 65532 and which survives a recreated container and an upgrade.
 

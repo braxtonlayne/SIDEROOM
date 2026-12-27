@@ -1,6 +1,18 @@
 # Upgrading
 
-Releases are semantic-versioned. Migrations are forward-only and each release must work with the previous release's binary for one version (expand/contract, doc 12 section 6), so a rollback of one version is safe.
+Releases are semantic-versioned. Migrations are forward-only and each release must work with the previous release's binary for one version (expand/contract, doc 12 section 6), so a rollback of one version is safe. **The wave 116 release is an exception: read the next section before you touch anything.**
+
+## Read this first: the wave 116 release (2026-12-26)
+
+**Stop the old server before you migrate, and never run the old and new server together. Do not go back to the old binary on the new schema.** The channels table is renamed behind a view, and the old server does not know about the new hold records: it reaps a deleted server too early (or fails every run on a held message), and its holds can be released in a way that unfreezes other content. So in the routine upgrade below, stop the old server after the backup and before step 6 (`$dc stop sr-server`, or `systemctl stop sr-server`); several servers must all be stopped. To go back, restore the pre-upgrade dump into an empty database (the second case under "Rolling back").
+
+- **Upgrade transcode workers together with the server.** The worker now probes uploads and an older one is never given that job. Videos that failed because the server had no `ffprobe` need "Probe again".
+- **Check each server's existing onboarding questions for powerful roles.** Saving onboarding now needs the right to assign each role it adds, but answers saved earlier are not re-checked.
+- **Withdrawn submissions older than 14 days have their files purged** by the first sweep after the upgrade.
+- **Push subscriptions are cleared** and each row is now tied to a sign-in. Devices register for notifications again by themselves the next time the app is opened; a browser that only subscribes from a click, or one that cleared its site data at sign-out, has to turn them on again.
+- Pending account deletion requests made with the staff button appear in the data request queue.
+- Bridges that mirror a whole Discord server are paused at start unless you set `SR_BRIDGE__ALLOW_WHOLE_SERVER=true`. Leave it unset: that mode has known faults. "Only bridge these" is not affected.
+- An account, a bot included, is now limited to 25 live gateway sessions, so a bot with more than 25 shards cannot connect.
 
 `sr-cli upgrade` does the database half in one command: it compares the database with this release's migrations, refuses a database that is newer than the program or has a failed migration, takes a pre-upgrade backup (`sr-cli backup`, needs `pg_dump`; `--no-backup` skips it) and applies what is pending. `sr-cli upgrade --dry-run` only lists it. Steps 2 and 6 below are that command; the rest stay manual.
 
@@ -23,22 +35,22 @@ dc="docker compose -f prod.yml --env-file .env.prod"
    On a plain-binary install run `deploy/scripts/backup.sh` with `SR_DATABASE_URL` set instead.
 3. Update the deploy files to the release: the new `deploy/` folder (at least `compose/prod.yml`, `compose/caddy/`, `compose/garage/` and `scripts/`, which the postgres container mounts) replaces the old one, and your `compose/.env.prod` and `compose/garage/garage.prod.toml` stay as they are. Compare `compose/.env.prod.example` with your `.env.prod` and add any key the release introduced (`docker compose config` fails with "set X in .env.prod" for a required one). The release has no `deploy/` bundle: fetch the new tag the way GO-LIVE.md section 3 does (`git clone --branch <tag> --depth 1 <repo-url> /opt/sideroom-src-new`), then `cp -a /opt/sideroom-src-new/deploy/. /opt/sideroom/deploy/` and `cp -a /opt/sideroom-src-new/packages/. /opt/sideroom/packages/`, which adds and replaces the tracked files and leaves your `.env.prod` and `garage.prod.toml` alone. Your Compose server env file, `/etc/sideroom/server.env`, lives outside `deploy/` and is kept. Your secrets folder, `/etc/sideroom/secrets`, lives outside `deploy/` and is kept like `server.env`; the new `prod.yml` mounts it read-only into `sr-server`. Nothing is regenerated: `install.sh` is for a first install. On a machine that already has `.env.prod` it does not rewrite anything but it does run every step again (pull, migrations, the CORS rule, `up -d`), so use the steps below to upgrade, not the installer.
 4. Pull the new image (Compose: change `SR_IMAGE` in `.env.prod`, `$dc pull`) or install the new binary.
-5. Unpack the new web build into `SR_WEB_DIR`. The server reads the same directory (read-only, `SR_WEB__ROOT`; see "the web app is served by the server" below), so the swap applies to both containers: recreate Caddy and the server (`$dc up -d --force-recreate caddy sr-server`) after swapping the directory itself. Replace it atomically (unpack beside it, then swap the directory) so no visitor sees a half-written build. On Compose the directory is a bind mount: after swapping the directory itself, recreate Caddy (`$dc up -d --force-recreate caddy`) so it sees the new one; unpacking over the existing files needs nothing. Open tabs keep working: the service worker keeps serving the old build until the visitor accepts the "new version" toast.
+5. Unpack the new web build beside `SR_WEB_DIR`, not over it. The emulator cores are not part of the build: if you have them, copy them into the new folder before the swap (`mkdir -p <new>/emu && cp -a <SR_WEB_DIR>/emu/cores <new>/emu/`), or run `deploy/scripts/fetch-emu-cores.sh --dest <new>/emu/cores` ([EMULATOR.md](EMULATOR.md)). Then swap the directory atomically so no visitor sees a half-written build, and keep the previous folder until step 8 passes (rolling back needs it). On Compose the directory is a bind mount, so recreate Caddy, and Caddy alone, to make it see the new one: `$dc up -d --no-deps --force-recreate caddy`. Do **not** recreate the server yet: that would start the new release before its migrations (step 7 does it). Open tabs keep working: the service worker keeps serving the old build until the visitor accepts the "new version" toast.
 6. Apply migrations **before** starting the new server: `sr-cli upgrade` (with Compose, from the new image, since step 4 changed `SR_IMAGE`; step 2 already backed up and the image has no `pg_dump`, hence `--no-backup`; the image carries `sr-cli`):
 
    ```
    $dc run --rm --no-deps --entrypoint /usr/local/bin/sr-cli sr-server upgrade --no-backup
    ```
 
-   The old server keeps running during this; the previous binary tolerates the new schema by the one-version rule.
-7. Restart: `$dc up -d sr-server` or `systemctl restart sr-server`. The server drains for up to 25 s, then jobs for another 25 s, so allow a minute. The search index is on the `search-index` volume (Compose) or in `/var/lib/sideroom/search` (systemd) and survives an upgrade; an install made before this release kept it inside the old container, so after the first upgrade run `sr-cli reindex` once (it queues the job; the server does the work). With the `monitoring` profile on, also run `$dc up -d prometheus`: Prometheus lives in the server container's network namespace and must follow a recreated server.
+   The old server keeps running during this; the previous binary tolerates the new schema by the one-version rule (not for the wave 116 release: stop it first, see the top of this page).
+7. Restart: `$dc up -d --force-recreate sr-server` (this also gives it the new web folder) or `systemctl restart sr-server`. The server drains for up to 25 s, then jobs for another 25 s, so allow a minute. The search index is on the `search-index` volume (Compose) or in `/var/lib/sideroom/search` (systemd) and survives an upgrade; an install made before this release kept it inside the old container, so after the first upgrade run `sr-cli reindex` once (it queues the job; the server does the work). With the `monitoring` profile on, also run `$dc up -d prometheus`: Prometheus lives in the server container's network namespace and must follow a recreated server.
 8. Check readiness, the Grafana overview, and the error ratio for ten minutes. Caddy answers `/readyz` with 404 (it lists dependency errors; the shipped `Caddyfile.prod` has a `handle /readyz` block for this), so ask the server itself: `$dc exec sr-server /usr/local/bin/sr-server healthcheck` (exit 0 = ready; `$dc ps` shows the same probe as the container health), or `curl -fsS http://127.0.0.1:8080/readyz` on a plain-binary install. `https://<domain>/healthz` through Caddy must answer too.
 
 ## Rolling back
 
 Two cases, in this order of preference.
 
-**The migration ran and the new release is bad.** Roll back the binary and web build to the previous release, and leave the database alone: the previous binary tolerates the new schema by the one-version rule. With Compose, put the old `SR_IMAGE` back in `.env.prod` (and the old deploy files and web build if the release changed them) and run `$dc up -d sr-server`.
+**The migration ran and the new release is bad.** (Never for the wave 116 release: use the second case.) Roll back the binary and web build to the previous release, and leave the database alone: the previous binary tolerates the new schema by the one-version rule. With Compose, put the old `SR_IMAGE` back in `.env.prod` (and the old deploy files and web build if the release changed them) and run `$dc up -d sr-server`.
 
 **The migration itself failed, or the previous binary cannot read the new schema** (a release note will say so; migration 0803 below is one). Go back to the pre-upgrade dump from step 2. Restore it into an *empty* database, not over the upgraded one: `SR_RESTORE_FORCE=1` only drops the objects the dump contains, so tables a newer migration added stay behind and the next upgrade then stops on "already exists". With Compose, using the dump path step 2 printed:
 
@@ -48,6 +60,8 @@ $dc exec -T postgres psql -X -U sideroom -d postgres -c 'drop database sideroom 
 $dc exec -T -u postgres postgres sh -c "sh /opt/sideroom/scripts/restore.sh /var/backups/sideroom/db/sideroom-<stamp>.dump postgres://sideroom@/sideroom"
 # set the previous SR_IMAGE in .env.prod (and the previous deploy files), then
 $dc up -d sr-server
+# the search index is not in the dump and still holds what was written after it: rebuild it
+$dc run --rm --no-deps --entrypoint /usr/local/bin/sr-cli sr-server reindex
 ```
 
 Everything written after the backup is lost; the restored database is exactly the one the previous release had. Report the failing migration.
@@ -55,6 +69,14 @@ Everything written after the backup is lost; the restored database is exactly th
 ## When the version skips
 
 Upgrading across several releases: step through each release in order, running `sr-cli migrate` at each, unless the release notes say a jump is safe.
+
+## Release notes: text settings from the environment are kept exactly as given
+
+A number, `true` or a leading zero in a text setting (a Discord client id, a password) is now kept as typed. So are quotes and outer spaces, which were removed before. This matters where nothing else removes them: `docker run -e` and `--env-file`, and Kubernetes values. There `SR_SERVER__SECRET_KEY="..."` now includes the quotes and stops the server, and a quoted password fails to sign in. Remove them. Compose env files and systemd `EnvironmentFile=` remove quotes themselves, so nothing changes there.
+
+## Release notes: the base backup unit runs as postgres
+
+Copy the new `deploy/systemd/sideroom-basebackup.service` to `/etc/systemd/system/` and run `systemctl daemon-reload`. It hands older, root-owned base backups to the postgres user before it writes a new one.
 
 ## Release notes: release builds refuse test-only settings; metrics stay on loopback (wave 54, SEC-AUD-028, SEC-AUD-031)
 

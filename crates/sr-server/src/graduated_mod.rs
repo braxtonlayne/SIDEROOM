@@ -9,9 +9,11 @@ use serde_json::json;
 use sqlx::PgPool;
 use sr_admin::AdminService;
 use sr_api::auth::AccountRestrictions;
+use sr_core::UserId;
 use sr_db::DbResult;
 use sr_db::jobs::{self, Job};
 use sr_db::runner::{HandlerError, JobRunner};
+use sr_events::{DomainEvent, EventBus, Topic};
 use sr_moderation::{Moderation, NoticeSink};
 
 /// Kind of the housekeeping job.
@@ -45,6 +47,50 @@ pub struct AdminNoticeSink(pub AdminService);
 impl NoticeSink for AdminNoticeSink {
     async fn published(&self) {
         self.0.banners_changed().await;
+    }
+}
+
+/// The notice sink that also ends the calls of the newly restricted (D-1102): after a notice, everyone whose
+/// timeout or case freeze began just now is told to the gateway, which disconnects them.
+pub struct RestrictionNotices {
+    pub banners: AdminNoticeSink,
+    pub pool: PgPool,
+    pub bus: Arc<dyn EventBus>,
+}
+
+#[async_trait]
+impl NoticeSink for RestrictionNotices {
+    async fn published(&self) {
+        self.banners.published().await;
+        end_restricted_calls(&self.pool, self.bus.as_ref()).await;
+    }
+}
+
+/// Publish `CallRestricted` for each account whose timeout or case freeze started in the last minutes. A
+/// failure is logged only: the gateway's voice sweep ends the call within seconds anyway.
+pub async fn end_restricted_calls(pool: &PgPool, bus: &dyn EventBus) {
+    let accounts = sqlx::query_scalar::<_, i64>(
+        "SELECT DISTINCT account_id FROM member_restrictions WHERE state = 'active' AND ends_at > now() \
+         AND kind IN ('timeout', 'case_freeze') AND starts_at > now() - interval '5 minutes'",
+    )
+    .fetch_all(pool)
+    .await;
+    let accounts = match accounts {
+        Ok(a) => a,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not list newly restricted accounts");
+            return;
+        }
+    };
+    for id in accounts {
+        let Ok(id) = u64::try_from(id) else { continue };
+        let user = UserId::new(id);
+        if let Err(e) = bus
+            .publish(Topic::User(user), DomainEvent::CallRestricted { user })
+            .await
+        {
+            tracing::warn!(%user, error = %e, "could not end a restricted account's call");
+        }
     }
 }
 

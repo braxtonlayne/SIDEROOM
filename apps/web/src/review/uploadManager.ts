@@ -8,6 +8,7 @@ import {
   MemoryLedger as SharedMemoryLedger,
   type Ledger as SharedLedger,
 } from '../lib/uploadLedger';
+import { errorMessages } from './api';
 import type * as P from './apiP13';
 
 export const PART_CONCURRENCY = 4;
@@ -100,6 +101,7 @@ export class UploadManager {
   private live = new Map<string, Live>();
   private subs = new Set<() => void>();
   private cache: UploadTask[] = [];
+  private refusals = 0;
   constructor(
     private api: UploadApi,
     private ledger: Ledger,
@@ -150,8 +152,38 @@ export class UploadManager {
 
   /** Start uploading `file` into a chapter; resolves when it is complete (rejects when it fails or is cancelled). */
   async enqueue(submissionId: string, chapterId: string, file: File): Promise<void> {
-    const { entry, urls } = await this.open(submissionId, chapterId, file);
-    return this.start(entry, urls);
+    let opened: { entry: LedgerEntry; urls: Map<number, string> };
+    try {
+      opened = await this.open(submissionId, chapterId, file);
+    } catch (err) {
+      this.refused(submissionId, chapterId, file, err);
+      throw err;
+    }
+    return this.start(opened.entry, opened.urls);
+  }
+
+  /**
+   * The server gave no slot: keep a failed row with its reason, so a caller that does not wait for the whole
+   * upload (the Cinema picker) still shows it. It lives in memory only; "again" asks for a new slot.
+   */
+  private refused(submissionId: string, chapterId: string, file: File, err: unknown) {
+    const id = `refused-${++this.refusals}`;
+    const entry: LedgerEntry = {
+      id,
+      submissionId,
+      chapterId,
+      uploadId: '',
+      filename: file.name,
+      size: file.size,
+      partSize: 1,
+      partCount: 0,
+      done: [],
+      state: 'failed',
+      error: errorMessages(err).join(' '),
+      ended: true,
+    };
+    this.live.set(id, { entry, file, urls: new Map(), abort: new AbortController() });
+    this.emit();
   }
 
   /** Ask the server for an upload slot and remember it in the ledger. */
@@ -330,6 +362,13 @@ export class UploadManager {
     try {
       opened = await this.open(submissionId, chapterId, named);
     } catch (err) {
+      const error = errorMessages(err).join(' ');
+      if (old.entry.uploadId === '') {
+        // A refused row never had a slot and stays out of the ledger.
+        old.entry = { ...old.entry, error };
+        this.emit();
+        return;
+      }
       await this.persist(old, { error: err instanceof Error ? err.message : String(err) });
       return;
     }

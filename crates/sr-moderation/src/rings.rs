@@ -11,16 +11,24 @@
 //!   copied to the instance bucket by the job.
 //!
 //! Staff read the held file through [`Moderation::read_held_ring`], which writes the access-log row first.
+//! A report alone does not hide a ring: it stays up until staff remove it from the case
+//! ([`Moderation::remove_reported_ring`], D-1095) or it expires for its audience.
 
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 use sr_admin::AccessKind;
 use sr_core::PlatformPermissions as P;
 
-use crate::error::{ModError, ModResult};
-use crate::model::Who;
+use crate::cases::load;
+use crate::error::{ModError, ModResult, conflict};
+use crate::holds::{HoldRequest, HoldScope, place_hold_in};
+use crate::model::{Access, CaseState, CaseSummary, TargetKind, Who};
 use crate::rules;
-use crate::service::{Moderation, log_staff, require_staff};
+use crate::self_cases::list_filter;
+use crate::service::{Moderation, log_staff, push_event, require_staff};
+
+/// What the author is told (D-1095).
+pub const RING_REMOVED_DM: &str = "Your status ring was removed by the SIDE ROOM staff.";
 
 /// The author of a ring `reporter` can see, or `None` when the ring is hidden from them or not there.
 pub(crate) async fn visible_author(
@@ -103,6 +111,18 @@ impl Moderation {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(ModError::NotFound("ring"))?;
+        // D-1063: not through the hold of a case about the viewer either.
+        let not_own = list_filter(&mut tx, who).await?;
+        let own: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS(SELECT 1 FROM moderation_holds h JOIN moderation_cases c ON c.id = h.case_id \
+             WHERE h.id = $1 AND NOT ({not_own}))"
+        )))
+        .bind(row.try_get::<i64, _>("hold_id")?)
+        .fetch_one(&mut *tx)
+        .await?;
+        if own {
+            return Err(ModError::NotFound("ring"));
+        }
         log_staff(
             &mut tx,
             who,
@@ -120,5 +140,95 @@ impl Moderation {
         };
         tx.commit().await?;
         Ok(out)
+    }
+
+    /// Staff remove a reported status ring from its case (D-1095, platform staff with `MANAGE_CASES`, a
+    /// reason). The ring stops being served to everybody at once (`deleted_at`); row and file stay under the
+    /// case's hold as evidence. The author gets the usual notice, which never names the reporter.
+    pub async fn remove_reported_ring(
+        &self,
+        who: &Who<'_>,
+        case_id: i64,
+        reason: &str,
+    ) -> ModResult<CaseSummary> {
+        require_staff(who, P::MANAGE_CASES, "MANAGE_CASES")?;
+        let reason = rules::reason(Some(reason))?;
+        let mut tx = self.pool.begin().await?;
+        crate::holds::lock_holds(&mut tx).await?;
+        let case = load(&mut tx, who, case_id, Access::Manage, true).await?;
+        let (TargetKind::StatusRing, Some(ring)) =
+            (case.summary.target_kind, case.summary.target_id)
+        else {
+            return Err(conflict("This case is not about a status ring"));
+        };
+        let (author, hold, removed): (i64, Option<i64>, bool) = sqlx::query_as(
+            "SELECT author_id, hold_id, deleted_at IS NOT NULL FROM status_rings \
+             WHERE id = $1 FOR UPDATE",
+        )
+        .bind(ring)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| conflict("The ring is already gone"))?;
+        if removed {
+            return Err(conflict("The ring was already removed"));
+        }
+        // Removing never loses the evidence: a ring whose hold was released is frozen again first.
+        if hold.is_none() {
+            place_hold_in(
+                &mut tx,
+                &self.ids,
+                &HoldRequest {
+                    case_id,
+                    scope: HoldScope::StatusRing(ring),
+                    reason: "Reported by a member".to_owned(),
+                    actor: None,
+                },
+            )
+            .await?;
+        }
+        sqlx::query("UPDATE status_rings SET deleted_at = now() WHERE id = $1")
+            .bind(ring)
+            .execute(&mut *tx)
+            .await?;
+        push_event(
+            &mut tx,
+            self.next_id(),
+            case_id,
+            Some(who.user_id()),
+            "action_performed",
+            json!({ "action": "remove_ring", "note": reason }),
+        )
+        .await?;
+        if rules::can_transition(case.summary.state, CaseState::Actioned) {
+            sqlx::query(
+                "UPDATE moderation_cases SET state = 'actioned', updated_at = now(), \
+                 first_action_at = COALESCE(first_action_at, now()) WHERE id = $1",
+            )
+            .bind(case_id)
+            .execute(&mut *tx)
+            .await?;
+            push_event(
+                &mut tx,
+                self.next_id(),
+                case_id,
+                Some(who.user_id()),
+                "state_changed",
+                json!({ "from": case.summary.state.as_str(), "to": "actioned" }),
+            )
+            .await?;
+        }
+        log_staff(
+            &mut tx,
+            who,
+            AccessKind::AdminAction,
+            "moderation.case.ring_remove",
+            ("case", case_id),
+            &reason,
+            json!({ "ring_id": ring.to_string() }),
+        )
+        .await?;
+        tx.commit().await?;
+        self.dm_subject(author, RING_REMOVED_DM).await;
+        self.case_summary_for(who, case_id).await
     }
 }

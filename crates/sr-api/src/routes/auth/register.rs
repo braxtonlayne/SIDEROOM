@@ -230,7 +230,7 @@ pub async fn register(
     };
 
     let (_, cookie) = svc
-        .start_session(&state, registered.account_id, user_agent(&headers))
+        .start_session(&state, registered.account_id, user_agent(&headers), &ip)
         .await?;
     let mut cookies = vec![(header::SET_COOKIE, cookie)];
     if let Some(token) = &link_token {

@@ -3,6 +3,9 @@
 
 use super::error::{MsgError, MsgResult};
 use super::store::MessageStore;
+use crate::routes::settings::{
+    AutoModGate, AutoModVerdict, MessageCheck, SettingsDeps, alert_execution_payload,
+};
 use async_trait::async_trait;
 use moka::future::Cache;
 use sr_chat::message_hooks::MessageHooks;
@@ -15,14 +18,14 @@ use sr_chat::{
 use sr_core::permissions::Permissions;
 use sr_core::snowflake::SnowflakeError;
 use sr_core::{
-    AttachmentId, ChannelId, Clock, ErrorCode, GuildId, MessageId, Snowflake, SnowflakeGenerator,
-    UserId,
+    ApiError, AttachmentId, ChannelId, Clock, ErrorCode, GuildId, MessageId, Snowflake,
+    SnowflakeGenerator, UserId,
 };
 use sr_events::{DomainEvent, EventBus, Topic};
 use sr_storage::ObjectStorage;
 use sr_storage::cdn::CdnSigner;
 use sr_storage::upload::SizePolicy;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// Upload size entitlement (donor perks and server level, doc 08, D-238). `guild` is the server
@@ -93,7 +96,92 @@ pub trait DmAnnouncer: Send + Sync {
 pub trait DmSendGate: Send + Sync {
     /// True when `user` may not act (send, react, vote, ring) in 1:1 DM `channel`.
     async fn dm_closed(&self, channel: ChannelId, user: UserId) -> bool;
+
+    /// [`Self::dm_closed`] that tells a failed read apart from a block, so a scheduled send can try again
+    /// (D-1054). The default cannot, and answers what `dm_closed` answers.
+    async fn try_dm_closed(&self, channel: ChannelId, user: UserId) -> Result<bool, String> {
+        Ok(self.dm_closed(channel, user).await)
+    }
 }
+
+/// What posting needs to know about an account (D-1054, D-1070).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PosterFacts {
+    /// The account is `active`: not banned, deactivated or deleted.
+    pub active: bool,
+    /// A platform timeout or a case freeze is in force (MOD-GRD-001).
+    pub restricted: bool,
+    pub email_verified: bool,
+    pub created_at_ms: i64,
+    /// A confirmed authenticator app or a passkey.
+    pub two_factor: bool,
+}
+
+/// Where [`PosterFacts`] come from: the database in the server, a table in tests.
+#[async_trait]
+pub trait PosterStanding: Send + Sync {
+    async fn facts(&self, user: UserId) -> Result<PosterFacts, String>;
+}
+
+/// Why a member may not post.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PostRefusal {
+    AccountInactive,
+    Restricted,
+    DmClosed,
+    EmailUnverified,
+    AccountTooNew,
+    MembershipTooNew,
+    TwoFactorMissing,
+    /// A check could not be read: nothing is posted, and a scheduled send is tried again.
+    Unavailable(String),
+}
+
+impl PostRefusal {
+    fn code(&self) -> ErrorCode {
+        match self {
+            Self::AccountInactive => ErrorCode::MissingAccess,
+            Self::Restricted => ErrorCode::SrAccountRestricted,
+            Self::DmClosed => ErrorCode::CannotSendMessagesToUser,
+            Self::EmailUnverified | Self::AccountTooNew | Self::MembershipTooNew => {
+                ErrorCode::VerifyAccount
+            }
+            Self::TwoFactorMissing => ErrorCode::TwoFactorRequired,
+            Self::Unavailable(_) => ErrorCode::ApiResourceOverloaded,
+        }
+    }
+
+    /// The text the composer shows.
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::EmailUnverified => "This server needs a verified email before you can post.",
+            Self::AccountTooNew => {
+                "Your account is too new to post here. Try again in a few minutes."
+            }
+            Self::MembershipTooNew => {
+                "You can post here after you have been a member for 10 minutes."
+            }
+            Self::TwoFactorMissing => {
+                "This server needs two-factor authentication before you can post."
+            }
+            other => other.code().message(),
+        }
+    }
+}
+
+impl From<PostRefusal> for MsgError {
+    fn from(r: PostRefusal) -> Self {
+        if let PostRefusal::Unavailable(e) = &r {
+            tracing::error!(error = %e, "a posting check failed; refusing the post");
+        }
+        Self::Api(ApiError::with_message(r.code(), r.message()))
+    }
+}
+
+/// Verification Level Medium: how old an account must be (D-1070).
+const MIN_ACCOUNT_AGE_MS: i64 = 5 * 60 * 1000;
+/// Verification Level High: how long ago the member must have joined.
+const MIN_MEMBERSHIP_MS: i64 = 10 * 60 * 1000;
 
 /// Object-safe view of the `ChatService` operations used here.
 #[async_trait]
@@ -233,6 +321,8 @@ pub struct MessagesDeps {
     cdn: Option<CdnSigner>,
     dm_announcer: Option<Arc<dyn DmAnnouncer>>,
     dm_gate: Option<Arc<dyn DmSendGate>>,
+    /// Account facts for the Verification Level and unattended sends; set once by the composition root.
+    standing: OnceLock<Arc<dyn PosterStanding>>,
     /// Source of the 18+ confirmation for age-restricted channels (D-032).
     age: Option<Arc<dyn crate::routes::search::AgeGate>>,
     safety: Option<Arc<dyn ViewerSafety>>,
@@ -293,6 +383,7 @@ impl MessagesDeps {
             cdn: None,
             dm_announcer: None,
             dm_gate: None,
+            standing: OnceLock::new(),
             age: None,
             safety: None,
             audit: None,
@@ -374,6 +465,153 @@ impl MessagesDeps {
             return Err(ErrorCode::CannotSendMessagesToUser.into());
         }
         Ok(())
+    }
+
+    /// Where the Verification Level (D-1070) and unattended sends (D-1054) read account facts. Callable on a
+    /// shared handle; only the first call counts. Without one, neither check applies.
+    pub fn set_poster_standing(&self, standing: Arc<dyn PosterStanding>) {
+        if self.standing.set(standing).is_err() {
+            tracing::warn!("the poster standing was already set");
+        }
+    }
+
+    /// The account half of "may this member post": what authentication and the posting-route gate check for a
+    /// live request, for a send made without one (a scheduled message).
+    pub async fn require_account_may_post(&self, user: UserId) -> Result<(), PostRefusal> {
+        let Some(standing) = self.standing.get() else {
+            return Ok(());
+        };
+        let facts = standing
+            .facts(user)
+            .await
+            .map_err(PostRefusal::Unavailable)?;
+        if !facts.active {
+            return Err(PostRefusal::AccountInactive);
+        }
+        if facts.restricted {
+            return Err(PostRefusal::Restricted);
+        }
+        Ok(())
+    }
+
+    /// The one "may this member post here" check of every way to post (D-1070): a block in a 1:1 DM, and the
+    /// server's Verification Level. The owner, members with a role and bots are exempt from the level.
+    pub async fn may_post(&self, acc: &Access, user: UserId) -> Result<(), PostRefusal> {
+        let Some(gid) = acc.channel.guild_id else {
+            if let Some(g) = &self.dm_gate {
+                let closed = g
+                    .try_dm_closed(acc.channel.id, user)
+                    .await
+                    .map_err(PostRefusal::Unavailable)?;
+                if closed {
+                    return Err(PostRefusal::DmClosed);
+                }
+            }
+            return Ok(());
+        };
+        let Some(guild) = &acc.guild else {
+            return Ok(());
+        };
+        let level = guild.verification_level;
+        if level == 0 || guild.owner_id == user {
+            return Ok(());
+        }
+        let Some(standing) = self.standing.get() else {
+            return Ok(());
+        };
+        let Some(member) = self
+            .repo
+            .get_member(gid, user)
+            .await
+            .map_err(|e| PostRefusal::Unavailable(e.to_string()))?
+        else {
+            // Not a member: the permission check refuses the send.
+            return Ok(());
+        };
+        if !member.role_ids.is_empty() {
+            return Ok(());
+        }
+        let users = self
+            .users
+            .users(&[user])
+            .await
+            .map_err(|e| PostRefusal::Unavailable(e.to_string()))?;
+        if users.iter().any(|u| u.bot) {
+            return Ok(());
+        }
+        let facts = standing
+            .facts(user)
+            .await
+            .map_err(PostRefusal::Unavailable)?;
+        let now = self.now_ms();
+        if !facts.email_verified {
+            return Err(PostRefusal::EmailUnverified);
+        }
+        if level >= 2 && now.saturating_sub(facts.created_at_ms) < MIN_ACCOUNT_AGE_MS {
+            return Err(PostRefusal::AccountTooNew);
+        }
+        if level >= 3 && now.saturating_sub(member.joined_at_ms) < MIN_MEMBERSHIP_MS {
+            return Err(PostRefusal::MembershipTooNew);
+        }
+        if level >= 4 && !facts.two_factor {
+            return Err(PostRefusal::TwoFactorMissing);
+        }
+        Ok(())
+    }
+
+    /// AutoMod (LNG-SSET-059/060) for anything a person publishes: a new or edited message, a thread name, a
+    /// forum post, a suggestion, a scheduled send. A blocking rule answers Discord's 200000 and its alerts go
+    /// out; the caller publishes the alerts of an allowed text with [`Self::publish_automod_alerts`] once it is
+    /// stored. A failing check lets the text through and is logged: AutoMod is a filter, not a security
+    /// boundary.
+    pub async fn screen_automod(
+        &self,
+        gate: &dyn AutoModGate,
+        settings: Option<&SettingsDeps>,
+        check: &MessageCheck,
+    ) -> MsgResult<Option<AutoModVerdict>> {
+        match gate.evaluate(check).await {
+            Ok(v) if v.block.is_some() => {
+                self.publish_automod_alerts(settings, check.guild, &v, None)
+                    .await;
+                Err(ErrorCode::AutoModBlocked.into())
+            }
+            Ok(v) => Ok(Some(v)),
+            Err(e) => {
+                tracing::warn!(status = e.0.status(), "AutoMod check failed; allowing");
+                Ok(None)
+            }
+        }
+    }
+
+    /// Announce each `send_alert_message` action of `verdict` as an `AUTO_MODERATION_ACTION_EXECUTION` event
+    /// (blocks are announced by the gate). `message` is `None` when the text was blocked.
+    pub async fn publish_automod_alerts(
+        &self,
+        settings: Option<&SettingsDeps>,
+        guild: GuildId,
+        verdict: &AutoModVerdict,
+        message: Option<MessageId>,
+    ) {
+        for alert in &verdict.alerts {
+            self.publish(DomainEvent::AutoModActionExecuted {
+                guild,
+                payload: alert_execution_payload(guild, alert, message),
+            })
+            .await;
+            // D-244: the alert is also a message with moderation buttons in the alert channel.
+            if let Some(s) = settings {
+                crate::routes::settings::alerts::post_automod_alert(
+                    s,
+                    self,
+                    guild,
+                    alert,
+                    message.is_none(),
+                    message,
+                )
+                .await;
+            }
+        }
     }
 
     /// Gate age-restricted (NSFW) guild channels behind the account's 18+ answer

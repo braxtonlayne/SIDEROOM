@@ -123,7 +123,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::User(UserCmd::Reset2fa { user }) => reset_2fa(&pool, &cfg, ids, &user).await?,
         Command::Staff(cmd) => staff(&pool, &cfg.server, ids, cmd).await?,
         Command::VerifyAccessLog => verify_access_log(&pool, ids).await?,
-        Command::RotateSecretKey => rotate_secret_key(&pool, &cfg, ids).await?,
+        Command::RotateSecretKey => rotate_secret_key(&pool, &cfg).await?,
         Command::Arcade(cmd) => arcade(&pool, &cfg, ids, cmd).await?,
         Command::Moderation(cmd) => moderation(&pool, &cfg, ids, cmd).await?,
         Command::Seed {
@@ -257,7 +257,7 @@ async fn package_seed(
 /// replaces the configuration, so a second run sends the same document.
 async fn ensure_cors(cfg: &Config, origins: &[String]) -> Result<()> {
     let origins: Vec<String> = if origins.is_empty() {
-        vec![cfg.server.public_url.clone()]
+        vec![sr_api::state::public_origin(&cfg.server.public_url)]
     } else {
         origins.to_vec()
     };
@@ -306,20 +306,6 @@ fn hasher() -> Result<PasswordHasher> {
 /// secrets, so no key is needed.
 fn repo(pool: &PgPool, ids: IdSource) -> PgAuthRepo {
     PgAuthRepo::new(pool.clone(), ids, [0u8; 32])
-}
-
-/// Repository with the configured keys, for re-encrypting TOTP secrets.
-fn keyed_repo(pool: &PgPool, cfg: &Config, ids: IdSource) -> Result<PgAuthRepo> {
-    let current = parse_secret_key(cfg.server.secret_key.expose())
-        .map_err(|e| anyhow::anyhow!("server.secret_key: {e}"))?;
-    let previous = cfg
-        .server
-        .secret_key_previous
-        .iter()
-        .map(|k| parse_secret_key(k.expose()))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| anyhow::anyhow!("server.secret_key_previous: {e}"))?;
-    Ok(PgAuthRepo::new(pool.clone(), ids, current).with_previous_keys(previous))
 }
 
 /// The mailer the server would use: SMTP when `[smtp]` has a host, otherwise
@@ -645,6 +631,7 @@ async fn reset_2fa(pool: &PgPool, cfg: &Config, ids: IdSource, user: &str) -> Re
         .find_by_id(id)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?
+        && !sr_auth::store::is_held_address(&account.email)
         && let Err(e) = mailer(cfg)?
             .send(two_factor_reset(&account.email, &account.locale))
             .await
@@ -849,41 +836,72 @@ async fn verify_access_log(pool: &PgPool, ids: IdSource) -> Result<()> {
     }
 }
 
-/// Re-encrypt every TOTP secret under `server.secret_key` (open question 40).
-async fn rotate_secret_key(pool: &PgPool, cfg: &Config, ids: IdSource) -> Result<()> {
-    let repo = keyed_repo(pool, cfg, ids)?;
-    let n = repo.rotate_secret_keys().await.context(
-        "re-encrypting TOTP secrets (is the old key still listed in server.secret_key_previous?)",
-    )?;
-    println!("re-encrypted {n} TOTP secret(s) under the current key");
-    // The sealed interactions signing seeds (D-185) use the same key.
+/// Re-encrypt every value sealed with `server.secret_key` under the current key (open question 40). The list is
+/// `sr_server::app::key_rotation::SEALED_COLUMNS`. Safe to stop and run again.
+async fn rotate_secret_key(pool: &PgPool, cfg: &Config) -> Result<()> {
+    use sr_server::app::key_rotation::{rotate, stale};
     let current = parse_secret_key(cfg.server.secret_key.expose())
         .map_err(|e| anyhow::anyhow!("server.secret_key: {e}"))?;
-    let previous = cfg
-        .server
-        .secret_key_previous
-        .iter()
-        .map(|k| parse_secret_key(k.expose()))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| anyhow::anyhow!("server.secret_key_previous: {e}"))?;
-    let apps = sr_db::apps_repo::PgAppsRepo::new(
-        pool.clone(),
-        sr_db::sealed::SecretBox::new(current).with_previous_keys(previous),
+    let previous = parse_previous(cfg)?;
+    if !previous.is_empty() {
+        eprintln!(
+            "WARNING: the running server must already have been restarted with this server.secret_key and \
+             server.secret_key_previous. A server still on the old key goes on sealing with it."
+        );
+    }
+    println!(
+        "{} value(s) were still sealed with a previous key",
+        stale(pool, current, &previous).await?.len()
     );
-    let seeds = apps
-        .rotate_sealed_seeds()
-        .await
-        .map_err(|e| anyhow::anyhow!("re-encrypting interactions signing seeds: {e}"))?;
-    println!("re-encrypted {seeds} interactions signing seed(s) under the current key");
-    // Storage mount secrets (BYOS-MNT-001) are sealed with the same key, bound to their row id.
-    let box_ = sr_db::sealed::SecretBox::new(current)
-        .with_previous_keys(parse_previous(cfg).map_err(|e| anyhow::anyhow!("{e}"))?);
-    let mounts = crate::mounts_cli::rotate_mounts(
+    let done = rotate(pool, current, &previous).await?;
+    println!(
+        "re-encrypted {} TOTP secret(s) under the current key",
+        done.of("mfa_totp")
+    );
+    println!(
+        "re-encrypted {} interactions signing seed(s) under the current key",
+        done.of("applications")
+    );
+    let mut failed = done.failed.clone();
+    // Storage mount secrets (BYOS-MNT-001) are bound to their row id.
+    let box_ = sr_db::sealed::SecretBox::new(current).with_previous_keys(previous.clone());
+    match crate::mounts_cli::rotate_mounts(
         &sr_db::mounts_repo::PgMountRepo::new(pool.clone()),
         &box_,
     )
-    .await?;
-    println!("re-encrypted {mounts} storage mount secret(s) under the current key");
+    .await
+    {
+        Ok(n) => println!("re-encrypted {n} storage mount secret(s) under the current key"),
+        Err(e) => failed.push(format!("{e:#}")),
+    }
+    println!(
+        "re-encrypted {} Web Push key(s) under the current key",
+        done.of("push_vapid_key")
+    );
+    println!(
+        "re-encrypted {} bridge bot token(s) and {} webhook token(s) under the current key",
+        done.of("bridges"),
+        done.of("bridge_channel_maps")
+    );
+    println!(
+        "re-encrypted {} arcade signing seed(s) under the current key",
+        done.of("arcade_signing_keys")
+    );
+    // Read everything again: a value that needs a previous key now would be lost with that key.
+    let left = stale(pool, current, &previous).await?;
+    if !left.is_empty() {
+        failed.push(format!(
+            "still sealed with a previous key: {}",
+            left.join(", ")
+        ));
+    }
+    if !failed.is_empty() {
+        bail!(
+            "not re-encrypted: {} (is the old key still listed in server.secret_key_previous? \
+             keep it there and run this again)",
+            failed.join(", ")
+        );
+    }
     Ok(())
 }
 
@@ -1365,7 +1383,7 @@ async fn ensure_mounts_cors(
     let origin = origins
         .first()
         .cloned()
-        .unwrap_or_else(|| cfg.server.public_url.clone());
+        .unwrap_or_else(|| sr_api::state::public_origin(&cfg.server.public_url));
     let which = match (mount, all) {
         (Some(id), false) => Which::One(id),
         (None, true) => Which::All,

@@ -22,6 +22,8 @@ draft ──submit──► processing ──(jobs done)──► pending_review
                                                                    ├─partial approve──► approved items published; rest → changes_requested or rejected
 withdrawn ◄── submitter (any time before approved)                 └─reject──► rejected (files purged after 14 days)
 ```
+
+A withdrawn submission's files are purged 14 days after withdrawal, like a rejected one's, unless held (D-1066). A submission reads and changes only its own chapters and uploads. Staff with the publish permission get a "Publish now" button (D-1107).
 - `processing` runs kind-specific jobs: probe, thumbnails, page conversion, preview transcodes (a low-res 480p proxy so reviewers can watch before the full ladder), checksum, duplicate detection.
 - **Per-item decisions:** each `submission_item` (episode, chapter, file) has its own state, so reviewers can approve 9 chapters and reject 1 (D-081).
 - **Direct publish:** for publishers, `submit` with `publish_now = true` → processing → auto-approved, published, and logged.
@@ -59,7 +61,7 @@ On publish, `contribution_credits` rows are inserted per **new** movie / episode
 - [ ] Reviewers can approve a subset of items and the rest return to the submitter with notes. _(built: per-item decisions, the approved items publish and a rejected item keeps the reviewer's note, `crates/sr-review/src/tests.rs:753`; left: a rejected item is not reopened for the submitter, it stays rejected on a published submission, unlike the "changes_requested" branch drawn in section 2)_
 - [x] A direct publisher's upload is published without entering the queue, and appears in the audit log. _(`ReviewService::publish_now`, `crates/sr-review/src/service.rs:494`; audited as `review.publish_now`, `crates/sr-api/src/routes/review/reviewer.rs:323`; test `crates/sr-review/src/tests.rs:1308`)_
 - [x] Re-uploading an existing episode as a replacement grants no contribution credit. _(`crates/sr-review/src/tests.rs:1285`; credits table `crates/sr-db/migrations/0700_review_credits_quota.sql`)_
-- [x] A rejected submission's files are purged from storage after 14 days (job test). _(`PURGE_DAYS = 14`, `crates/sr-review/src/service.rs:49`; job `review.housekeeping` registered at `crates/sr-server/src/app.rs:2017`; tests `crates/sr-review/src/tests.rs:1489` and `crates/sr-db/tests/cinema_submissions.rs:462`)_
+- [x] A rejected submission's files are purged from storage after 14 days (job test). _(`PURGE_DAYS = 14`, `crates/sr-review/src/service.rs:49`; job `review.housekeeping` registered at `crates/sr-server/src/app.rs:2017`; tests `crates/sr-review/src/tests.rs:1489` and `crates/sr-db/tests/cinema_submissions.rs:462`)_ Withdrawn submissions are purged the same way (D-1066; `withdrawn_submissions_are_purged_after_14_days_once`, awaiting CI).
 
 ## 9. Implementation notes (phase 5 foundation)
 What `sr-review` ships today, so the other kinds can plug in. Status per inventory item is in `docs/inventory/12-review.md`.

@@ -383,6 +383,12 @@ pub struct CaseDetail {
     pub appeal: Option<AppealView>,
     /// What this viewer may do: `read`, `work` or `manage`.
     pub access: String,
+    /// The case is about the viewer, who is the only platform staff member: the reporter is hidden and nothing
+    /// can be done with it (D-1063).
+    pub about_viewer: bool,
+    /// The reported message is in a channel this server moderator cannot view, so its content is left out
+    /// (D-1065).
+    pub channel_hidden: bool,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]

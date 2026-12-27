@@ -14,6 +14,7 @@ use crate::model::{
     TargetKind,
 };
 use crate::rules;
+use crate::self_cases::another_server_moderator;
 use crate::service::{Moderation, push_event};
 use crate::snapshot::message_snapshot;
 
@@ -259,6 +260,7 @@ impl Moderation {
         let note = rules::report_note(&req.note)?;
         let limits = self.limits().await?;
         let mut tx = self.pool.begin().await?;
+        crate::holds::lock_holds(&mut tx).await?;
 
         // One report of this reporter at a time, so parallel reports cannot all pass the daily count
         // (SEC-AUD-027). The count below runs after the lock and sees every committed report.
@@ -290,7 +292,20 @@ impl Moderation {
             return Err(conflict("You already have an open report about this"));
         }
 
-        let routing = rules::route(req.target_kind, target.guild_id, req.category);
+        let mut routing = rules::route(req.target_kind, target.guild_id, req.category);
+        // D-1063: a moderator never works their own case; with nobody else to, it is platform business.
+        let has_subject = target.subject_person_id.is_some() || target.subject_account_id.is_some();
+        if let (Routing::Guild, Some(guild), true) = (routing, target.guild_id, has_subject)
+            && !another_server_moderator(
+                &mut tx,
+                guild,
+                target.subject_person_id,
+                target.subject_account_id,
+            )
+            .await?
+        {
+            routing = Routing::Platform;
+        }
         let severity = req.category.default_severity();
 
         // A duplicate attaches to the open case on the same target (spec 4.2).

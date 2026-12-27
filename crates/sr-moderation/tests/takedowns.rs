@@ -1342,3 +1342,52 @@ async fn counter_notices_per_staff_member_per_day_are_limited_by_a_setting() {
         .await
         .unwrap();
 }
+
+/// moderation-admin-server-4 and p2-moderation-2: two notices on the same items. Ending one neither publishes
+/// them again nor unfreezes them; ending the other puts them back.
+#[tokio::test]
+#[ignore = "needs Postgres (SR_TEST_DATABASE_URL)"]
+async fn ending_one_of_two_notices_keeps_the_items_down_and_held() {
+    let w = world().await;
+    let msg = w.message(1, w.uploader).await;
+    let (series, _) = w.series(w.uploader).await;
+    let items = [(ItemKind::Message, msg), (ItemKind::LibrarySeries, series)];
+    let c = w.caller();
+    let who = Who::Staff(&c);
+    let first = w.triaged(&items).await;
+    w.m.uphold_notice(&who, first, Some("valid")).await.unwrap();
+    let second = w.triaged(&items).await;
+    w.m.uphold_notice(&who, second, Some("also valid"))
+        .await
+        .unwrap();
+
+    let down = "SELECT count(*) FROM messages WHERE id = $1 AND visibility = 'staff_removed' AND hold_id IS NOT NULL";
+    let unpublished = "SELECT count(*) FROM reading_series WHERE id = $1 AND NOT published AND hold_id IS NOT NULL";
+    w.m.restore_notice(&who, first, Some("sent in error"))
+        .await
+        .unwrap();
+    assert_eq!(count(w.pool(), down, msg).await, 1);
+    assert_eq!(count(w.pool(), unpublished, series).await, 1);
+
+    w.m.restore_notice(&who, second, Some("sent in error"))
+        .await
+        .unwrap();
+    assert_eq!(
+        count(
+            w.pool(),
+            "SELECT count(*) FROM messages WHERE id = $1 AND visibility = 'visible' AND hold_id IS NULL",
+            msg
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            w.pool(),
+            "SELECT count(*) FROM reading_series WHERE id = $1 AND published AND hold_id IS NULL",
+            series
+        )
+        .await,
+        1
+    );
+}

@@ -23,7 +23,9 @@ export async function sendServerInvite(
   const inv = await rest.createInvite(channelId, opts);
   const dm = await createDm([userId]);
   rememberDm(dm);
-  await rest.postMessage(dm.id, inviteUrl(inv.code), `inv${Date.now().toString(36)}${userId}`);
+  // The server refuses a nonce over 25 characters, so no user id goes in it (17 characters here).
+  const nonce = `inv${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  await rest.postMessage(dm.id, inviteUrl(inv.code), nonce);
 }
 
 /**

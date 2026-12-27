@@ -165,6 +165,9 @@ pub async fn reset(
     svc.notify_sessions_revoked(user_id).await;
     // A changed password also ends "trust this device" on every browser.
     svc.store.trusted_devices_revoke_all(user_id).await?;
+    // And any address change still waiting to be confirmed: whoever asked may be the reason
+    // for the reset. After the sessions, so they cannot ask again.
+    svc.store.email_change_cancel(user_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -214,12 +217,10 @@ pub async fn verify_email(
     // The same link page confirms an address change started in Settings.
     let change =
         EmailToken::parse(EmailTokenPurpose::ChangeEmail, &body.token).ok_or_else(invalid_link)?;
-    let (user_id, new_email) = svc
-        .store
-        .email_change_consume(&change.hash(), now)
+    let applied = super::identity::apply_email_change(&svc, now, &change.hash())
         .await?
         .ok_or_else(invalid_link)?;
-    if !super::identity::apply_email_change(&svc, now, user_id, &new_email).await? {
+    if !applied {
         return Err(ApiError::invalid_form()
             .field(
                 "token",

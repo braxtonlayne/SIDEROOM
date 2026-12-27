@@ -586,6 +586,20 @@ pub struct PinsPage {
     pub has_more: bool,
 }
 
+/// Discord's `allowed_mentions` object. `parse` may hold `users`, `roles` and
+/// `everyone`; listed `users`/`roles` ids may ping even when their kind is not parsed.
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct AllowedMentionsBody {
+    #[serde(default)]
+    pub parse: Vec<String>,
+    #[serde(default)]
+    pub users: Vec<String>,
+    #[serde(default)]
+    pub roles: Vec<String>,
+    #[serde(default)]
+    pub replied_user: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -606,18 +620,4 @@ mod tests {
         let c: CreateMessageBody = serde_json::from_str("{}").unwrap();
         assert!(c.nonce.is_none());
     }
-}
-
-/// Discord's `allowed_mentions` object. `parse` may hold `users`, `roles` and
-/// `everyone`; listed `users`/`roles` ids may ping even when their kind is not parsed.
-#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
-pub struct AllowedMentionsBody {
-    #[serde(default)]
-    pub parse: Vec<String>,
-    #[serde(default)]
-    pub users: Vec<String>,
-    #[serde(default)]
-    pub roles: Vec<String>,
-    #[serde(default)]
-    pub replied_user: bool,
 }

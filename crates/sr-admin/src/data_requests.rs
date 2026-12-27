@@ -226,6 +226,10 @@ pub struct DataRequest {
     /// The last restriction notice could not be delivered: tell the member through the intake channel.
     #[serde(default)]
     pub restriction_notice_failed: bool,
+    /// D-1104: an active erasure of a banned account whose address was never verified. Running it frees the
+    /// address: it can be used to sign up again. Staff are told before they run it.
+    #[serde(default)]
+    pub address_free_after_erasure: bool,
     #[serde(with = "id")]
     #[schema(value_type = String)]
     pub created_by: i64,
@@ -1023,6 +1027,7 @@ impl DataRequestRepository for MemoryDataRequests {
                 activity_hidden_reason: None,
                 restriction_notified_at_ms: None,
                 restriction_notice_failed: false,
+                address_free_after_erasure: false,
                 created_by: n.created_by,
             };
             rows.push(row.clone());

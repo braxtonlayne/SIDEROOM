@@ -33,6 +33,7 @@ use sr_core::{ChannelId, Clock, GuildId, MessageId};
 use sr_db::DbResult;
 use sr_db::jobs::{self, Job};
 use sr_db::runner::{HandlerError, JobRunner};
+use sr_db::scrapbook_repo::was_removed;
 use sr_events::DomainEvent;
 use sr_features::modules::scrapbook::{SCRAPBOOK_ID, ScrapbookConfig, parse_message_key};
 use sr_features::state::StateEntry;
@@ -291,6 +292,12 @@ impl Worker {
             .map_err(|e| e.to_string())
     }
 
+    async fn removed_by_hand(&self, guild: GuildId, message: u64) -> Result<bool, String> {
+        was_removed(&self.pool, guild.get() as i64, message as i64)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     /// One request. `true` when a new entry was made.
     async fn perform(&self, e: StateEntry, now: i64) -> Result<bool, String> {
         let guild = e.guild;
@@ -307,6 +314,11 @@ impl Worker {
             .await
             .map_err(|e| e.to_string())?;
         if !on || channel == 0 {
+            self.drop_request(guild, &e.key).await?;
+            return Ok(false);
+        }
+        // Somebody removed this entry: reactions do not bring it back.
+        if self.removed_by_hand(guild, message).await? {
             self.drop_request(guild, &e.key).await?;
             return Ok(false);
         }
@@ -342,8 +354,20 @@ impl Worker {
             })
             .await;
         match outcome {
-            Ok(sr_storage::scrapbook::ArchiveOutcome::Archived(_)) => {
+            Ok(sr_storage::scrapbook::ArchiveOutcome::Archived(x)) => {
                 self.drop_request(guild, &e.key).await?;
+                // Removed while the files were being copied (sent by hand and removed again meanwhile).
+                if self.removed_by_hand(guild, message).await? {
+                    let scope = DeleteScope::Entry {
+                        guild_id: x.entry.guild_id,
+                        id: x.entry.id,
+                    };
+                    self.archiver
+                        .cascade(scope, now)
+                        .await
+                        .map_err(|e: StoreError| e.to_string())?;
+                    return Ok(false);
+                }
                 Ok(true)
             }
             // Already there, nothing to keep, or no shelf chosen: not something a retry fixes. The managers

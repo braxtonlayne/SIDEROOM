@@ -91,6 +91,40 @@ describe('UploadManager', () => {
     expect(bad.snapshot()[0]?.state).toBe('failed');
   });
 
+  it('keeps a failed row with the reason when the server refuses a slot (LC-5)', async () => {
+    const s = fakeServer(8);
+    const ledger = new MemoryLedger();
+    let refuse = true;
+    const api: UploadApi = {
+      ...s.api,
+      begin: async (...args) => {
+        if (refuse) throw new Error('The daily upload limit is reached.');
+        return s.api.begin(...args);
+      },
+    };
+    const m = new UploadManager(api, ledger, {
+      wait: async () => undefined,
+      put: async (url) => {
+        s.received.add(Number(url.split('/p')[1]));
+      },
+    });
+    await expect(m.enqueue('1', '2', bytes(8))).rejects.toThrow('daily upload limit');
+    expect(m.snapshot()[0]).toMatchObject({
+      state: 'failed',
+      error: 'The daily upload limit is reached.',
+      ended: true,
+      hasFile: true,
+    });
+    expect(await ledger.all()).toEqual([]);
+    // Still refused: the row stays and nothing is written.
+    await m.resume(m.snapshot()[0]!.id);
+    expect(m.snapshot()).toHaveLength(1);
+    expect(await ledger.all()).toEqual([]);
+    refuse = false;
+    await m.resume(m.snapshot()[0]!.id);
+    expect(m.snapshot().map((t) => t.state)).toEqual(['done']);
+  });
+
   it('resumes after a refresh from the ledger and sends only the missing parts', async () => {
     const s = fakeServer(16); // 4 parts
     const ledger = new MemoryLedger();

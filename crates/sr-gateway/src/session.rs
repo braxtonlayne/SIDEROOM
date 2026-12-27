@@ -1,6 +1,6 @@
 //! One gateway session: sequence counter, replay buffer, live connection slot.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -38,6 +38,101 @@ struct Inner {
     link: Option<Link>,
     detached_at: Option<Instant>,
     guilds: HashSet<GuildId>,
+    /// Per guild, what the client has been sent and still holds (D-1056). Kept by [`Session::deliver`].
+    sent: HashMap<GuildId, Sent>,
+}
+
+/// The channels and threads of one guild that a session's client holds.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Sent {
+    /// Channel id -> channel type.
+    pub channels: HashMap<u64, u64>,
+    /// Thread id -> (parent channel id, channel type).
+    pub threads: HashMap<u64, (Option<u64>, u64)>,
+}
+
+/// A snowflake in a payload: a string (Discord's shape) or a number.
+fn id_of(v: Option<&Value>) -> Option<u64> {
+    let v = v?;
+    v.as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| v.as_u64())
+}
+
+fn kind_of(v: &Value) -> u64 {
+    v.get("type").and_then(Value::as_u64).unwrap_or(0)
+}
+
+fn note_thread(sent: &mut Sent, v: &Value) {
+    if let Some(id) = id_of(v.get("id")) {
+        sent.threads
+            .insert(id, (id_of(v.get("parent_id")), kind_of(v)));
+    }
+}
+
+/// Follow a dispatch into the record of what the client holds.
+fn track(sent: &mut HashMap<GuildId, Sent>, name: &str, data: &Value) {
+    let guild_key = match name {
+        "GUILD_CREATE" | "GUILD_DELETE" => "id",
+        "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "CHANNEL_DELETE" | "THREAD_CREATE"
+        | "THREAD_UPDATE" | "THREAD_DELETE" | "THREAD_LIST_SYNC" => "guild_id",
+        _ => return,
+    };
+    let Some(guild) = id_of(data.get(guild_key)).map(GuildId::new) else {
+        return;
+    };
+    let list = |key: &str| data.get(key).and_then(Value::as_array);
+    match name {
+        "GUILD_DELETE" => {
+            sent.remove(&guild);
+        }
+        "GUILD_CREATE" => {
+            // A body without a channel list (unavailable guild) leaves nothing to compare against.
+            let Some(channels) = list("channels") else {
+                sent.remove(&guild);
+                return;
+            };
+            let mut s = Sent::default();
+            for c in channels {
+                if let Some(id) = id_of(c.get("id")) {
+                    s.channels.insert(id, kind_of(c));
+                }
+            }
+            for t in list("threads").into_iter().flatten() {
+                note_thread(&mut s, t);
+            }
+            sent.insert(guild, s);
+        }
+        _ => {
+            let Some(s) = sent.get_mut(&guild) else {
+                return;
+            };
+            let id = id_of(data.get("id"));
+            match name {
+                "CHANNEL_CREATE" | "CHANNEL_UPDATE" => {
+                    if let Some(id) = id {
+                        s.channels.insert(id, kind_of(data));
+                    }
+                }
+                "CHANNEL_DELETE" => {
+                    if let Some(id) = id {
+                        s.channels.remove(&id);
+                    }
+                }
+                "THREAD_CREATE" | "THREAD_UPDATE" => note_thread(s, data),
+                "THREAD_DELETE" => {
+                    if let Some(id) = id {
+                        s.threads.remove(&id);
+                    }
+                }
+                _ => {
+                    for t in list("threads").into_iter().flatten() {
+                        note_thread(s, t);
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub(crate) struct Session {
@@ -90,6 +185,7 @@ impl Session {
                 link: Some(Link { conn_id, tx }),
                 detached_at: None,
                 guilds: HashSet::new(),
+                sent: HashMap::new(),
             }),
         }
     }
@@ -163,6 +259,7 @@ impl Session {
     pub fn deliver(&self, name: &str, data: Value) {
         let now = Instant::now();
         let mut g = self.lock();
+        track(&mut g.sent, name, &data);
         g.seq += 1;
         let seq = g.seq;
         let mut p = Payload::new(op::DISPATCH, data);
@@ -252,6 +349,11 @@ impl Session {
 
     pub fn guilds(&self) -> Vec<GuildId> {
         self.lock().guilds.iter().copied().collect()
+    }
+
+    /// What this session's client holds of `guild`; `None` when it was sent no channel list.
+    pub(crate) fn sent(&self, guild: GuildId) -> Option<Sent> {
+        self.lock().sent.get(&guild).cloned()
     }
 
     pub fn add_guild(&self, g: GuildId) -> bool {

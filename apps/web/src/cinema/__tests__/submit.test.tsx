@@ -1,11 +1,13 @@
 import { switchStudySurfacesOn } from '../../study/testing';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axeViolations } from '../../../../../packages/ui/src/test-axe';
 import { detail, event, submission } from '../../review/__tests__/fixtures';
 import { MemoryLedger, UploadManager } from '../../review/uploadManager';
 import { http, HttpResponse, server } from '../../test/server';
 import type { Draft, DraftItem, DraftVideo } from '../submit/api';
+import { CinemaSubmitPage } from '../submit/SubmitPage';
 import { cinemaUploadApi, setCinemaUploadManager } from '../submit/uploads';
 import { renderAt, SHOW, useCinemaApi } from './harness';
 
@@ -626,6 +628,59 @@ describe('Cinema > Submit draft', () => {
     // MKV and friends go through the Convert step first (BYOS-CNV-001); these tests are about the upload.
     await user.click(await screen.findByRole('button', { name: 'Upload as they are' }));
     await waitFor(() => expect(begun).toEqual([{ name: 'Quiet Film (2024).mkv', target: 'auto' }]));
+  });
+
+  it('offers "Publish now" to someone who may publish, and publishes (D-1107)', async () => {
+    const log = useSubmitApi();
+    server.use(
+      // The owner bit.
+      http.get('*/api/v1/admin/me', () =>
+        HttpResponse.json({ user_id: '77', platform_permissions: String(1n << 63n) }),
+      ),
+      http.post('*/api/v1/admin/review/submissions/:id/publish-now', () => {
+        log.calls.push({ method: 'POST', path: '/publish-now', body: undefined });
+        return HttpResponse.json(detail({ state: 'published', kind: 'cinema.title' }, []));
+      }),
+    );
+    const user = userEvent.setup();
+    renderAt('/cinema/submit/1');
+    await user.click(await screen.findByRole('button', { name: 'Publish now' }));
+    await waitFor(() => expect(log.calls.some((c) => c.path === '/publish-now')).toBe(true));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Publish now' })).toBeNull());
+  });
+
+  it('has no "Publish now" for someone who is not staff', async () => {
+    useSubmitApi();
+    let asked = false;
+    server.use(
+      http.get('*/api/v1/admin/me', () => {
+        asked = true;
+        return HttpResponse.json({ code: 50013, message: 'Missing Permissions' }, { status: 403 });
+      }),
+    );
+    renderAt('/cinema/submit/1');
+    expect(await screen.findByRole('button', { name: 'Send for review' })).toBeInTheDocument();
+    await waitFor(() => expect(asked).toBe(true));
+    expect(screen.queryByRole('button', { name: 'Publish now' })).toBeNull();
+  });
+
+  it('tells staff where to turn uploads on when the switch is off (D-1107)', async () => {
+    switchStudySurfacesOn(['platform.ingest_queues']);
+    server.use(
+      http.get('*/api/v1/admin/me', () =>
+        HttpResponse.json({ user_id: '77', platform_permissions: '0' }),
+      ),
+    );
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CinemaSubmitPage />
+      </QueryClientProvider>,
+    );
+    expect(
+      await screen.findByText(
+        'Uploads are off. Turn on "Upload and ingest review queues" in Admin > Features.',
+      ),
+    ).toBeInTheDocument();
   });
 
   it('withdraws after a confirmation', async () => {

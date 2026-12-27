@@ -76,6 +76,14 @@ sudo_run() {
   if [ "$(id -u)" = "0" ]; then "$@"; else sudo "$@"; fi
 }
 
+# GitHub's runners keep their own proxy on 127.0.0.2:443, so a stack that asks for 443 on every address cannot start.
+# There, publish Caddy on 127.0.0.1 only, which is where /etc/hosts points $domain. The shipped prod.yml is unchanged.
+loopback_ports() {
+  [ "${GITHUB_ACTIONS:-}" = "true" ] || return 0
+  [ -f "$compose_dir/prod.yml" ] || return 0
+  sed -i -E 's#^( *- )"(80:80|443:443|443:443/udp)"#\1"127.0.0.1:\2"#' "$compose_dir/prod.yml"
+}
+
 # `install_with <image>`: install.sh --yes from $deploy_dir with that server image.
 install_with() {
   image=$1
@@ -92,6 +100,7 @@ install_with() {
     log "adding $domain to /etc/hosts"
     echo "127.0.0.1 $domain" | sudo_run tee -a /etc/hosts >/dev/null
   fi
+  loopback_ports
   log "install.sh --yes for https://$domain with image $image"
   SR_DOMAIN=$domain SR_IMAGE=$image SR_WEB_DIR=$SMOKE_WEB_DIR \
     SMTP_HOST=mail.example.org SMTP_PORT=587 SMTP_TLS=starttls \
@@ -223,10 +232,22 @@ stage_backups() {
   log "dump: $dump"
 
   log "2/6 the base backup, with the exact command of deploy/systemd/sideroom-basebackup.service"
-  unit_cmd=$(sed -n 's/^ExecStart=.* exec -T postgres sh -c "\(.*\)"$/\1/p' "$repo/deploy/systemd/sideroom-basebackup.service")
+  unit_cmd=$(sed -n 's/^ExecStart=.* exec -T -u postgres postgres sh -c "\(.*\)"$/\1/p' "$repo/deploy/systemd/sideroom-basebackup.service")
   [ -n "$unit_cmd" ] || die "could not read the command out of sideroom-basebackup.service"
-  dc exec -T postgres sh -c "$unit_cmd"
+  pg_user "$unit_cmd"
   dc exec -T postgres sh -c 'ls /var/backups/sideroom/base/base-*/backup.json' >/dev/null || die "no base backup was written"
+
+  log "2b/6 the point-in-time recovery of deploy/BACKUP.md, from that base backup into a scratch volume"
+  pitr_volume=sideroom_recovered_smoke
+  docker volume rm "$pitr_volume" >/dev/null 2>&1 || true
+  base=$(pg_user 'ls -1d /var/backups/sideroom/base/base-* | sort | tail -n 1' | tr -d '\r')
+  dc run --rm --no-deps -T --user root -v "$pitr_volume:/recovered" postgres chown postgres:postgres /recovered
+  dc run --rm --no-deps -T --user postgres -v "$pitr_volume:/recovered" postgres sh -ec "
+    sh /opt/sideroom/scripts/pitr-restore.sh '$base' /recovered/data /var/lib/postgresql/wal-archive
+    pg_ctl -D /recovered/data -o '-c listen_addresses= -k /tmp' -w -t 120 start
+    psql -X -A -t -v ON_ERROR_STOP=1 -h /tmp -U sideroom -d sideroom -c 'select count(*) from accounts'
+    pg_ctl -D /recovered/data -w stop"
+  docker volume rm "$pitr_volume" >/dev/null
 
   log "3/6 restore.sh into a second database"
   q postgres "drop database if exists sideroom_restored"
@@ -418,6 +439,7 @@ unpack_release() {
   need tar
   mkdir -p "$live"
   git -C "$repo" archive "$1" deploy packages/starter-packs | tar -x -C "$live"
+  loopback_ports
 }
 
 stage_upgrade_prepare() {
@@ -487,17 +509,18 @@ stage_upgrade_apply() {
   log "UPGRADE.md step 4: SR_IMAGE -> $SMOKE_IMAGE (the image is already loaded on this host: nothing to pull)"
   set_image "$SMOKE_IMAGE"
   log "UPGRADE.md step 5: the web build is the same directory (SR_WEB_DIR), nothing to unpack"
-  log "UPGRADE.md step 6: sr-cli upgrade --dry-run, then sr-cli upgrade --no-backup, with the new image and the old server still up"
+  log "UPGRADE.md step 6: sr-cli upgrade --dry-run, then sr-cli upgrade --no-backup, with the new image; the old server is stopped first (wave 116 release)"
   sr_cli_c upgrade --dry-run
+  dc stop sr-server
   sr_cli_c upgrade --no-backup
   log "$(q sideroom "select count(*) from _sqlx_migrations") migrations applied (was $(cat "$(upgrade_state migrations)") at the backup)"
   log "UPGRADE.md step 7: restart sr-server on the new image"
-  dc up -d sr-server
+  dc up -d --force-recreate sr-server
   # UPGRADE.md step 5 and the D-385 release note (step 2): Caddy reads the release's Caddyfile only when it is
   # recreated. Without this the previous file's try_files fallback keeps serving index.html for every path, so the
   # gate never sees /board and /register is the landing shell.
   log "UPGRADE.md step 5: recreate Caddy so it reads the release's Caddyfile"
-  dc up -d --force-recreate caddy
+  dc up -d --no-deps --force-recreate caddy
 }
 
 # `upgrade-verify <before|after-upgrade|after-rollback>`: Owner sign-in through Caddy and Admin > System, then the
@@ -536,11 +559,15 @@ stage_upgrade_rollback() {
   unpack_release "$SMOKE_BASE_SHA"
   set_image "$SMOKE_PREV_IMAGE"
   dc up -d sr-server
+  # The index still holds what was written after the dump.
+  sr_cli_c reindex
   # The previous Caddyfile goes with the previous server (it is read only when Caddy is recreated).
-  dc up -d --force-recreate caddy
+  dc up -d --no-deps --force-recreate caddy
 }
 
 stage_logs() {
+  # What holds the web ports, for when Caddy could not start.
+  sudo -n ss -Htanp "( sport = :80 or sport = :443 )" || true
   dc ps -a || true
   dc logs --no-color --tail 80 || true
 }

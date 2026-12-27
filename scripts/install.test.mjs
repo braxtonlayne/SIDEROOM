@@ -597,6 +597,14 @@ test('the ingest folder is asked for, created, and wired as a read-only root (H-
   }
 });
 
+test('what the containers read is readable whatever umask the installer uses', { skip: process.platform === 'win32' }, () => {
+  const sb = sandbox();
+  const dir = join(sb.dir, 'ingest');
+  const r = run(sb, ['--yes', '--no-start']);
+  assert.equal(r.status, 0, r.out);
+  assert.equal(statSync(dir).mode & 0o005, 0o005, 'the ingest folder is private');
+});
+
 test('starter packs under packages/starter-packs are seeded after the Owner exists (M-03)', () => {
   const sb = sandbox();
   const packs = join(sb.dir, 'packages', 'starter-packs', 'side-room-words');

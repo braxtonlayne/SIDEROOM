@@ -829,6 +829,40 @@ async fn an_entry_is_listed_only_to_members_who_can_view_its_source_channel() {
 }
 
 #[tokio::test]
+async fn an_entry_from_a_private_thread_is_kept_to_its_members() {
+    let e = env().await;
+    let thread = ChannelId::new(e.next.fetch_add(1, Ordering::SeqCst));
+    let mut c = Channel::new(thread, Some(e.guild), ChannelType::PrivateThread);
+    c.parent_id = Some(e.general);
+    e.backend.data().channels.insert(thread, c);
+    let m = e.message(thread, "just between us", None).await;
+    // The owner passes through MANAGE_THREADS. A message manager outside the thread cannot even send it.
+    let (s, v) = e.send(OWNER, thread, m).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = e.send(MOD, thread, m).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+
+    let count = |v: &Value| v["entries"].as_array().unwrap().len();
+    let (_, v) = e.get(PLAIN, &e.g("")).await;
+    assert_eq!(count(&v), 0, "{v}");
+    let (_, v) = e.get(OWNER, &e.g("")).await;
+    assert_eq!(count(&v), 1, "{v}");
+
+    // Joining the thread shows it.
+    e.backend
+        .data()
+        .thread_members
+        .push(sr_chat::threads::model::ThreadMember {
+            thread_id: thread,
+            user_id: UserId::new(PLAIN),
+            joined_at_ms: T0,
+            flags: 0,
+        });
+    let (_, v) = e.get(PLAIN, &e.g("")).await;
+    assert_eq!(count(&v), 1, "{v}");
+}
+
+#[tokio::test]
 async fn the_gallery_filters_by_member_tag_and_date() {
     let e = env().await;
     let a = e.message(e.general, "one", None).await;

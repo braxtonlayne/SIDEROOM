@@ -19,6 +19,7 @@ import { createAppRouter } from '../router';
 import { CrashBoundary, currentRouteName, installCrashTelemetry } from '../crash';
 import { setUnauthorizedHandler } from '../api/client';
 import { exitToLogin } from '../lib/enterApp';
+import { pushOwner } from '../pwa/pushLocal';
 import { purgeOnSignOut } from '../pwa/signOutPurge';
 import { forgetSection } from '../state/session';
 import '../styles/fonts.css';
@@ -82,4 +83,6 @@ void initLocale().finally(() => {
     </StrictMode>,
   );
   registerServiceWorker();
+  // D-1060: the server's push row ends with the session, so a device with notifications on registers again.
+  if (pushOwner()) void import('../pwa/push').then((m) => m.restorePush()).catch(() => undefined);
 });

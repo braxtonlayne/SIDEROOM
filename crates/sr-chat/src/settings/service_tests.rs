@@ -404,7 +404,9 @@ async fn onboarding_saves_log_each_question_and_the_settings_separately() {
             role_ids: vec![],
         }],
     };
-    let save = |o: Onboarding| svc.save_onboarding(Permissions::MANAGE_GUILD, ADMIN, o, |_| true);
+    let save = |o: Onboarding| {
+        svc.save_onboarding(Permissions::MANAGE_GUILD, ADMIN, o, |_| true, |_| true)
+    };
     let base = |prompts: Vec<OnboardingPrompt>, enabled: bool| Onboarding {
         guild_id: G,
         enabled,

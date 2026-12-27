@@ -612,6 +612,49 @@ async fn send_release_notices(
     notified
 }
 
+/// OpenAPI fragment for the Arcade endpoints.
+#[derive(OpenApi)]
+#[openapi(
+    paths(
+        front,
+        set_notify,
+        cartridges,
+        add_cartridge,
+        remove_cartridge,
+        candidates,
+        feature,
+        unfeature,
+        add_coming_soon,
+        remove_coming_soon,
+        release_coming_soon,
+    ),
+    components(schemas(
+        sr_activities::arcade::Tier,
+        sr_activities::arcade::Eligibility,
+        sr_activities::arcade::FlagStatus,
+        sr_activities::arcade::FlagView,
+        sr_activities::arcade::TipView,
+        sr_activities::arcade::TipInput,
+        sr_activities::arcade::FeaturedCard,
+        sr_activities::arcade::ComingSoonCard,
+        sr_activities::arcade::ArcadeFront,
+        sr_activities::arcade::CandidateView,
+        sr_activities::arcade::FeatureInput,
+        sr_activities::arcade::ComingSoonInput,
+        sr_activities::arcade::CartridgeView,
+        sr_activities::arcade::CartridgeInput,
+        NotifyBody,
+        ReleaseBody,
+        ReleaseResult,
+    ))
+)]
+pub struct ArcadeApiDoc;
+
+/// The OpenAPI document fragment for the Arcade endpoints.
+pub fn openapi() -> utoipa::openapi::OpenApi {
+    ArcadeApiDoc::openapi()
+}
+
 #[cfg(test)]
 mod release_tests {
     use super::*;
@@ -668,47 +711,4 @@ mod release_tests {
         assert_eq!(n, 0, "an unreadable setting is a skip");
         assert_eq!(log.0.lock().unwrap().len(), 1);
     }
-}
-
-/// OpenAPI fragment for the Arcade endpoints.
-#[derive(OpenApi)]
-#[openapi(
-    paths(
-        front,
-        set_notify,
-        cartridges,
-        add_cartridge,
-        remove_cartridge,
-        candidates,
-        feature,
-        unfeature,
-        add_coming_soon,
-        remove_coming_soon,
-        release_coming_soon,
-    ),
-    components(schemas(
-        sr_activities::arcade::Tier,
-        sr_activities::arcade::Eligibility,
-        sr_activities::arcade::FlagStatus,
-        sr_activities::arcade::FlagView,
-        sr_activities::arcade::TipView,
-        sr_activities::arcade::TipInput,
-        sr_activities::arcade::FeaturedCard,
-        sr_activities::arcade::ComingSoonCard,
-        sr_activities::arcade::ArcadeFront,
-        sr_activities::arcade::CandidateView,
-        sr_activities::arcade::FeatureInput,
-        sr_activities::arcade::ComingSoonInput,
-        sr_activities::arcade::CartridgeView,
-        sr_activities::arcade::CartridgeInput,
-        NotifyBody,
-        ReleaseBody,
-        ReleaseResult,
-    ))
-)]
-pub struct ArcadeApiDoc;
-
-/// The OpenAPI document fragment for the Arcade endpoints.
-pub fn openapi() -> utoipa::openapi::OpenApi {
-    ArcadeApiDoc::openapi()
 }

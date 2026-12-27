@@ -380,6 +380,44 @@
             "session": []
           }
         ]
+      },
+      "delete": {
+        "tags": [
+          "activities"
+        ],
+        "summary": "Revoke every guest link of a running Activity without their tokens (D-1090): the lobby host revokes all of\nthem, another participant only their own.",
+        "operationId": "revoke_guest_links",
+        "parameters": [
+          {
+            "name": "instance_id",
+            "in": "path",
+            "description": "Activity instance snowflake",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/activity-instances/{instance_id}/guest-links/{lobby_token}": {
@@ -26943,7 +26981,7 @@
         "tags": [
           "bot"
         ],
-        "summary": "Replace the overwrites of one command (audit log entry 121 in the server). Needs a person:\nthe application's owner, a member who holds `MANAGE_GUILD` in the server, or an OAuth2\nbearer token with `applications.commands.permissions.update` of such a manager. Bot tokens\nare refused (as on Discord).",
+        "summary": "Replace the overwrites of one command (audit log entry 121 in the server). Needs a person:\na member who holds `MANAGE_GUILD` in the server (owning the application is not enough), or an OAuth2\nbearer token with `applications.commands.permissions.update` of such a manager. Bot tokens\nare refused (as on Discord).",
         "operationId": "set_command_permissions",
         "parameters": [
           {
@@ -53531,7 +53569,7 @@
         "tags": [
           "community"
         ],
-        "summary": "The server's suggestions, newest first. Members only.",
+        "summary": "The server's suggestions, newest first. Members who can see the suggestions channel only.",
         "operationId": "list_suggestions",
         "parameters": [
           {
@@ -61338,7 +61376,7 @@
         "tags": [
           "holds"
         ],
-        "summary": "Freeze content for a case (platform staff, `MANAGE_CASES`; D-213). A hold overrides the author's deletion\nrights (D-122) and never expires by itself. 409 when everything in scope is already held.",
+        "summary": "Freeze content for a case (platform staff, `MANAGE_CASES`; D-213). A hold overrides the author's deletion\nrights (D-122) and never expires by itself. 409 when there is nothing in scope to hold.",
         "operationId": "place",
         "parameters": [
           {
@@ -61614,6 +61652,103 @@
           {
             "authorization": []
           },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/moderation/cases/{case_id}/ring/remove": {
+      "post": {
+        "tags": [
+          "cases"
+        ],
+        "summary": "Remove the reported status ring of a case (`MANAGE_CASES`, a reason): nobody is served it any more, its row\nand file stay under the case's hold, and the author is told (D-1095).",
+        "operationId": "remove_ring",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "description": "Case snowflake",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReasonOnly"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
           {
             "session": []
           }
@@ -68461,7 +68596,7 @@
     "/sr/auth/email/cancel": {
       "post": {
         "tags": [],
-        "summary": "`POST /sr/auth/email/cancel {token}`: the \"This wasn't me\" link of an email-change\nnotice. No login needed. While the change is still pending it is cancelled; once it\nhas completed, every session and trusted device is revoked instead. The token works\nonce, within 7 days.",
+        "summary": "`POST /sr/auth/email/cancel {token}`: the \"This wasn't me\" link of an email-change\nnotice. No login needed. While the change is still pending it is cancelled. Once the\naccount has another address than the one the link was sent to, the old address is put\nback, every device is signed out, the password stops working and passkeys, the Discord\nsign-in and connected apps are removed (D-1089, D-1110). A link from a staff change, or for\na never-verified address, signs devices out and cancels a waiting change. The token works\nonce, within 7 days.",
         "operationId": "cancel_change_email",
         "requestBody": {
           "content": {
@@ -68474,8 +68609,15 @@
           "required": true
         },
         "responses": {
-          "204": {
-            "description": "Pending change cancelled, or all sessions revoked"
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelEmailChangeResult"
+                }
+              }
+            }
           },
           "400": {
             "description": "",
@@ -79088,7 +79230,7 @@
     "/users/@me/push-subscriptions": {
       "post": {
         "tags": [],
-        "summary": "Register (or refresh) this browser's push subscription. Re-registering the same\nendpoint replaces it; a user keeps at most 10 devices, the oldest is dropped.",
+        "summary": "Register (or refresh) this browser's push subscription. It is pushed to only while the session\nthat registered it is live. Re-registering the same endpoint replaces it; a user keeps at most\n10 devices, the oldest is dropped.",
         "operationId": "subscribe",
         "requestBody": {
           "content": {
@@ -87078,6 +87220,13 @@
                 "description": "The probe, summarised for the editor."
               }
             ]
+          },
+          "probe_worker_connected": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Present only while a `probe` job waits for a worker: whether a worker that can take it is connected."
           }
         }
       },
@@ -88495,6 +88644,7 @@
           "dead_letters",
           "leftovers",
           "erasure_leftovers",
+          "whole_server_available",
           "is_owner"
         ],
         "properties": {
@@ -88552,6 +88702,10 @@
             "type": "integer",
             "format": "int64",
             "description": "Posts waiting."
+          },
+          "whole_server_available": {
+            "type": "boolean",
+            "description": "The operator allows whole-server mirroring (`bridge.allow_whole_server`, D-1096). While `false` the web\nshows no mode card and the server refuses the mode."
           }
         }
       },
@@ -89364,6 +89518,36 @@
           }
         }
       },
+      "CancelEmailChangeResult": {
+        "type": "object",
+        "description": "Answer of `POST /sr/auth/email/cancel`.",
+        "required": [
+          "outcome"
+        ],
+        "properties": {
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address that is back (`restored` only)."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CancelEmailOutcome",
+            "description": "What was done."
+          }
+        }
+      },
+      "CancelEmailOutcome": {
+        "type": "string",
+        "description": "What a \"This wasn't me\" link did.",
+        "enum": [
+          "cancelled",
+          "signed_out",
+          "restored",
+          "address_taken"
+        ]
+      },
       "CardActionBody": {
         "type": "object",
         "required": [
@@ -89571,9 +89755,15 @@
           "notes",
           "events",
           "holds",
-          "access"
+          "access",
+          "about_viewer",
+          "channel_hidden"
         ],
         "properties": {
+          "about_viewer": {
+            "type": "boolean",
+            "description": "The case is about the viewer, who is the only platform staff member: the reporter is hidden and nothing\ncan be done with it (D-1063)."
+          },
           "access": {
             "type": "string",
             "description": "What this viewer may do: `read`, `work` or `manage`."
@@ -89590,6 +89780,10 @@
           },
           "case": {
             "$ref": "#/components/schemas/CaseSummary"
+          },
+          "channel_hidden": {
+            "type": "boolean",
+            "description": "The reported message is in a channel this server moderator cannot view, so its content is left out\n(D-1065)."
           },
           "events": {
             "type": "array",
@@ -94012,6 +94206,13 @@
                 "format": "int32",
                 "minimum": 0
               },
+              "copy_from_channel_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "SIDE ROOM \"Duplicate Channel\" (D-1105): take the type, overwrites and settings (topic, age limit,\nslowmode, bitrate, user limit, video quality, music, forum settings and tags) of this channel. Name,\nposition and parent come from this request. Needs `MANAGE_CHANNELS` in the source, and\n`MANAGE_ROLES` there when it has overwrites. Cannot be combined with `permission_overwrites`."
+              },
               "flags": {
                 "type": [
                   "integer",
@@ -94040,7 +94241,8 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/components/schemas/OverwriteBody"
-                }
+                },
+                "description": "Empty counts as not given: a channel in a category then starts with the category's (D-1108)."
               },
               "position": {
                 "type": [
@@ -95840,6 +96042,10 @@
               "string",
               "null"
             ]
+          },
+          "address_free_after_erasure": {
+            "type": "boolean",
+            "description": "D-1104: an active erasure of a banned account whose address was never verified. Running it frees the\naddress: it can be used to sign up again. Staff are told before they run it."
           },
           "completed_at_ms": {
             "type": [
@@ -101053,6 +101259,13 @@
             "type": "boolean",
             "description": "Running a development build (live entry URL)."
           },
+          "guest_link_creators": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Who made the working guest links, one entry per link (D-1090). Only these members bridge guests, so a\nclient believes a relayed guest message from nobody else."
+          },
           "guild_id": {
             "type": "string"
           },
@@ -102029,7 +102242,8 @@
           "proxy",
           "ladder",
           "remux",
-          "mount_transcode"
+          "mount_transcode",
+          "probe"
         ]
       },
       "JobPage": {
@@ -125828,6 +126042,10 @@
           },
           "nvenc": {
             "type": "boolean"
+          },
+          "probe": {
+            "type": "boolean",
+            "description": "The worker takes `probe` jobs (D-1074). An older worker sends none and is never handed one."
           }
         }
       },
