@@ -1,24 +1,18 @@
 import type { MenuEntry } from '@sideroom/ui';
+import { ApiError } from '../../api/client';
 import { t } from '../../i18n';
 import { useStore } from '../../store';
 import { useLoungeActions, type Channel, type Guild } from '../data';
 import { useDeveloperMode } from '../../settings/user/prefs';
 import { useLoungeUi } from '../store';
+import { duplicateChannelRequest } from './api';
 import { applyChannelMoves } from './channelActions';
 import { canStep, planStep } from './channelMoves';
 import { entryList, useReportEntry } from '../../moderation/reports';
 import { isMuted, MUTE_DURATIONS, useNotifSettings } from './notifSettings';
 
-const TYPE_NUM: Record<Channel['type'], number> = {
-  text: 0,
-  voice: 2,
-  category: 4,
-  announcement: 5,
-  stage: 13,
-  forum: 15,
-  media: 16,
-  rules: 0,
-};
+/** The server's "Missing Permissions" error code. */
+const MISSING_PERMISSIONS = 50013;
 
 /** Channel kinds a slowmode preset can be applied to. */
 const SLOWMODE_KINDS = new Set<Channel['type']>([
@@ -177,16 +171,27 @@ export function useChannelMenu(
     {
       label: t('lounge.menus.duplicateChannel'),
       disabled: !manage,
+      // The server copies the permissions and settings: this client may not know every overwrite (D-1105).
       onSelect: () =>
-        void useStore
-          .getState()
-          .createChannel(guild.id, {
-            name: channel.name,
-            type: TYPE_NUM[channel.type],
-            ...(channel.parentId ? { parent_id: channel.parentId } : {}),
-            ...(channel.topic ? { topic: channel.topic } : {}),
-          })
-          .catch(() => onError(t('lounge.menus.duplicateFailed'))),
+        void duplicateChannelRequest(guild.id, {
+          name: channel.name,
+          copy_from_channel_id: channel.id,
+          ...(channel.parentId ? { parent_id: channel.parentId } : {}),
+        })
+          .then((created) =>
+            useStore.getState().applyDispatch('CHANNEL_CREATE', {
+              ...created,
+              guild_id: created.guild_id ?? guild.id,
+            }),
+          )
+          .catch((e: unknown) =>
+            onError(
+              // The entry is disabled without Manage Channels, so "missing permissions" means Manage Roles.
+              e instanceof ApiError && e.body?.code === MISSING_PERMISSIONS
+                ? t('lounge.menus.duplicateNeedsRoles')
+                : t('lounge.menus.duplicateFailed'),
+            ),
+          ),
     },
     {
       label: t('lounge.menus.createChannel'),

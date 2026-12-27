@@ -919,8 +919,15 @@ pub struct CreateChannelBody {
     #[serde(default, deserialize_with = "nullable")]
     #[schema(value_type = Option<String>)]
     pub rtc_region: Option<Option<String>>,
+    /// Empty counts as not given: a channel in a category then starts with the category's (D-1108).
     #[serde(default)]
     pub permission_overwrites: Vec<OverwriteBody>,
+    /// SIDE ROOM "Duplicate Channel" (D-1105): take the type, overwrites and settings (topic, age limit,
+    /// slowmode, bitrate, user limit, video quality, music, forum settings and tags) of this channel. Name,
+    /// position and parent come from this request. Needs `MANAGE_CHANNELS` in the source, and
+    /// `MANAGE_ROLES` there when it has overwrites. Cannot be combined with `permission_overwrites`.
+    #[serde(default)]
+    pub copy_from_channel_id: Option<String>,
     /// Forum and media channels: `REQUIRE_TAG` (1 << 4) and similar settings bits.
     pub flags: Option<u32>,
     #[serde(flatten)]

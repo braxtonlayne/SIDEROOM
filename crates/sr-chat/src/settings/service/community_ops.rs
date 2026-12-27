@@ -1,7 +1,7 @@
 //! Community, onboarding and welcome-screen operations (LNG-SSET-063..067).
 
 use sr_core::permissions::Permissions;
-use sr_core::{ChannelId, GuildId, UserId};
+use sr_core::{ChannelId, GuildId, RoleId, UserId};
 
 use super::super::audit::{AuditAction, AuditChange};
 use super::super::community::{
@@ -306,17 +306,35 @@ impl<R: SettingsRepository> SettingsService<R> {
         Ok(self.repo.get_onboarding(guild).await?)
     }
 
-    /// Save onboarding. `writable` tells whether `@everyone` may send in a channel.
+    /// Save onboarding. `writable` tells whether `@everyone` may send in a channel. `assignable` tells
+    /// whether the saver may hand out a role; it is asked only about roles no answer granted before, since
+    /// an answer hands its roles to whoever picks it (the saver included).
     pub async fn save_onboarding(
         &self,
         perms: Permissions,
         actor: UserId,
         onboarding: Onboarding,
         writable: impl Fn(ChannelId) -> bool,
+        assignable: impl Fn(RoleId) -> bool,
     ) -> SettingsResult<Onboarding> {
         require(perms, Permissions::MANAGE_GUILD)?;
         validate_onboarding(&onboarding, writable)?;
         let old = self.repo.get_onboarding(onboarding.guild_id).await?;
+        let granted: Vec<RoleId> = old
+            .prompts
+            .iter()
+            .flat_map(|p| &p.options)
+            .flat_map(|o| o.role_ids.iter().copied())
+            .collect();
+        if onboarding
+            .prompts
+            .iter()
+            .flat_map(|p| &p.options)
+            .flat_map(|o| &o.role_ids)
+            .any(|r| !granted.contains(r) && !assignable(*r))
+        {
+            return Err(SettingsError::MissingPermissions);
+        }
         self.repo.put_onboarding(&onboarding).await?;
         let guild = onboarding.guild_id;
         // Discord logs each question separately (163 to 165) and the settings once (167).

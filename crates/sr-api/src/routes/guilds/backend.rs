@@ -607,21 +607,10 @@ impl<R: ChatRepository + GuildAdminRepository + 'static> GuildBackend for ChatBa
         input: NewChannel,
         overwrites: Vec<Overwrite>,
     ) -> ChatResult<ChannelWithOverwrites> {
-        let ch = self.svc.create_channel(actor, guild, input).await?;
-        let mut view = ChannelWithOverwrites {
-            channel: ch,
-            overwrites: Vec::new(),
-        };
-        for o in overwrites {
-            view = match self.svc.set_overwrite(actor, view.channel.id, o).await {
-                Ok(v) => v,
-                Err(e) => {
-                    // Do not leave a half-configured (possibly world-visible) channel behind.
-                    let _ = self.svc.delete_channel(actor, view.channel.id).await;
-                    return Err(e);
-                }
-            };
-        }
+        let view = self
+            .svc
+            .create_channel_with(actor, guild, input, overwrites)
+            .await?;
         self.emit(DomainEvent::ChannelCreated {
             guild,
             channel: view.channel.id,

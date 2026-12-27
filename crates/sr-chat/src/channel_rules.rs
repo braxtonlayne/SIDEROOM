@@ -35,6 +35,9 @@ pub struct NewChannel {
     pub video_quality_mode: Option<u8>,
     /// Forum, media and thread-default settings.
     pub forum: ForumPatch,
+    /// Duplicate Channel (D-1105): the channel whose overwrites and settings the new one takes.
+    /// Name, position and parent stay the request's own.
+    pub copy_from: Option<ChannelId>,
 }
 
 impl NewChannel {
@@ -51,6 +54,7 @@ impl NewChannel {
             user_limit: None,
             video_quality_mode: None,
             forum: ForumPatch::default(),
+            copy_from: None,
         }
     }
 }
