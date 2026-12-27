@@ -2007,3 +2007,23 @@ fn go_live_says_what_cinema_uploads_need_and_to_publish_no_aaaa_record() {
     assert!(page.contains("transcode worker"));
     assert!(page.contains("Publish no AAAA record"));
 }
+
+/// The upgrade guide as written dropped the emulator cores, started the new server before its migrations, and
+/// rolled back without rebuilding the search index.
+#[test]
+fn the_upgrade_guide_keeps_the_cores_migrates_first_and_reindexes_after_a_rollback() {
+    let page = read("deploy/UPGRADE.md");
+    let at = |s: &str| {
+        page.find(s)
+            .unwrap_or_else(|| panic!("UPGRADE.md lacks {s:?}"))
+    };
+    let migrate = at("sr-server upgrade --no-backup");
+    assert!(at("cp -a <SR_WEB_DIR>/emu/cores <new>/emu/") < migrate);
+    assert!(at("up -d --no-deps --force-recreate caddy") < migrate);
+    assert!(migrate < at("$dc up -d --force-recreate sr-server"));
+    assert!(
+        !page[..migrate].contains("--force-recreate caddy sr-server"),
+        "the server is started before the migrations"
+    );
+    assert!(at("## Rolling back") < at("sr-server reindex"));
+}
