@@ -3,7 +3,7 @@
 export default {
   'entrance.houseNotes.title': 'House notes',
   'entrance.houseNotes.intro':
-    'SIDE ROOM is a small, private place for people who know each other. Be kind, keep what’s said here here, and look after the room.',
+    'SIDE ROOM is a small, private place for people who know each other. Be kind, keep what is said here private, and look after the room.',
   'entrance.houseNotes.rules.title': 'The house rules',
   'entrance.houseNotes.rules.1': 'Be kind. Disagree without being cruel.',
   'entrance.houseNotes.rules.2':
