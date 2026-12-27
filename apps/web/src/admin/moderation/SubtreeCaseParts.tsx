@@ -418,7 +418,11 @@ export function RestrictionAppeals({ onOpenCase }: { onOpenCase?: (id: string) =
       </ul>
       <ReasonDialog
         open={target !== null}
-        title={t('admin.moderation.grd.appealsTitle')}
+        title={t(
+          target?.decision === 'overturned'
+            ? 'admin.moderation.grd.overturn'
+            : 'admin.moderation.grd.uphold',
+        )}
         description={
           target
             ? t('p116n.appeals.deciding', { who: target.who, decision: target.decision })

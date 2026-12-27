@@ -2038,7 +2038,7 @@ fn the_object_backup_copies_both_volumes_and_always_restarts_garage() {
 #[test]
 fn go_live_says_what_cinema_uploads_need_and_to_publish_no_aaaa_record() {
     let page = read("deploy/GO-LIVE.md");
-    assert!(page.contains("Turn on Submissions in Admin > Features"));
+    assert!(page.contains("Turn on \"Upload and ingest review queues\" in Admin > Features"));
     assert!(page.contains("transcode worker"));
     assert!(page.contains("Publish no AAAA record"));
 }

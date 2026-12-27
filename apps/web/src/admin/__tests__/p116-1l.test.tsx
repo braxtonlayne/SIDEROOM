@@ -83,7 +83,9 @@ describe('asset waiting for its probe (D-1074)', () => {
     probeAsset(true);
     await showStatus();
     expect(
-      screen.getByText('Uploads are off. Turn on Submissions in Admin > Features.'),
+      screen.getByText(
+        'Uploads are off. Turn on "Upload and ingest review queues" in Admin > Features.',
+      ),
     ).toBeInTheDocument();
   });
 

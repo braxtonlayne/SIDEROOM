@@ -438,7 +438,9 @@ export function CasePage({
                 ))}
               </ul>
 
-              <h3 className="ss-subtitle">{t('admin.moderation.case.evidenceHeading')}</h3>
+              {!d.channel_hidden && (
+                <h3 className="ss-subtitle">{t('admin.moderation.case.evidenceHeading')}</h3>
+              )}
               {d.evidence.length === 0 && !d.channel_hidden && (
                 <p>{t('admin.moderation.case.noEvidence')}</p>
               )}

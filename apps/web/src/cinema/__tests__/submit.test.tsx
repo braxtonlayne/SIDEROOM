@@ -677,7 +677,9 @@ describe('Cinema > Submit draft', () => {
       </QueryClientProvider>,
     );
     expect(
-      await screen.findByText('Uploads are off. Turn on Submissions in Admin > Features.'),
+      await screen.findByText(
+        'Uploads are off. Turn on "Upload and ingest review queues" in Admin > Features.',
+      ),
     ).toBeInTheDocument();
   });
 

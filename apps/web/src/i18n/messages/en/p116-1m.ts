@@ -2,5 +2,6 @@
 export default {
   'review.publishNow.button': 'Publish now',
   'review.withdraw.purged': 'The uploaded files are deleted after 14 days.',
-  'cinema.submit.off.staff': 'Uploads are off. Turn on Submissions in Admin > Features.',
+  'cinema.submit.off.staff':
+    'Uploads are off. Turn on "Upload and ingest review queues" in Admin > Features.',
 } satisfies Record<string, string>;
