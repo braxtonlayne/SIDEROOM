@@ -44,7 +44,7 @@ Backdrop + cover, title, alt titles, authors/artists, status, year, rating (scor
 ### 3.4 Reader (`/library/r/:chapterId[/:page]`)
 Full-screen and distraction-free. The chrome shows on tap/hover.
 - **Modes:** paged RTL (default for manga), paged LTR, **double page** (spread-aware; offset toggle for cover pages), **vertical scroll** (webtoon; continuous, gapless option), **long strip**, and EPUB reflowable mode (font, size, line height, theme, margins) via foliate-js. PDF: read in the browser with pdf.js (D-217); the server does not rasterize pages.
-- **Fit:** width, height, original, smart. **Zoom** (pinch, wheel, double-tap), pan.
+- **Fit:** width, height, original, smart. **Zoom** (pinch, Ctrl+wheel, double-tap), pan. A plain wheel scrolls the page and never zooms; turning the page returns to its top (D-1076).
 - **Navigation:** tap zones (configurable, inverted for RTL), keyboard (←/→ honour direction, space, Home/End, `F` full-screen, `D` double page, `M` mode menu), page slider with thumbnails, chapter prev/next, auto-advance to the next chapter with an end-of-chapter card ("Next: Chapter 37 →," comments count, rate chapter).
 - **Preloading:** the next pages (a reader setting, 1 to 10, default 3) and the first pages of the next chapter. Images are served as WebP in sized variants (w=720/1080/1600/original) chosen by viewport × DPR.
 - **Progress:** saved per chapter (page index / EPUB CFI) on page turn (debounced 2s) and on unload. Synced across devices (`SR_LIBRARY_UPDATE`). "Continue on this device?" prompt when another device is further ahead.

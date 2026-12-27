@@ -1,5 +1,6 @@
-// Zoom and pan for the paged reader (LIB-RDR-005): wheel and double-click zoom, drag to pan while zoomed,
-// two-finger pinch. The state is a CSS transform on the stage; it resets whenever `resetKey` changes.
+// Zoom and pan for the paged reader (LIB-RDR-005): Ctrl or Cmd plus wheel (a trackpad pinch arrives as that)
+// and double-click zoom, drag to pan while zoomed, two-finger pinch. A plain wheel scrolls (D-1076). The state
+// is a CSS transform on the stage; it resets whenever `resetKey` changes.
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { clamp } from './model';
 
@@ -37,11 +38,12 @@ export function useZoomPan(
     });
   }, []);
 
-  // Wheel needs a non-passive native listener so the page does not scroll while zooming.
+  // Wheel needs a non-passive native listener so the browser does not zoom the whole page instead.
   useEffect(() => {
     const el = target.current;
     if (!el || !enabled) return;
     const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return; // the stage scrolls
       e.preventDefault();
       const r = el.getBoundingClientRect();
       zoomTo(
