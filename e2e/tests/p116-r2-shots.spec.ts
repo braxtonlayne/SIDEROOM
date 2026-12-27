@@ -1,7 +1,7 @@
 // Screenshots of the UI changed in wave 116 round 2 (and the screens the round 1 sweep missed). Opt-in
 // (SR_P116_SHOTS=1); pictures and `p116-report.json` go to SR_P116_OUT. One test per state, so one failure does not
 // stop the others. `[mock: ...]` in a test name says which answers are made up at the route level. `@g1`/`@g2`/`@g3`
-// split the file into three CI jobs.
+// split the file into three CI jobs; `@retry` marks the steps a re-run takes (grep `@g1 @retry`).
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -269,11 +269,13 @@ async function newChannel(
 ): Promise<string> {
   const { guildId } = await server(browser);
   return asOwner(browser, async (api) => {
-    const c = await apiPost<{ id: string }>(api, `/guilds/${guildId}/channels`, {
-      name: `${name}-${randomBytes(2).toString('hex')}`,
-      type,
-      ...extra,
-    });
+    const c = await patient(() =>
+      apiPost<{ id: string }>(api, `/guilds/${guildId}/channels`, {
+        name: `${name}-${randomBytes(2).toString('hex')}`,
+        type,
+        ...extra,
+      }),
+    );
     return c.id;
   });
 }
@@ -311,8 +313,22 @@ async function world(browser: Browser): Promise<World> {
   return w;
 }
 
+/** Waits out a 429 (`retry_after`, seconds) a few times. */
+async function patient<T>(fn: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (e) {
+      const text = e instanceof Error ? e.message : '';
+      const after = /"retry_after":\s*([\d.]+)/.exec(text);
+      if (attempt >= 5 || !text.includes('-> 429')) throw e;
+      await new Promise((r) => setTimeout(r, (Number(after?.[1] ?? 5) + 0.5) * 1000));
+    }
+  }
+}
+
 const post = (api: APIRequestContext, channelId: string, content: string) =>
-  apiPost<{ id: string }>(api, `/channels/${channelId}/messages`, { content });
+  patient(() => apiPost<{ id: string }>(api, `/channels/${channelId}/messages`, { content }));
 
 const reply = (body: unknown, status = 200) => ({
   status,
@@ -355,7 +371,7 @@ async function callServer(browser: Browser): Promise<{ s: VoiceServer; m: Accoun
   const m = await member(browser);
   const owner = await browser.newContext({ baseURL: PUBLIC_URL, storageState: await ownerStorage(browser) });
   const guest = await browser.newContext({ baseURL: PUBLIC_URL, storageState: m.storage });
-  const s = await voiceServer(owner, [guest], 'Call Room');
+  const s = await patient(() => voiceServer(owner, [guest], 'Call Room'));
   await owner.close();
   await guest.close();
   return { s, m };
@@ -382,7 +398,7 @@ test('@g1 2A muted by a moderator', async ({ browser }) => {
   );
 });
 
-test('@g1 2A joined on another device', async ({ browser }) => {
+test('@g1 @retry 2A joined on another device', async ({ browser }) => {
   const { s, m } = await callServer(browser);
   await variants(
     browser,
@@ -570,22 +586,69 @@ test('@g1 2D followed message link, jump button, and jump within 2.5 s', async (
   });
 });
 
-test('@g1 2D reading position survives a gateway reconnect', async ({ browser }) => {
-  const h = await longHistory(browser);
+/** Where the reader is: the list's scroll offset and the first message showing, with its y inside the list. */
+function readingAt(page: Page) {
+  return page.locator('.lng-messages').evaluate((list) => {
+    const top = list.getBoundingClientRect().top;
+    const first = Array.from(list.querySelectorAll<HTMLElement>('[data-message-id]')).find(
+      (el) => el.getBoundingClientRect().bottom > top + 1,
+    );
+    return {
+      scrollTop: Math.round(list.scrollTop),
+      topId: first?.dataset.messageId ?? '',
+      topY: first ? Math.round(first.getBoundingClientRect().top - top) : 0,
+    };
+  });
+}
+
+/** The y, inside the list, of one message; null when it is not rendered. */
+function yOf(page: Page, id: string) {
+  return page.locator('.lng-messages').evaluate((list, wanted) => {
+    const el = list.querySelector(`[data-message-id="${wanted}"]`);
+    return el
+      ? Math.round(el.getBoundingClientRect().top - list.getBoundingClientRect().top)
+      : null;
+  }, id);
+}
+
+test('@g1 @retry 2D reading position survives a gateway reconnect', async ({ browser }) => {
+  const { guildId } = await server(browser);
+  const channel = await newChannel(browser, 'reconnect');
+  const ids: string[] = [];
+  // More than one page of 50, so the reader is above what a fresh open loads.
+  await asOwner(browser, async (api) => {
+    for (let i = 1; i <= 90; i++)
+      ids.push((await post(api, channel, `Entry ${i}\nsecond line of entry ${i}`)).id);
+  });
   await ownerTest(
     browser,
     '2D-reconnect',
     async ({ page, goto, shot }) => {
-      await goto(`/channels/${h.guildId}/${h.target}`);
-      await expect(message(page, h.ids[12]!)).toBeInViewport();
-      const reading = message(page, h.ids[6]!);
-      await reading.scrollIntoViewIfNeeded();
-      await page.mouse.wheel(0, -40);
-      await page.waitForTimeout(1500);
-      await expect(reading).toBeInViewport();
-      const before = (await reading.boundingBox())!.y;
+      await goto(`/channels/${guildId}/${channel}`);
+      const list = page.locator('.lng-messages');
+      await expect(message(page, ids[89]!)).toBeInViewport();
+      // The wheel goes to whatever is under the mouse: it has to be over the list.
+      await list.hover();
+      const reading = message(page, ids[24]!);
+      for (let n = 0; n < 120; n++) {
+        const y = await yOf(page, ids[24]!);
+        if (y !== null && y >= 0 && y < 200) break;
+        await page.mouse.wheel(0, y !== null && y >= 200 ? 100 : -250);
+        await page.waitForTimeout(200);
+      }
+      await page.waitForTimeout(4000);
+      await expect(reading, 'the reader could not be scrolled into the history').toBeInViewport();
+      const first = await readingAt(page);
+      await page.waitForTimeout(2000);
+      const before = await readingAt(page);
+      const trail = (after?: unknown) =>
+        JSON.stringify({ settled: first, before, after: after ?? 'not reached' });
+      expect(
+        before.topId === first.topId && Math.abs(before.topY - first.topY) < 5,
+        `position lost BEFORE the reconnect: ${trail()}`,
+      ).toBe(true);
       const refetch = page.waitForResponse(
-        (r) => r.url().includes(`/channels/${h.target}/messages`) && r.request().method() === 'GET',
+        (r) => r.url().includes(`/channels/${channel}/messages`) && r.request().method() === 'GET',
         { timeout: 45_000 },
       );
       // Invalid Session (not resumable): the client identifies again and reloads stale windows.
@@ -597,11 +660,14 @@ test('@g1 2D reading position survives a gateway reconnect', async ({ browser })
         return open.length;
       });
       expect(sent, 'open gateway sockets').toBeGreaterThan(0);
-      await refetch;
-      await page.waitForTimeout(3000);
-      await expect(reading).toBeInViewport();
-      expect(Math.abs((await reading.boundingBox())!.y - before), 'moved by (px)').toBeLessThan(80);
-      await shot('2D-after-reconnect', reading);
+      const url = (await refetch).url().split('/api/v1')[1];
+      await page.waitForTimeout(4000);
+      const after = await readingAt(page);
+      const y = await yOf(page, before.topId);
+      const lost = `position lost AFTER the reconnect (refetch ${url}; top message now at y=${y}): ${trail(after)}`;
+      expect(y, lost).not.toBeNull();
+      expect(Math.abs(y! - before.topY), lost).toBeLessThan(80);
+      await shot('2D-after-reconnect', message(page, before.topId));
     },
     {
       themes: [THEMES[0]],
@@ -621,33 +687,43 @@ test('@g1 2D reading position survives a gateway reconnect', async ({ browser })
   );
 });
 
-test('@g1 2D unreads tab with a muted channel absent, NEW divider', async ({ browser }) => {
+test('@g1 @retry 2D unreads tab with a muted channel absent, NEW divider', async ({ browser }) => {
   const { guildId } = await server(browser);
   const m = await member(browser);
   const loud = await newChannel(browser, 'unread');
   const quiet = await newChannel(browser, 'muted');
-  const quietName = await asOwner(browser, async (api) => {
+  const { quietName, loudName } = await asOwner(browser, async (api) => {
     await apiPatch(api, `/users/@me/guilds/${guildId}/settings`, {
       channel_overrides: { [quiet]: { muted: true } },
     });
     await post(api, loud, 'Read already');
     await post(api, quiet, 'Read already');
-    return (await get<{ name: string }>(api, `/channels/${quiet}`)).name;
+    return {
+      quietName: (await get<{ name: string }>(api, `/channels/${quiet}`)).name,
+      loudName: (await get<{ name: string }>(api, `/channels/${loud}`)).name,
+    };
   });
+  const away = (await server(browser)).channelId;
   await ownerTest(browser, '2D-unreads', async ({ page, goto, shot }) => {
     // Read both, step away, then let the member post.
     await goto(`/channels/${guildId}/${quiet}`);
     await goto(`/channels/${guildId}/${loud}`);
-    await goto('/channels/@me');
+    // A phone has no inbox on the home screen: it is behind "More actions" in a channel header.
+    await goto(`/channels/${guildId}/${away}`);
     const fresh = await withApi(browser, m.storage, async (api) => {
       await post(api, quiet, 'Muted news');
       return post(api, loud, 'Unread news for the inbox');
     });
-    await page.getByRole('button', { name: 'Inbox' }).first().click();
+    const header = page.locator('.lng-header');
+    const more = header.getByRole('button', { name: 'More actions' });
+    if (await more.isVisible()) await more.click();
+    await header.getByRole('button', { name: 'Inbox' }).click();
     await page.getByRole('tab', { name: /Unreads/ }).click();
-    await expect(page.getByText('Unread news for the inbox').first()).toBeVisible();
-    await expect(page.getByRole('dialog').getByText(quietName)).toHaveCount(0);
-    await shot('2D-inbox-unreads', page.getByText('Unread news for the inbox').first());
+    const inbox = page.locator('.lng-inbox');
+    const row = inbox.getByText(`#${loudName}`, { exact: true });
+    await expect(row).toBeVisible();
+    await expect(inbox.getByText(`#${quietName}`, { exact: true })).toHaveCount(0);
+    await shot('2D-inbox-unreads', row);
     await goto(`/channels/${guildId}/${loud}`);
     await expect(message(page, fresh.id)).toBeVisible();
     await shot('2D-new-divider', page.locator('.lng-divider-new').first());
@@ -675,7 +751,7 @@ async function announcement(browser: Browser): Promise<string> {
   }
 }
 
-test('@g1 2E publish menu item and auto-publish switch', async ({ browser }) => {
+test('@g1 @retry 2E publish menu item and auto-publish switch', async ({ browser }) => {
   const { guildId } = await server(browser);
   const news = await announcement(browser);
   const { msg, name } = await asOwner(browser, async (api) => ({
@@ -690,7 +766,7 @@ test('@g1 2E publish menu item and auto-publish switch', async ({ browser }) => 
     await wide();
     await page
       .getByTestId('channel-sidebar')
-      .getByRole('button', { name: new RegExp(name) })
+      .getByRole('link', { name: new RegExp(name) })
       .first()
       .click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Edit Channel' }).click();
@@ -699,7 +775,7 @@ test('@g1 2E publish menu item and auto-publish switch', async ({ browser }) => 
   });
 });
 
-test('@g1 2E pin in a DM', async ({ browser }) => {
+test('@g1 @retry 2E pin in a DM', async ({ browser }) => {
   const m = await member(browser);
   const uid = await withApi(browser, m.storage, myId);
   const dm = await asOwner(browser, async (api) => {
@@ -713,7 +789,10 @@ test('@g1 2E pin in a DM', async ({ browser }) => {
     await page.getByRole('menuitem', { name: 'Pin Message' }).click();
     await shot('2E-dm-pin-confirm', dialog(page, /Pin It/));
     await dialog(page, /Pin It/).getByRole('button', { name: 'Pin', exact: true }).click();
-    await page.getByRole('button', { name: 'Pinned Messages' }).first().click();
+    // On a phone the pins button is behind "More actions".
+    const more = page.locator('.lng-header').getByRole('button', { name: 'More actions' });
+    if (await more.isVisible()) await more.click();
+    await page.locator('.lng-header').getByRole('button', { name: 'Pinned Messages' }).click();
     await shot('2E-dm-pins', page.getByText('Pin me').last());
   });
 });
@@ -800,7 +879,7 @@ test('@g2 2G community wizard', async ({ browser }) => {
   });
 });
 
-test('@g2 2G composer menu without a GIF button, channel lock', async ({ browser }) => {
+test('@g2 @retry 2G composer menu without a GIF button, channel lock', async ({ browser }) => {
   const { guildId, channelId } = await server(browser);
   const locked = await newChannel(browser, 'locked-text');
   const lockedVoice = await newChannel(browser, 'locked-voice', 2);
@@ -819,7 +898,7 @@ test('@g2 2G composer menu without a GIF button, channel lock', async ({ browser
     await shot('2G-composer-menu', page.getByRole('menu').first());
     await page.keyboard.press('Escape');
     const sidebar = await showSidebar(page);
-    await shot('2G-channel-lock', sidebar.getByRole('button', { name: /locked-text/ }).first());
+    await shot('2G-channel-lock', sidebar.getByRole('link', { name: /locked-text/ }).first());
   });
 });
 
@@ -984,7 +1063,7 @@ for (const [label, inv] of [
   ['closed', invoice('cancelled')],
   ['paid', invoice('confirmed', { received_sats: 15000, confirmed_sats: 15000 })],
 ] as const) {
-  test(`@g2 2I invoice ${label} [mock: donations]`, async ({ browser }) => {
+  test(`@g2 @retry 2I invoice ${label} [mock: donations]`, async ({ browser }) => {
     await ownerTest(browser, `2I-${label}`, async ({ page, goto, shot }) => {
       await mock(page, '**/api/v1/donations/config', DONATION_CONFIG);
       await mock(page, /\/api\/v1\/donations\/me$/, {
@@ -996,9 +1075,10 @@ for (const [label, inv] of [
       await mock(page, /\/api\/v1\/donations\/invoices\/7001(\/check)?$/, inv);
       await goto('/settings/user/support');
       await page.locator('#sup-history li').first().getByRole('button').click();
-      await shot(`2I-invoice-${label}`, dialog(page));
+      const modal = dialog(page, /Pay with Bitcoin|Payment received/);
+      await shot(`2I-invoice-${label}`, modal);
       if (label === 'open') {
-        await dialog(page).getByRole('button', { name: 'Cancel invoice' }).click();
+        await modal.getByRole('button', { name: 'Cancel invoice' }).click();
         await shot('2I-invoice-cancel-confirm', page.getByRole('button', { name: 'Yes, cancel it' }));
       }
     });
@@ -1242,15 +1322,16 @@ test('@g3 2L login and register without Discord', async ({ browser }) => {
   });
 });
 
-test('@g3 2L change email with the re-auth dialog [mock: re-auth refusal]', async ({ browser }) => {
+test('@g3 @retry 2L change email with the re-auth dialog [mock: re-auth refusal]', async ({ browser }) => {
   await ownerTest(browser, '2L-email', async ({ page, goto, shot }) => {
     await mock(page, '**/api/v1/sr/auth/email/change', { code: 900004, message: 'Confirm it is you' }, 403);
     await goto('/settings/user/account');
     await page.getByRole('button', { name: /(change|edit).*e-?mail/i }).first().click();
-    await dialog(page).locator('input[type="email"]').fill('new@example.test');
-    await dialog(page).locator('input[type="password"]').fill('Not-A-Real-Passw0rd-1!');
-    await shot('2L-change-email', dialog(page));
-    await dialog(page).locator('button[type="submit"]').click();
+    const change = dialog(page, 'Change your email');
+    await change.locator('input[type="email"]').fill('new@example.test');
+    await change.locator('input[type="password"]').fill('Not-A-Real-Passw0rd-1!');
+    await shot('2L-change-email', change);
+    await change.locator('button[type="submit"]').click();
     await shot('2L-reauth', dialog(page, 'Confirm it is you'));
   });
 });
@@ -1284,8 +1365,12 @@ function mkv(): Buffer {
   return readFileSync(out);
 }
 
-test('@g3 2M convert step rows and partial result', async ({ browser }) => {
+test('@g3 @retry 2M convert step rows and partial result', async ({ browser }) => {
   const good = mkv();
+  // Uploads are off until this module is on.
+  await asOwner(browser, (api) =>
+    apiPatch(api, '/admin/features/platform.ingest_queues', { enabled: true, reason: 'shots' }),
+  );
   await ownerTest(browser, '2M-convert', async ({ page, goto, shot }) => {
     await goto('/cinema/submit');
     await page.getByRole('button', { name: 'New submission' }).click();
@@ -1430,7 +1515,7 @@ test('@g3 2O leaderboards, help, library footer', async ({ browser }) => {
 // ===============================================================================================================
 // Row 295: screens the round 1 sweep missed
 
-test('@g3 295 unsuspend dialog', async ({ browser }) => {
+test('@g3 @retry 295 unsuspend dialog', async ({ browser }) => {
   await asOwner(browser, async (api) => {
     const r = await apiPost<{ application: { id: string } }>(api, '/applications', {
       name: `Suspended ${randomBytes(3).toString('hex')}`,
@@ -1442,7 +1527,7 @@ test('@g3 295 unsuspend dialog', async ({ browser }) => {
     await goto('/admin/review');
     await page.getByRole('tab', { name: 'All applications' }).click();
     await page.getByRole('button', { name: /^Unsuspend / }).first().click();
-    await shot('295-unsuspend', dialog(page));
+    await shot('295-unsuspend', dialog(page, /^Unsuspend /));
   });
 });
 

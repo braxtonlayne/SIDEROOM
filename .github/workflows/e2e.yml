@@ -505,14 +505,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Re-run of the failed steps only (run 52128310342): the sweeps and the finished steps are left out.
         include:
-          - { part: sweep-admin, spec: tests/page-sweep.spec.ts, only: '^admin($|-)', grep: '' }
-          - { part: sweep-settings, spec: tests/page-sweep.spec.ts, only: '^settings-', grep: '' }
-          - { part: sweep-rooms, spec: tests/page-sweep.spec.ts, only: '^(lounge|library|cinema)-', grep: '' }
-          - { part: sweep-rest, spec: tests/page-sweep.spec.ts, only: '^(?!admin($|-)|settings-|(lounge|library|cinema)-)', grep: '' }
-          - { part: shots-g1, spec: tests/p116-r2-shots.spec.ts, only: '', grep: '@g1' }
-          - { part: shots-g2, spec: tests/p116-r2-shots.spec.ts, only: '', grep: '@g2' }
-          - { part: shots-g3, spec: tests/p116-r2-shots.spec.ts, only: '', grep: '@g3' }
+          - { part: retry-g1, spec: tests/p116-r2-shots.spec.ts, only: '', grep: '@g1 @retry' }
+          - { part: retry-g2, spec: tests/p116-r2-shots.spec.ts, only: '', grep: '@g2 @retry' }
+          - { part: retry-g3, spec: tests/p116-r2-shots.spec.ts, only: '', grep: '@g3 @retry' }
     env:
       CI: "true"
       SR_E2E_SWEEP: "1"
@@ -528,7 +525,7 @@ jobs:
       - name: Install the browser
         run: ./scripts/playwright-install.sh chromium
       - name: Install ffmpeg (the Convert step's source file)
-        if: matrix.part == 'shots-g3'
+        if: matrix.part == 'retry-g3'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
       - name: Take the pictures
         env:
