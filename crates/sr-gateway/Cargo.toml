@@ -31,6 +31,8 @@ tokio = { workspace = true, features = ["sync", "time", "rt"] }
 tracing = "0.1"
 
 [dev-dependencies]
+# The server build has `raw_value` on (sqlx `json`); tests/nested_json.rs needs it in a lone crate build too.
+serde_json = { workspace = true, features = ["raw_value"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "test-util", "net", "io-util"] }
 # SEC-AUD-010: a real /gateway over TCP to test the message-size limit (features only, no new crate).
 axum = { version = "0.8", default-features = false, features = ["ws", "query", "http1", "tokio"] }
