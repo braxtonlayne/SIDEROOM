@@ -17,6 +17,8 @@
 #
 # Needs curl and sha256sum (or shasum). Downloads use https only, with https-only redirects and a size cap.
 set -eu
+# The web server and the containers read these files as other users, whatever umask the caller had.
+umask 022
 
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=lib.sh
@@ -111,3 +113,7 @@ if [ "$bad" -gt 0 ]; then
   die "$bad pinned file(s) missing or different in $dest"
 fi
 echo "emulator cores: $fetched downloaded, the rest already verified ($dest)"
+# Files fetched by an earlier run under a private umask are skipped above; make them readable too.
+if [ "$verify_only" != "1" ] && [ -d "$dest" ]; then
+  chmod -R a+rX "$dest" 2>/dev/null || echo "warning: could not make $dest readable; run: sudo chmod -R a+rX $dest" >&2
+fi
