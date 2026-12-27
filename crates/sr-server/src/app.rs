@@ -1183,7 +1183,7 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> anyhow::Res
     let gateway = Gateway::new(
         GatewayConfig {
             // Cookie-authenticated web sessions may IDENTIFY from the public origin only.
-            allowed_origins: vec![cfg.server.public_url.trim_end_matches('/').to_owned()],
+            allowed_origins: vec![sr_api::state::public_origin(&cfg.server.public_url)],
             // READY always names a resume URL, as Discord's does: typed libraries (serenity's `Ready`) refuse a
             // READY whose `resume_gateway_url` is null, and never get past it.
             resume_gateway_url: Some(gateway_ws_url(&cfg.server.public_url)),
@@ -2192,7 +2192,7 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> anyhow::Res
             )),
             sr_voice::lobby::LobbyHub::default(),
             sr_gateway::guest::GuestConfig {
-                allowed_origins: vec![cfg.server.public_url.trim_end_matches('/').to_owned()],
+                allowed_origins: vec![sr_api::state::public_origin(&cfg.server.public_url)],
                 ..sr_gateway::guest::GuestConfig::default()
             },
         );
