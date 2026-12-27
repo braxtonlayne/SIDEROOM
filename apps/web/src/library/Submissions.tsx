@@ -19,6 +19,7 @@ import { useT, type MessageKey } from '../i18n';
 import * as rv from '../review/api';
 import { abortUpload } from '../review/apiP13';
 import { NamingGuide } from '../review/NamingGuide';
+import { PublishNowButton } from '../review/PublishNowButton';
 import { DuplicateWarning, SeriesMetaEditor } from '../review/SeriesMetaEditor';
 import {
   FolderImport,
@@ -434,6 +435,11 @@ export function SubmissionPage({ id }: { id: string }) {
             {t('library.submissions.withdraw')}
           </Button>
         )}
+        <PublishNowButton
+          submission={s}
+          onPublished={put}
+          onFailed={() => void qc.invalidateQueries({ queryKey: key.detail(id) })}
+        />
       </div>
       {submit.isError && <Problems messages={errorMessages(submit.error)} />}
       {withdraw.isError && <Problems messages={errorMessages(withdraw.error)} />}
@@ -459,7 +465,7 @@ export function SubmissionPage({ id }: { id: string }) {
       <ConfirmDialog
         open={confirm === 'withdraw'}
         title={t('library.submissions.withdrawTitle')}
-        description={t('library.submissions.withdrawDescription')}
+        description={`${t('library.submissions.withdrawDescription')} ${t('review.withdraw.purged')}`}
         confirmLabel={t('library.submissions.withdraw')}
         danger
         loading={withdraw.isPending}
