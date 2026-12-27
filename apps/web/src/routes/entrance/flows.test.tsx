@@ -4,6 +4,7 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router';
 import { createPublicRouter } from '../../test/publicRouter';
 import { http, HttpResponse, server } from '../../test/server';
 import { warmLoungeRoute } from '../../test/warmRoutes';
+import { getPendingDiscord } from '../../api/entrance';
 import { resetCompliancePublic } from '../../lib/compliancePublic';
 import { nav } from '../../lib/enterApp';
 
@@ -339,8 +340,11 @@ describe('register', () => {
 
   it('prefills from a pending Discord link, and unlinks', async () => {
     server.use(
+      http.get('*/api/v1/sr/compliance/public', () =>
+        HttpResponse.json({ minimum_age: 13, discord_sign_in: true }),
+      ),
       http.get('*/api/v1/sr/auth/discord/pending', () =>
-        HttpResponse.json({ id: '9', username: 'Sam#Cool', email: 'sam@discord.test' }),
+        HttpResponse.json({ pending: true, username: 'Sam#Cool' }),
       ),
       http.get('*/api/v1/sr/usernames/check', () => HttpResponse.json({ available: true })),
       http.delete(
@@ -351,10 +355,61 @@ describe('register', () => {
     const user = userEvent.setup();
     at('/register');
     expect(await screen.findByText(/Linked to Discord as @Sam#Cool/)).toBeInTheDocument();
-    expect(screen.getByLabelText('Email')).toHaveValue('sam@discord.test');
     expect(screen.getByLabelText('Username')).toHaveValue('samcool');
     await user.click(screen.getByRole('button', { name: 'Unlink Discord' }));
-    expect(screen.getByRole('link', { name: /continue with discord/i })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: /continue with discord/i })).toBeInTheDocument();
+  });
+
+  it('registers with an invite and no Discord: no linked chip, and the button when offered', async () => {
+    let asked = false;
+    server.use(
+      http.get('*/api/v1/sr/compliance/public', () =>
+        HttpResponse.json({ minimum_age: 13, discord_sign_in: true }),
+      ),
+      http.get('*/api/v1/sr/auth/discord/pending', () => {
+        asked = true;
+        return HttpResponse.json({ pending: false });
+      }),
+    );
+    at('/register');
+    expect(await screen.findByRole('link', { name: /continue with discord/i })).toBeInTheDocument();
+    await waitFor(() => expect(asked).toBe(true));
+    // The server's "nobody waiting" answer is no link at all (AUTH-1).
+    expect(await getPendingDiscord()).toBeNull();
+    expect(screen.queryByText(/Linked to Discord/)).toBeNull();
+    expect(screen.getByLabelText('Username')).toHaveValue('');
+  });
+});
+
+describe('the Discord button (AUTH-4)', () => {
+  beforeEach(() => {
+    resetCompliancePublic();
+    sessionStorage.setItem('sr.invite', 'ABCDE-FGHJK');
+  });
+  afterEach(() => resetCompliancePublic());
+
+  it.each(['/login', '/register'])('is offered on %s when Discord is set up', async (path) => {
+    server.use(
+      http.get('*/api/v1/sr/compliance/public', () =>
+        HttpResponse.json({ minimum_age: 13, discord_sign_in: true }),
+      ),
+    );
+    at(path);
+    expect(await screen.findByRole('link', { name: /continue with discord/i })).toBeInTheDocument();
+  });
+
+  it.each(['/login', '/register'])('is absent on %s when it is not', async (path) => {
+    let answered = false;
+    server.use(
+      http.get('*/api/v1/sr/compliance/public', () => {
+        answered = true;
+        return HttpResponse.json({ minimum_age: 16, discord_sign_in: false });
+      }),
+    );
+    at(path);
+    await screen.findByLabelText('Password');
+    await waitFor(() => expect(answered).toBe(true));
+    expect(screen.queryByRole('link', { name: /continue with discord/i })).toBeNull();
   });
 });
 

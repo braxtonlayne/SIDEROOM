@@ -106,6 +106,13 @@ impl DiscordOAuth {
     }
 }
 
+impl AuthService {
+    /// Whether `[discord]` is configured, so the entrance may offer Discord sign-in.
+    pub fn discord_sign_in(&self) -> bool {
+        self.discord.is_some()
+    }
+}
+
 /// What a Discord round trip was started for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intent {

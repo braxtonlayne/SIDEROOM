@@ -73,7 +73,7 @@ describe('the doors-closed notice', () => {
       http.get('*/api/v1/sr/compliance/public', () =>
         HttpResponse.json({ minimum_age: 13, doors_closed: true }),
       ),
-      http.get('*/api/v1/sr/auth/discord/pending', () => HttpResponse.json(null)),
+      http.get('*/api/v1/sr/auth/discord/pending', () => HttpResponse.json({ pending: false })),
       http.get('*/api/v1/sr/usernames/check', () => HttpResponse.json({ available: true })),
     );
     at('/register');

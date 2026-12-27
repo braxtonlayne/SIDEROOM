@@ -203,6 +203,8 @@ pub struct PublicComplianceObject {
     pub invite_initial_credits: i32,
     /// Lock the Doors is on (`invites.locked`, OPS-INV-001): the entrance says the doors are closed.
     pub doors_closed: bool,
+    /// Discord sign-in is configured, so the entrance may show its Discord button.
+    pub discord_sign_in: bool,
 }
 
 /// The minimum registration age and the operator's country and contact (public: the entrance
@@ -217,6 +219,7 @@ pub async fn compliance_public(
     crate::routes::MaybeExt(auth): crate::routes::MaybeExt<crate::routes::auth::AuthService>,
 ) -> ApiResult<Json<PublicComplianceObject>> {
     let s = compliance_settings(&gf).await;
+    let discord_sign_in = auth.as_ref().is_some_and(|a| a.discord_sign_in());
     // The same number registration grants (the default, 5, when no auth service is wired), and the lock.
     let (invite_initial_credits, doors_closed) = match auth {
         Some(a) => {
@@ -237,6 +240,7 @@ pub async fn compliance_public(
         operator_contact: s.operator_contact,
         invite_initial_credits,
         doors_closed,
+        discord_sign_in,
     }))
 }
 

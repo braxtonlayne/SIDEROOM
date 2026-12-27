@@ -11,6 +11,7 @@ import { SignInHelp } from '../../components/SignInHelp';
 import { PasskeyButton } from '../../components/PasskeyButton';
 import { t as tr } from '../../i18n/runtime';
 import { useT } from '../../i18n/react';
+import { useCompliancePublic } from '../../lib/compliancePublic';
 import { rememberMfaMethods } from '../../lib/mfaMethods';
 import { minutesFromSeconds, safeNext } from '../../lib/validation';
 import { useRedirectIfLoggedIn } from '../../lib/useRedirectIfLoggedIn';
@@ -30,6 +31,7 @@ export function loginErrorMessage(e: unknown): string {
 export function Login() {
   useRedirectIfLoggedIn();
   const t = useT();
+  const { discord_sign_in: discordSignIn } = useCompliancePublic();
   const search = useSearch({ strict: false }) as { next?: string; error?: string };
   const next = safeNext(search.next);
   const [id, setId] = useState('');
@@ -84,10 +86,14 @@ export function Login() {
         title={t('entrance.login.title')}
         sub={t('entrance.login.sub')}
       />
-      <DiscordButton href={discordStartUrl('login', next ?? undefined)}>
-        {t('entrance.login.discord')}
-      </DiscordButton>
-      <Divider>{t('entrance.login.divider')}</Divider>
+      {discordSignIn && (
+        <>
+          <DiscordButton href={discordStartUrl('login', next ?? undefined)}>
+            {t('entrance.login.discord')}
+          </DiscordButton>
+          <Divider>{t('entrance.login.divider')}</Divider>
+        </>
+      )}
       <form className="ent-form" onSubmit={onSubmit} noValidate>
         <FormError>{error}</FormError>
         {banned && <BanAppeal login={id.trim()} password={pw} />}

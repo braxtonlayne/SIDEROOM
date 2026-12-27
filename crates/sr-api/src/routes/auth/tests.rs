@@ -2231,6 +2231,17 @@ async fn discord_routes_are_404_when_not_configured() {
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 }
 
+#[test]
+fn discord_sign_in_is_offered_only_when_configured() {
+    let offered = |h: H| {
+        h.state
+            .extension::<AuthService>()
+            .is_some_and(|svc| svc.discord_sign_in())
+    };
+    assert!(offered(discord_harness()));
+    assert!(!offered(harness()));
+}
+
 #[tokio::test]
 async fn users_me_is_a_discord_shaped_user_for_sessions() {
     let h = harness();
