@@ -1,4 +1,5 @@
 import { ApiError, apiFetch } from '../api/client';
+import { dropLocalPush, pushOwner, pushSessionEnded, setPushOwner } from './pushLocal';
 
 /**
  * Web Push client (XC-PWA-004). The server side is crates/sr-push and routes/push.rs (LNG-NTF-003); this is a typed client for the
@@ -21,8 +22,6 @@ export type PushStatus =
   | { kind: 'blocked' }
   | { kind: 'off'; permission: NotificationPermission }
   | { kind: 'on' };
-
-const DEVICE_KEY = 'sr.push.device';
 
 export function browserSupportsPush(): boolean {
   return (
@@ -74,13 +73,73 @@ async function currentSubscription(): Promise<PushSubscription | null> {
   return (await reg?.pushManager.getSubscription()) ?? null;
 }
 
-/** Where this device stands. Never throws. */
+export const deviceName = () => navigator.platform || 'This device';
+
+const accountId = () =>
+  apiFetch<{ id: string }>('/api/v1/users/@me', { retries: 0 }).then((u) => u.id);
+
+const register = (sub: PushSubscription, name: string) =>
+  apiFetch('/api/v1/users/@me/push-subscriptions', { method: 'POST', json: toBody(sub, name) });
+
+const subscribe = (reg: ServiceWorkerRegistration, key: string) =>
+  reg.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: urlBase64ToBytes(key) as BufferSource,
+  });
+
+/** The endpoint the server accepted since this page loaded: the server drops rows with their session. */
+let accepted: string | null = null;
+let restoring: Promise<void> | null = null;
+
+/** Never prompts: without a granted permission there is nothing to restore. */
+async function restore(): Promise<void> {
+  const owner = pushOwner();
+  if (!owner || !browserSupportsPush() || Notification.permission !== 'granted') return;
+  const me = await accountId();
+  if (owner !== '1' && owner !== me) return dropLocalPush();
+  // A first load may still be registering the worker; without one, give up.
+  const reg =
+    (await navigator.serviceWorker.getRegistration()) ??
+    (await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<null>((done) => setTimeout(() => done(null), 10_000)),
+    ]));
+  if (!reg) return;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) {
+    const key = await fetchVapidKey();
+    if (!key || pushSessionEnded()) return;
+    sub = await subscribe(reg, key);
+  }
+  await register(sub, deviceName());
+  if (pushSessionEnded()) {
+    await sub.unsubscribe().catch(() => false);
+    return;
+  }
+  accepted = sub.endpoint;
+  setPushOwner(me);
+}
+
+/** Once per page load: register this device with the server again if its member had notifications on. */
+export function restorePush(): Promise<void> {
+  restoring ??= restore().catch(() => undefined);
+  return restoring;
+}
+
+/** Tests only. */
+export function resetPushState(): void {
+  accepted = null;
+  restoring = null;
+}
+
+/** Where this device stands: on only with a subscription the server accepted. Never throws. */
 export async function pushStatus(): Promise<PushStatus> {
   if (!browserSupportsPush()) return { kind: 'unsupported', reason: 'no-browser-support' };
   if (Notification.permission === 'denied') return { kind: 'blocked' };
   try {
-    if ((await currentSubscription()) && localStorage.getItem(DEVICE_KEY) === '1')
-      return { kind: 'on' };
+    await restorePush();
+    const sub = await currentSubscription();
+    if (sub && sub.endpoint === accepted && pushOwner()) return { kind: 'on' };
   } catch {
     /* fall through to off */
   }
@@ -88,7 +147,7 @@ export async function pushStatus(): Promise<PushStatus> {
 }
 
 /** Ask permission (call from a user gesture), subscribe and register with the server. */
-export async function enablePush(deviceName: string): Promise<PushStatus> {
+export async function enablePush(name: string): Promise<PushStatus> {
   if (!browserSupportsPush()) return { kind: 'unsupported', reason: 'no-browser-support' };
   const key = await fetchVapidKey();
   if (!key) return { kind: 'unsupported', reason: 'no-server-support' };
@@ -96,37 +155,26 @@ export async function enablePush(deviceName: string): Promise<PushStatus> {
   if (permission === 'denied') return { kind: 'blocked' };
   if (permission !== 'granted') return { kind: 'off', permission };
   const reg = await navigator.serviceWorker.ready;
-  const sub =
-    (await reg.pushManager.getSubscription()) ??
-    (await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToBytes(key) as BufferSource,
-    }));
+  const sub = (await reg.pushManager.getSubscription()) ?? (await subscribe(reg, key));
   try {
-    await apiFetch('/api/v1/users/@me/push-subscriptions', {
-      method: 'POST',
-      json: toBody(sub, deviceName),
-    });
+    await register(sub, name);
   } catch (e) {
+    accepted = null;
     await sub.unsubscribe().catch(() => false);
     if (missing(e)) return { kind: 'unsupported', reason: 'no-server-support' };
     throw e;
   }
-  try {
-    localStorage.setItem(DEVICE_KEY, '1');
-  } catch {
-    /* ignore */
-  }
+  accepted = sub.endpoint;
+  setPushOwner(await accountId().catch(() => '1'));
   return { kind: 'on' };
 }
 
 /** Turn push off for this device only: unsubscribe locally and tell the server. */
 export async function disablePush(): Promise<PushStatus> {
-  try {
-    localStorage.removeItem(DEVICE_KEY);
-  } catch {
-    /* ignore */
-  }
+  // A registration still under way would put the server row back.
+  await restoring;
+  accepted = null;
+  setPushOwner(null);
   if (!browserSupportsPush()) return { kind: 'unsupported', reason: 'no-browser-support' };
   const sub = await currentSubscription();
   if (sub) {

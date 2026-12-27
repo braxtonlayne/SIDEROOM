@@ -2,7 +2,7 @@ import { Notice, Switch } from '@sideroom/ui';
 import { useEffect, useState } from 'react';
 import { announce } from '../a11y/announcer';
 import { useT } from '../i18n';
-import { disablePush, enablePush, pushStatus, type PushStatus } from './push';
+import { deviceName, disablePush, enablePush, pushStatus, type PushStatus } from './push';
 
 /** This device's Web Push toggle (XC-PWA-004). Lives in Settings, Notifications. */
 export function WebPushCard() {
@@ -23,7 +23,7 @@ export function WebPushCard() {
     setBusy(true);
     setFailed(false);
     try {
-      const next = on ? await enablePush(navigator.platform || 'This device') : await disablePush();
+      const next = on ? await enablePush(deviceName()) : await disablePush();
       setStatus(next);
       if (next.kind === 'on') announce(t('pwa.push.enabled'));
       else if (!on) announce(t('pwa.push.disabled'));

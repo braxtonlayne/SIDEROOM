@@ -17,6 +17,7 @@ import { clearOfflineCache } from '../library/reader/offlineCache';
 import { clearTypedText } from '../lounge/drafts';
 import { purgeNotesKeys } from './notesKeys';
 import { purgeAppCaches } from './purge';
+import { endPushSession } from './pushLocal';
 import { clearSharedFiles } from './shareFiles';
 
 /**
@@ -25,20 +26,10 @@ import { clearSharedFiles } from './shareFiles';
  */
 const clearLibraryOffline = () => clearOfflineCache();
 
-/** Local only: by now the session may be gone, so the server row is the server's to remove. */
-async function unsubscribePush(): Promise<void> {
-  try {
-    const reg = await navigator.serviceWorker?.getRegistration();
-    await (await reg?.pushManager?.getSubscription())?.unsubscribe();
-  } catch {
-    /* no push here, or the browser refuses: the server still stops sending */
-  }
-}
-
 export async function purgeOnSignOut(): Promise<void> {
   clearTypedText();
   await Promise.all([
-    unsubscribePush(),
+    endPushSession(),
     purgeNotesKeys(),
     purgeAppCaches(),
     clearSharedFiles(),
