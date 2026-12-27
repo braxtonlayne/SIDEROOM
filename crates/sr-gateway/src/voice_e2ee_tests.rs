@@ -122,6 +122,42 @@ async fn non_members_and_bad_payloads_are_ignored() {
     assert_eq!(e.gw.e2ee_epoch(LOBBY), 0);
 }
 
+/// VOICE-2: a reload is a new session in the same channel. Its `hello` must start a fresh group when nobody else
+/// holds it, and must not get the others a Remove proposal when somebody does.
+#[tokio::test]
+async fn a_rejoin_by_a_new_session_starts_over_alone_and_is_not_proposed_for_removal() {
+    let e = env();
+    let mut a = join(&e, MEMBER, LOBBY).await;
+    a.send(mls("hello", json!({}))).await;
+    let first = a.event("E2EE_MLS").await;
+    assert_eq!(first["create"], true);
+    a.send(mls("ready", json!({ "epoch": 0, "leaf": 0 }))).await;
+
+    // Alone: the reloaded page creates the group again.
+    let mut again = join(&e, MEMBER, LOBBY).await;
+    again.send(mls("hello", json!({}))).await;
+    let call = again.event("E2EE_MLS").await;
+    assert_eq!(call["create"], true);
+    assert_ne!(call["group_id"], first["group_id"]);
+    again
+        .send(mls("ready", json!({ "epoch": 0, "leaf": 0 })))
+        .await;
+
+    // With someone else holding the group: same group, no `create`, and no Remove proposal to them.
+    let mut b = join(&e, FRIEND, LOBBY).await;
+    b.send(mls("hello", json!({}))).await;
+    b.event("E2EE_MLS").await;
+    b.send(mls("ready", json!({ "epoch": 0, "leaf": 1 }))).await;
+    again.drain().await;
+    let mut third = join(&e, MEMBER, LOBBY).await;
+    third.send(mls("hello", json!({}))).await;
+    let back = third.event("E2EE_MLS").await;
+    assert_eq!(back["create"], false);
+    assert_eq!(back["group_id"], call["group_id"]);
+    let seen = mls_events(&b.drain().await);
+    assert!(seen.iter().all(|d| d["type"] != "proposal"), "{seen:?}");
+}
+
 #[tokio::test]
 async fn a_lone_committer_executes_at_once_and_leaving_unblocks_a_transition() {
     let e = env();

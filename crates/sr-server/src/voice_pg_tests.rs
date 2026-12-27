@@ -245,6 +245,25 @@ async fn voice_joins_and_moderation_run_on_postgres_data() {
     o.send(join(guild, voice)).await;
     o.event("VOICE_SERVER_UPDATE").await;
     assert_eq!(gw.voice_occupants(voice).len(), 2);
+
+    // D-1101: the mute is on the membership, and a moderator can lift it while the member is not in voice.
+    let stored = || {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT voice_mute FROM guild_members WHERE guild_id = $1 AND user_id = $2",
+        )
+        .bind(guild.get() as i64)
+        .bind(member.get() as i64)
+        .fetch_one(&pool)
+    };
+    assert!(stored().await.unwrap());
+    gw.voice_leave(member).await;
+    let lift = ModPatch {
+        mute: Some(false),
+        ..ModPatch::default()
+    };
+    let out = gw.moderate_voice(owner, guild, member, lift).await.unwrap();
+    assert!(out.state.is_none());
+    assert!(!stored().await.unwrap());
     gw.shutdown();
 }
 

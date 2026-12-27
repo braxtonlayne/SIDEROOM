@@ -30,6 +30,7 @@ use sr_core::{ChannelId, UserId};
 use tokio::time::Instant;
 
 use crate::hub::Gateway;
+use crate::session::Session;
 use crate::voice::{VoiceState, unix_ms};
 
 /// How long a call rings before the ring stops.
@@ -322,6 +323,27 @@ impl Gateway {
         for c in expired {
             self.call_tell(&c.members, "CALL_UPDATE", &c.update_body())
                 .await;
+        }
+    }
+
+    /// `CALL_CREATE`, with who is in it, to a session that has just connected, for every running call its
+    /// user belongs to (VOICE-5).
+    pub(crate) fn call_announce_running(&self, s: &Session) {
+        let channels: Vec<ChannelId> = self
+            .st()
+            .vx
+            .calls
+            .iter()
+            .filter(|(_, c)| c.active && c.members.contains(&s.user))
+            .map(|(ch, _)| *ch)
+            .collect();
+        for ch in channels {
+            if let Some(body) = self.call_state(s.user, ch)
+                && s.wants("CALL_CREATE")
+                && s.owns_user_event(&body)
+            {
+                s.deliver("CALL_CREATE", body);
+            }
         }
     }
 

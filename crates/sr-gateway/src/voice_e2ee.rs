@@ -297,6 +297,51 @@ impl Gateway {
         }
     }
 
+    /// `user` is back in `ch` on a new connection (a reload, a second device taking over, a voice
+    /// reconnect) and holds nothing of the group any more. No Remove proposal: the others would
+    /// refuse one for someone still in the call. Their next key package replaces their leaf in one
+    /// commit (VOICE-2). If nobody else holds the group it is dropped, and a `hello` starts anew.
+    pub(crate) fn e2ee_member_replaced(&self, user: UserId, ch: ChannelId) {
+        let members = self.voice_occupants(ch);
+        let (done, restart) = {
+            let mut st = self.st();
+            st.vx.e2ee_pending.remove(&user);
+            let Some(call) = st.vx.e2ee.get_mut(&ch) else {
+                return;
+            };
+            let leaf = call.leaves.remove(&user);
+            let done = call.seq.member_left(user.get());
+            let restart = call.leaves.is_empty() && (leaf.is_some() || call.creator == Some(user));
+            if restart {
+                st.vx.e2ee.insert(ch, E2eeCall::new());
+            }
+            (done, restart)
+        };
+        if restart {
+            // The returning member's client has not said `hello` yet: it is told when it does.
+            self.e2ee_restart(ch, &members, Some(user));
+        } else if let Some(epoch) = done {
+            self.e2ee_execute(ch, &members, epoch);
+        }
+    }
+
+    /// Hand a fresh group to the members of `ch` who have said `hello`; the first gets `create`. One
+    /// still owing `hello` has no client to create it with, and is answered when it says it.
+    fn e2ee_restart(&self, ch: ChannelId, members: &[VoiceState], except: Option<UserId>) {
+        let ready: Vec<UserId> = {
+            let st = self.st();
+            members
+                .iter()
+                .map(|m| m.user_id)
+                .filter(|u| Some(*u) != except && !st.vx.e2ee_pending.contains_key(u))
+                .collect()
+        };
+        for user in ready {
+            let out = self.e2ee_call_msg(ch, user);
+            self.e2ee_send(members, |u| u == user, &out);
+        }
+    }
+
     /// A member left `old.channel_id`: propose their removal (as the external sender), stop
     /// waiting for them, and forget the call when it empties. If nobody who reported a leaf is
     /// left, the group is gone: the remaining members are told to start a new one.
@@ -330,11 +375,8 @@ impl Gateway {
             (done, proposal, restart)
         };
         if restart {
-            // The group lost its last member: hand out a fresh group; the first gets `create`.
-            for m in &members {
-                let out = self.e2ee_call_msg(ch, m.user_id);
-                self.e2ee_send(&members, |u| u == m.user_id, &out);
-            }
+            // The group lost its last member: hand out a fresh group.
+            self.e2ee_restart(ch, &members, None);
             return;
         }
         if let Some(p) = proposal {
