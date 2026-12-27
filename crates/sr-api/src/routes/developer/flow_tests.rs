@@ -751,6 +751,38 @@ async fn command_permissions_are_written_by_people_who_manage_the_server() {
     assert_eq!((s, v.as_array().map(Vec::len)), (StatusCode::OK, Some(1)));
 }
 
+#[tokio::test]
+async fn owning_an_application_does_not_write_permissions_in_a_server_one_has_no_part_in() {
+    let e = env().await;
+    let (id, bot, token, _) = e.new_app().await;
+    e.configure(&id).await;
+    e.install(&id, &bot, 0).await;
+    let (_, v) = e
+        .post(
+            Who::Bot(&token),
+            &format!("/applications/{id}/commands"),
+            json!({"name": "ping", "description": "x"}),
+        )
+        .await;
+    let cid = v["id"].as_str().unwrap().to_owned();
+    let path = format!(
+        "/applications/{id}/guilds/{}/commands/{cid}/permissions",
+        e.guild
+    );
+    // The server passes to BOB and the application's owner leaves it.
+    {
+        let mut data = e.backend.data();
+        data.guilds.get_mut(&e.guild).unwrap().owner_id = sr_core::UserId::new(BOB as u64);
+        data.members
+            .retain(|m| m.user_id != sr_core::UserId::new(OWNER as u64));
+    }
+    let body = json!({"permissions": [{"id": BOB.to_string(), "type": 2, "permission": false}]});
+    let (s, v) = e.put(Who::Session(OWNER), &path, body.clone()).await;
+    assert_eq!((s, code_of(&v)), (StatusCode::FORBIDDEN, 50001), "{v}");
+    let (s, v) = e.put(Who::Session(BOB), &path, body).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
 // ======================================================================= interactions
 
 struct Fx {

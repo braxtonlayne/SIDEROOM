@@ -482,7 +482,8 @@ async fn permission_caller(
         AuthKind::Session { .. } => {
             let app: i64 = parse_id(app_raw, APP)?;
             let application = deps.apps.application(app).await.map_err(app_err)?;
-            if application.owner_id != p.user_id {
+            // Writing takes a manager of that server, whoever owns the application (P2PA-6).
+            if write || application.owner_id != p.user_id {
                 manager(p.user_id).await?;
             }
             Ok((app, Some(p.user_id)))
@@ -542,7 +543,7 @@ pub async fn command_permissions(
 }
 
 /// Replace the overwrites of one command (audit log entry 121 in the server). Needs a person:
-/// the application's owner, a member who holds `MANAGE_GUILD` in the server, or an OAuth2
+/// a member who holds `MANAGE_GUILD` in the server (owning the application is not enough), or an OAuth2
 /// bearer token with `applications.commands.permissions.update` of such a manager. Bot tokens
 /// are refused (as on Discord).
 #[utoipa::path(
