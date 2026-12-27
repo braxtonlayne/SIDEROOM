@@ -6,6 +6,7 @@
 //! * A post disappears again when the count falls below the threshold or every such
 //!   reaction is cleared, and when the source message is deleted. If a moderator
 //!   deletes the starboard post by hand it is not reposted.
+//! * Nothing is posted from a channel or thread that `@everyone` cannot view (D-1069).
 //! * Messages in NSFW channels follow `nsfw`: `skip`, `nsfw_target` (only when the
 //!   starboard channel is itself age-restricted, the default) or `allow`.
 
@@ -198,6 +199,16 @@ impl Starboard {
             return Ok(());
         }
 
+        // D-1069: nothing leaves a channel or thread that @everyone cannot view, and there is no
+        // opt-in. A post made while the source was public stays, but is no longer updated.
+        let source = ctx.actions.get_channel(channel).await?;
+        if !source
+            .as_ref()
+            .is_some_and(|c| c.everyone_can_view && c.guild == Some(guild))
+        {
+            return Ok(());
+        }
+
         let content = format!("{emoji} **{count}** | <#{}>", channel.get());
         if let Some(link) = link {
             let post = link.value.get("post").and_then(|v| v.as_u64());
@@ -222,8 +233,7 @@ impl Starboard {
         }
 
         // First time over the threshold: respect the NSFW policy, then post.
-        let source = ctx.actions.get_channel(channel).await?;
-        let src_nsfw = source.as_ref().is_some_and(|c| c.nsfw);
+        let src_nsfw = source.is_some_and(|c| c.nsfw);
         if src_nsfw {
             let target_nsfw = ctx
                 .actions
@@ -298,7 +308,8 @@ impl Feature for Starboard {
         FeatureMeta {
             name: "Starboard".into(),
             description: "Repost messages that collect enough of one reaction into a showcase \
-                          channel, with a live count."
+                          channel, with a live count. Messages from private channels are never \
+                          posted."
                 .into(),
             section: "Lounge".into(),
             phase: 11,
@@ -616,6 +627,44 @@ mod tests {
                 .calls()
                 .iter()
                 .any(|c| matches!(c, Call::Delete(ch, _) if *ch == BOARD))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_channel_or_thread_everyone_cannot_view_is_never_reposted() {
+        // A private channel, then a private thread (type 12) under a public channel.
+        for kind in [0, 12] {
+            let h = harness().await;
+            h.actions.put_channel(ChannelInfo {
+                kind,
+                everyone_can_view: false,
+                ..channel(10, false)
+            });
+            h.actions.react(MSG, "\u{2b50}", 1);
+            h.actions.react(MSG, "\u{2b50}", 2);
+            fire(&h, added(2)).await;
+            assert!(h.actions.posts().is_empty(), "channel type {kind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_post_is_not_updated_after_its_source_turns_private() {
+        let h = harness().await;
+        h.actions.react(MSG, "\u{2b50}", 1);
+        h.actions.react(MSG, "\u{2b50}", 2);
+        fire(&h, added(2)).await;
+        h.actions.put_channel(ChannelInfo {
+            everyone_can_view: false,
+            ..channel(10, false)
+        });
+        h.actions.react(MSG, "\u{2b50}", 3);
+        fire(&h, added(3)).await;
+        assert_eq!(h.actions.posts().len(), 1);
+        assert!(
+            !h.actions
+                .calls()
+                .iter()
+                .any(|c| matches!(c, Call::Edit(..)))
         );
     }
 
