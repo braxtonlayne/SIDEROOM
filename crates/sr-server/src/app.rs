@@ -53,6 +53,8 @@ use crate::{
     ready::{DbReady, StorageReady},
 };
 
+pub mod key_rotation;
+
 /// Parse the 64-hex-char secret key; empty yields a random ephemeral key.
 pub fn secret_key(hex: &str) -> anyhow::Result<[u8; 32]> {
     if hex.is_empty() {
@@ -1308,9 +1310,7 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> anyhow::Res
     let vapid = if cfg.server.secret_key.expose().is_empty() {
         sr_push::VapidKey::generate().map_err(|e| anyhow::anyhow!("{e}"))?
     } else {
-        sr_push::load_or_create_vapid(push_store.as_ref(), &master_key)
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?
+        key_rotation::load_vapid(&pool, &master_key, &previous_keys).await?
     };
     let push_deps = Arc::new(routes::push::PushDeps::new(
         push_store.clone(),

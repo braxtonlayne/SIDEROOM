@@ -849,7 +849,8 @@ async fn verify_access_log(pool: &PgPool, ids: IdSource) -> Result<()> {
     }
 }
 
-/// Re-encrypt every TOTP secret under `server.secret_key` (open question 40).
+/// Re-encrypt every value sealed with `server.secret_key` under the current key (open question 40). The list is
+/// `sr_server::app::key_rotation::SEALED_COLUMNS`. Safe to stop and run again.
 async fn rotate_secret_key(pool: &PgPool, cfg: &Config, ids: IdSource) -> Result<()> {
     let repo = keyed_repo(pool, cfg, ids)?;
     let n = repo.rotate_secret_keys().await.context(
@@ -884,6 +885,32 @@ async fn rotate_secret_key(pool: &PgPool, cfg: &Config, ids: IdSource) -> Result
     )
     .await?;
     println!("re-encrypted {mounts} storage mount secret(s) under the current key");
+    // The Web Push key, the Discord bridge's tokens and the arcade signing seeds.
+    let rest = sr_server::app::key_rotation::rotate(
+        pool,
+        current,
+        parse_previous(cfg).map_err(|e| anyhow::anyhow!("{e}"))?,
+    )
+    .await?;
+    println!(
+        "re-encrypted {} Web Push key(s) under the current key",
+        rest.vapid_keys
+    );
+    println!(
+        "re-encrypted {} bridge bot token(s) and {} webhook token(s) under the current key",
+        rest.bot_tokens, rest.webhook_tokens
+    );
+    println!(
+        "re-encrypted {} arcade signing seed(s) under the current key",
+        rest.signing_seeds
+    );
+    if !rest.failed.is_empty() {
+        bail!(
+            "not re-encrypted: {} (is the old key still listed in server.secret_key_previous? \
+             keep it there and run this again)",
+            rest.failed.join(", ")
+        );
+    }
     Ok(())
 }
 

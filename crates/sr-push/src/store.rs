@@ -55,15 +55,17 @@ pub trait PushStore: Send + Sync {
 }
 
 /// Load the VAPID key, generating and persisting it on first use. `seal_key` is the
-/// 32-byte server master key.
+/// 32-byte server master key; `previous` are the decrypt-only keys from before a rotation, so a
+/// server restarted between two steps of the rotation still starts.
 pub async fn load_or_create_vapid(
     store: &dyn PushStore,
     seal_key: &[u8; 32],
+    previous: &[[u8; 32]],
 ) -> Result<VapidKey, PushError> {
     let err = |e: StoreError| PushError::Crypto(e.to_string());
     for _ in 0..3 {
         if let Some(sealed) = store.vapid_secret().await.map_err(err)? {
-            let secret = open(seal_key, b"vapid", &sealed)?;
+            let secret = open_any(seal_key, previous, b"vapid", &sealed)?;
             return VapidKey::from_secret_bytes(&secret);
         }
         let fresh = VapidKey::generate()?;
@@ -73,6 +75,33 @@ pub async fn load_or_create_vapid(
         }
     }
     Err(PushError::Crypto("could not settle the VAPID key".into()))
+}
+
+/// [`open`] with `current`, then with each of `previous`.
+fn open_any(
+    current: &[u8; 32],
+    previous: &[[u8; 32]],
+    aad: &[u8],
+    blob: &[u8],
+) -> Result<Vec<u8>, PushError> {
+    let mut last = open(current, aad, blob);
+    for key in previous {
+        if last.is_ok() {
+            break;
+        }
+        last = open(key, aad, blob);
+    }
+    last
+}
+
+/// Seal `blob` again under `current`, opening it with `current` or one of `previous` (key rotation).
+pub fn reseal(
+    current: &[u8; 32],
+    previous: &[[u8; 32]],
+    aad: &[u8],
+    blob: &[u8],
+) -> Result<Vec<u8>, PushError> {
+    seal(current, aad, &open_any(current, previous, aad, blob)?)
 }
 
 /// AES-256-GCM with a random nonce prefix; `aad` binds the purpose.
@@ -222,11 +251,25 @@ mod tests {
     async fn the_vapid_key_is_created_once_and_reloaded() {
         let store = MemoryPushStore::default();
         let key = [3_u8; 32];
-        let a = load_or_create_vapid(&store, &key).await.unwrap();
-        let b = load_or_create_vapid(&store, &key).await.unwrap();
+        let a = load_or_create_vapid(&store, &key, &[]).await.unwrap();
+        let b = load_or_create_vapid(&store, &key, &[]).await.unwrap();
         assert_eq!(a.public_key(), b.public_key());
-        let wrong = load_or_create_vapid(&store, &[4_u8; 32]).await;
+        let wrong = load_or_create_vapid(&store, &[4_u8; 32], &[]).await;
         assert!(wrong.is_err(), "a different master key cannot open it");
+    }
+
+    #[tokio::test]
+    async fn a_rotated_key_opens_with_the_previous_one_and_alone_after_resealing() {
+        let store = MemoryPushStore::default();
+        let (old, new) = ([3_u8; 32], [4_u8; 32]);
+        let made = load_or_create_vapid(&store, &old, &[]).await.unwrap();
+        let during = load_or_create_vapid(&store, &new, &[old]).await.unwrap();
+        assert_eq!(made.public_key(), during.public_key());
+        let blob = store.vapid_secret().await.unwrap().unwrap();
+        let sealed = reseal(&new, &[old], b"vapid", &blob).unwrap();
+        assert!(open(&old, b"vapid", &sealed).is_err());
+        assert!(open(&new, b"vapid", &sealed).is_ok());
+        assert!(reseal(&new, &[], b"vapid", &blob).is_err());
     }
 
     #[tokio::test]
