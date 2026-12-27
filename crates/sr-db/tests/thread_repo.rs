@@ -549,7 +549,7 @@ async fn forum_posts_tags_pins_and_cascade() {
     assert_eq!(
         count(
             &f.pool,
-            "SELECT count(*) FROM messages WHERE channel_id = $1",
+            "SELECT count(*) FROM messages WHERE channel_id = $1 AND visibility = 'visible'",
             pid
         )
         .await,

@@ -529,6 +529,7 @@ impl Moderation {
         };
         let limits = self.limits().await?;
         let mut tx = self.pool.begin().await?;
+        crate::holds::lock_holds(&mut tx).await?;
         let cur = load(&mut tx, who, id, Access::Work, true).await?;
         let from = cur.summary.state;
         if !rules::can_transition(from, t.to) {

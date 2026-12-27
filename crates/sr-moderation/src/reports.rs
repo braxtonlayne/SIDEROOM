@@ -259,6 +259,7 @@ impl Moderation {
         let note = rules::report_note(&req.note)?;
         let limits = self.limits().await?;
         let mut tx = self.pool.begin().await?;
+        crate::holds::lock_holds(&mut tx).await?;
 
         // One report of this reporter at a time, so parallel reports cannot all pass the daily count
         // (SEC-AUD-027). The count below runs after the lock and sees every committed report.

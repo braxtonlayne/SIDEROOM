@@ -30,7 +30,8 @@ WHERE m.id >= sr_snowflake_floor(now() - interval '7 days') \
                         JOIN guild_members gm ON gm.guild_id = c.guild_id AND gm.user_id = $1 \
                         WHERE ($5::bigint IS NULL OR c.guild_id = $5)) \
        OR ($5::bigint IS NULL AND m.channel_id IN \
-           (SELECT channel_id FROM channel_recipients WHERE user_id = $1))) \
+           (SELECT r.channel_id FROM channel_recipients r JOIN channels c ON c.id = r.channel_id \
+            WHERE r.user_id = $1))) \
   AND NOT EXISTS (SELECT 1 FROM relationships r WHERE r.type = 2                   AND ((r.user_id = $1 AND r.target_id = m.author_id)                        OR (r.user_id = m.author_id AND r.target_id = $1)))   AND NOT EXISTS (SELECT 1 FROM user_ignores i WHERE i.user_id = $1 AND i.target_id = m.author_id) ORDER BY m.id DESC LIMIT $6";
 
 #[async_trait]

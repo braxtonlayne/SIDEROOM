@@ -875,10 +875,13 @@ impl StaffExtrasRepository for PgAdminRepo {
 
     // ---- private content -------------------------------------------------------
 
+    // Staff reads go to `channels_all`: a deleted channel's messages are kept for the 30 days (D-1059), and its
+    // overwrites are gone with it, so it counts as private.
     async fn private_channel(&self, channel_id: i64) -> AdminResult<Option<PrivateChannel>> {
         let mut c = self.pool().acquire().await.map_err(db)?;
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "{CHANNEL_SELECT}, {PRIVATE_FLAG} AS private FROM channels c WHERE c.id = $1"
+            "{CHANNEL_SELECT}, (c.deleted_at IS NOT NULL OR {PRIVATE_FLAG}) AS private \
+             FROM channels_all c WHERE c.id = $1"
         )))
         .bind(channel_id)
         .fetch_optional(&mut *c)
@@ -893,7 +896,7 @@ impl StaffExtrasRepository for PgAdminRepo {
     async fn dm_channels_of(&self, account_id: i64) -> AdminResult<Vec<PrivateChannel>> {
         let mut c = self.pool().acquire().await.map_err(db)?;
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "{CHANNEL_SELECT}, TRUE AS private FROM channels c \
+            "{CHANNEL_SELECT}, TRUE AS private FROM channels_all c \
              JOIN channel_recipients cr ON cr.channel_id = c.id AND cr.user_id = $1 \
              WHERE c.guild_id IS NULL ORDER BY c.id DESC LIMIT 500"
         )))
@@ -911,8 +914,9 @@ impl StaffExtrasRepository for PgAdminRepo {
     async fn private_channels_of_guild(&self, guild_id: i64) -> AdminResult<Vec<PrivateChannel>> {
         let mut c = self.pool().acquire().await.map_err(db)?;
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "{CHANNEL_SELECT}, TRUE AS private FROM channels c \
-             WHERE c.guild_id = $1 AND c.type NOT IN (4) AND {PRIVATE_FLAG} ORDER BY c.position, c.id"
+            "{CHANNEL_SELECT}, TRUE AS private FROM channels_all c \
+             WHERE c.guild_id = $1 AND c.type NOT IN (4) AND (c.deleted_at IS NOT NULL OR {PRIVATE_FLAG}) \
+             ORDER BY c.position, c.id"
         )))
         .bind(guild_id)
         .fetch_all(&mut *c)

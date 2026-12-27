@@ -420,7 +420,7 @@ pub async fn seed_scale(
     let per_guild = u64::from(TEXT_CHANNELS + 1);
     report.channels = copy(
         &mut tx,
-        "COPY channels (id, guild_id, type, name, position, parent_id, last_message_id, created_at) FROM STDIN",
+        "COPY channels_all (id, guild_id, type, name, position, parent_id, last_message_id, created_at) FROM STDIN",
         u64::from(profile.guilds) * per_guild,
         |k, b| {
             let (g, c) = (k / per_guild, k % per_guild);
@@ -636,7 +636,7 @@ pub async fn seed_scale(
         "accounts",
         "guilds",
         "guild_members",
-        "channels",
+        "channels_all",
         "messages",
         "attachments",
         "reactions",
