@@ -2297,6 +2297,42 @@ async fn community_settings_and_safety_checks() {
 }
 
 #[tokio::test]
+async fn a_profile_rule_flags_a_blocked_nickname_once() {
+    let e = env().await;
+    let (s, rule) = e
+        .post(
+            &e.g("/auto-moderation/rules"),
+            "owner",
+            json!({"name": "names", "event_type": 2, "trigger_type": 6, "enabled": true,
+                   "trigger_metadata": {"keyword_filter": ["badword"]},
+                   "actions": [{"type": 2, "metadata": {"channel_id": e.voice.to_string()}}]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{rule}");
+    let watch = super::community::ProfileWatch::default();
+    let set_nick = |nick: &str| {
+        for m in e.backend.data().members.iter_mut() {
+            if m.user_id.get() == BOB {
+                m.nick = Some(nick.to_owned());
+            }
+        }
+    };
+    let bob = UserId::new(BOB);
+
+    set_nick("Friendly");
+    assert!(watch.check(&e.deps, e.guild, bob).await.is_none());
+    set_nick("badword");
+    let v = watch.check(&e.deps, e.guild, bob).await.unwrap();
+    assert_eq!(v.alerts.len(), 1);
+    assert_eq!(v.alerts[0].channel_id, e.voice);
+    assert_eq!(v.alerts[0].user_id, bob);
+    // Another change with the same name does not flag it again; rejoining does.
+    assert!(watch.check(&e.deps, e.guild, bob).await.is_none());
+    watch.forget(e.guild, bob);
+    assert!(watch.check(&e.deps, e.guild, bob).await.is_some());
+}
+
+#[tokio::test]
 async fn onboarding_and_welcome_screen() {
     let e = env().await;
     let url = e.g("/onboarding");

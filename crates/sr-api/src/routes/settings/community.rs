@@ -5,6 +5,7 @@
 //! * `GET/PUT /guilds/{id}/onboarding`: Discord shape.
 //! * `GET/PATCH /guilds/{id}/welcome-screen`: Discord shape.
 
+use super::automod_gate::{AutoModVerdict, MessageCheck, verdict_of};
 use super::deps::{GuildAccess, SettingsDeps, actor, id, invalid, re, se};
 use super::events::SettingsEvent;
 use crate::routes::Ext;
@@ -16,15 +17,110 @@ use axum::{Json, Router, extract::Path, routing::get};
 use serde::{Deserialize, Deserializer, Serialize};
 use sr_chat::perms::GuildActor;
 use sr_chat::role_rules::check_assign_role;
+use sr_chat::settings::automod::ProfileContext;
 use sr_chat::settings::community::{
     CommunitySettings, Onboarding, OnboardingOption, OnboardingPrompt, SafetyInputs,
     WelcomeChannel, WelcomeScreen,
 };
 use sr_chat::settings::repo::CommunityRepository;
 use sr_core::permissions::{OverwriteKind, Permissions};
-use sr_core::{ChannelId, ErrorCode, GuildId, RoleId};
-use std::collections::HashSet;
+use sr_core::{ChannelId, ErrorCode, GuildId, RoleId, UserId};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
 use utoipa::ToSchema;
+
+// ---- member profile rules (LNG-SSET-059) ----------------------------------------
+
+/// Runs the "flag words in profiles" rules when a member joins or is changed. It remembers the
+/// profile text it flagged, so an unrelated change (a role, or the timeout the rule itself
+/// applies) does not act on the same name again. Held by the composition root.
+#[derive(Default)]
+pub struct ProfileWatch {
+    flagged: Mutex<HashMap<(GuildId, UserId), Vec<String>>>,
+}
+
+impl ProfileWatch {
+    /// Forget a member who left, so joining again is checked afresh.
+    pub fn forget(&self, guild: GuildId, user: UserId) {
+        self.flagged
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(guild, user));
+    }
+
+    /// Check one member's nickname, display name and username. Applies the longest timeout the
+    /// matching rules ask for and returns the verdict whose alerts the caller posts; `None` when
+    /// there is nothing new to do. Best effort: a failed lookup is logged, never an error.
+    pub async fn check(
+        &self,
+        deps: &SettingsDeps,
+        guild: GuildId,
+        user: UserId,
+    ) -> Option<AutoModVerdict> {
+        match deps.service.has_rules(guild).await {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(e) => {
+                tracing::warn!(error = %e, "profile rules unreadable");
+                return None;
+            }
+        }
+        // Not a member any more: nothing to flag.
+        let acc = deps.guild_access(user, guild).await.ok()?;
+        let mut texts: Vec<String> = acc.member.nick.clone().into_iter().collect();
+        match deps.chat.users(&[user]).await {
+            Ok(found) => {
+                for u in found {
+                    texts.extend(u.display_name);
+                    texts.push(u.username);
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "user lookup for a profile rule failed"),
+        }
+        let ctx = ProfileContext {
+            user_id: user,
+            role_ids: acc.member.role_ids.clone(),
+            // The same people message rules never filter.
+            bypass: acc.perms.has(Permissions::ADMINISTRATOR)
+                || acc.perms.has(Permissions::MANAGE_GUILD),
+            texts: texts.clone(),
+        };
+        let matches = match deps.service.check_profile(guild, &ctx).await {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::warn!(error = %e, "profile rules failed");
+                return None;
+            }
+        };
+        {
+            let mut flagged = self.flagged.lock().unwrap_or_else(PoisonError::into_inner);
+            if matches.is_empty() {
+                flagged.remove(&(guild, user));
+                return None;
+            }
+            // Remembered before acting: the timeout below announces a member change of its own.
+            if flagged.insert((guild, user), texts.clone()) == Some(texts.clone()) {
+                return None;
+            }
+        }
+        let verdict = verdict_of(
+            &MessageCheck {
+                guild,
+                author: user,
+                content: format!("Member profile: {}", texts.join(" / ")),
+                ..MessageCheck::default()
+            },
+            matches,
+        );
+        if let Some(secs) = verdict.timeout_secs {
+            let until = deps.now_ms().saturating_add(i64::from(secs) * 1000);
+            if let Err(e) = deps.timeouter().timeout_member(guild, user, until).await {
+                tracing::warn!(error = ?e, "could not apply an AutoMod timeout");
+            }
+        }
+        Some(verdict)
+    }
+}
 
 pub fn routes() -> Router<AppState> {
     Router::new()
