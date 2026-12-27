@@ -303,6 +303,7 @@ impl S3Admin {
     ) -> Result<Self> {
         let client = reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| StorageError::Backend(e.to_string()))?;
@@ -326,6 +327,7 @@ impl S3Admin {
     pub fn pinned(mut self, addrs: &[std::net::SocketAddr]) -> Result<Self> {
         let mut b = reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30));
         if let Some(host) = crate::guard::pin_host(&self.endpoint) {
             b = b.resolve_to_addrs(&host, addrs);

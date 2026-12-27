@@ -157,6 +157,7 @@ impl S3Multipart {
     ) -> Result<Self> {
         let client = reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| StorageError::Backend(e.to_string()))?;
@@ -175,7 +176,10 @@ impl S3Multipart {
 
     /// Rebuild the HTTP client from the timeout and the pin.
     fn rebuild(&mut self) {
-        let mut b = reqwest::Client::builder().no_proxy().timeout(self.timeout);
+        let mut b = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(self.timeout);
         if !self.pin.is_empty()
             && let Some(host) = crate::guard::pin_host(&self.base())
         {
