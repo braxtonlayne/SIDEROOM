@@ -201,6 +201,31 @@ describe('OAuth2 consent screen', () => {
     expect(screen.queryByLabelText('Add to server')).not.toBeInTheDocument();
   });
 
+  it('adds an app that only has commands to the chosen server (PB-2)', async () => {
+    const user = userEvent.setup();
+    preview({
+      scopes: [{ name: 'applications.commands', description: 'Add commands' }],
+      redirect_uri: null,
+      state: null,
+      permissions: '0',
+    });
+    let body: unknown;
+    server.use(
+      http.post('*/api/v1/oauth2/authorize', async ({ request }) => {
+        body = await readJson(request);
+        return HttpResponse.json({ location: '' });
+      }),
+    );
+    openAt('/oauth2/authorize?client_id=500&scope=applications.commands');
+    const authorize = await screen.findByRole('button', { name: 'Authorize' });
+    expect(authorize).toBeDisabled();
+    await user.selectOptions(screen.getByLabelText('Add to server'), '7');
+    expect(screen.queryByRole('list', { name: 'Bot permissions' })).not.toBeInTheDocument();
+    await user.click(authorize);
+    expect(await screen.findByText('The app was added to your server.')).toBeInTheDocument();
+    expect(body).toMatchObject({ guild_id: '7', authorize: true });
+  });
+
   it('warns about Administrator, unreleased apps and a repeat authorization', async () => {
     preview({
       application: { ...PREVIEW.application, release_state: 'development' },

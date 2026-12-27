@@ -73,6 +73,16 @@ const reauthRoutes = (onProof: (body: unknown) => void) => [
   }),
 ];
 
+/** Types an authenticator code into the re-auth dialog and confirms (a passkey opens the same window). */
+async function proveInReauthDialog() {
+  const reauth = await screen.findByRole('dialog', { name: 'Confirm it is you' });
+  await userEvent.type(
+    await within(reauth).findByLabelText('Code from your authenticator app'),
+    '123456',
+  );
+  await userEvent.click(within(reauth).getByRole('button', { name: 'Confirm' }));
+}
+
 describe('My Account', () => {
   it('shows identity, masks and reveals the email, and shows verification state', async () => {
     signedIn();
@@ -662,10 +672,36 @@ describe('Change email (D-167)', () => {
       http.post('*/api/v1/sr/auth/email/change', () =>
         HttpResponse.json(mfaError('required'), { status: 400 }),
       ),
+      ...reauthRoutes(() => {}),
     );
     openSettings('account');
     await fillDetails('Send link');
+    // The re-auth dialog comes first; giving up on it leaves the code box as the other route.
+    const reauth = await screen.findByRole('dialog', { name: 'Confirm it is you' });
+    await userEvent.click(within(reauth).getByRole('button', { name: 'Cancel' }));
     expect(await screen.findByLabelText('Authentication or recovery code')).toBeInTheDocument();
+  });
+
+  it('lets a passkey-only account confirm in the re-auth dialog (AUTH-5)', async () => {
+    signedIn();
+    accountEndpoints();
+    let proven = false;
+    const bodies: unknown[] = [];
+    server.use(
+      http.post('*/api/v1/sr/auth/email/change', async ({ request }) => {
+        bodies.push(await request.json());
+        return proven
+          ? new HttpResponse(null, { status: 204 })
+          : HttpResponse.json(mfaError('required'), { status: 400 });
+      }),
+      ...reauthRoutes(() => (proven = true)),
+    );
+    openSettings('account');
+    await fillDetails('Send link');
+    await proveInReauthDialog();
+    expect(await screen.findByText('Check your new inbox')).toBeInTheDocument();
+    const sent = { new_email: 'new@example.com', password: 'hunter22' };
+    expect(bodies).toEqual([sent, sent]);
   });
 
   it('shows a refused address on the first step', async () => {
@@ -776,6 +812,39 @@ describe('Delete account (LNG-USET-006, D-124, G-82)', () => {
     const alert = await within(dialog).findByRole('alert');
     expect(alert).toHaveTextContent(new RegExp(shown));
     expect(router.state.location.pathname).toBe('/settings/user/account');
+  });
+
+  it('lets a passkey-only account confirm in the re-auth dialog (AUTH-5)', async () => {
+    signedIn();
+    accountEndpoints();
+    let proven = false;
+    const bodies: unknown[] = [];
+    server.use(
+      http.post('*/api/v1/sr/auth/account/delete', async ({ request }) => {
+        bodies.push(await request.json());
+        return proven
+          ? new HttpResponse(null, { status: 204 })
+          : HttpResponse.json(
+              {
+                code: 50035,
+                message: 'Invalid Form Body',
+                errors: { mfa: { _errors: [{ code: 'required', message: 'Second factor.' }] } },
+              },
+              { status: 400 },
+            );
+      }),
+      ...reauthRoutes(() => (proven = true)),
+    );
+    openSettings('account');
+    const dialog = await openDialog();
+    await userEvent.type(within(dialog).getByLabelText(/Type your username/), 'alice');
+    await userEvent.type(within(dialog).getByLabelText('Current password'), 'hunter22');
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Delete my account for good' }),
+    );
+    await proveInReauthDialog();
+    const sent = { password: 'hunter22', username: 'alice' };
+    await waitFor(() => expect(bodies).toEqual([sent, sent]));
   });
 
   it('shows a wrong password on the password field', async () => {

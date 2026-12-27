@@ -1,6 +1,6 @@
 import { Button, Modal, Notice, PasswordInput, TextInput } from '@sideroom/ui';
 import { useEffect, useState } from 'react';
-import { withReauth } from '../../../admin/reauth';
+import { withReauth, withSecondFactor } from '../../../admin/reauth';
 import { ApiError } from '../../../api/client';
 import { Link } from '@tanstack/react-router';
 import { useT } from '../../../i18n';
@@ -61,25 +61,30 @@ export function DeleteAccountDialog({
     const next: typeof errors = {};
     if (!typedOk) next.username = t('settings.account.deleteUsernameMismatch');
     if (!password) next.password = t('settings.account.enterPassword');
-    if (needCode && !code.trim()) next.code = t('settings.account.deleteEnterCode');
+    // Only an authenticator account must type a code; a passkey-only one gets the dialog again.
+    if (needCode && mfaEnabled && !code.trim()) next.code = t('settings.account.deleteEnterCode');
     setErrors(next);
     if (Object.keys(next).length) return;
     const clean = code.replace(/\s+/g, '');
     setBusy(true);
     try {
-      await withReauth(() =>
-        deleteAccount({
-          password,
-          username: typed.trim(),
-          ...(needCode && clean
-            ? {
-                mfa: {
-                  method: /^\d{6}$/.test(clean) ? ('totp' as const) : ('recovery' as const),
-                  code: clean,
-                },
-              }
-            : {}),
-        }),
+      // 403 is the staff re-auth; 400 `mfa: required` is the second factor, which the dialog collects
+      // (a passkey cannot be typed into the code box).
+      await withSecondFactor(() =>
+        withReauth(() =>
+          deleteAccount({
+            password,
+            username: typed.trim(),
+            ...(needCode && clean
+              ? {
+                  mfa: {
+                    method: /^\d{6}$/.test(clean) ? ('totp' as const) : ('recovery' as const),
+                    code: clean,
+                  },
+                }
+              : {}),
+          }),
+        ),
       );
       onClose();
       onDeleted();

@@ -1,6 +1,6 @@
 import { Button, Checkbox, Modal, Notice, PasswordInput, TextInput } from '@sideroom/ui';
 import { useEffect, useState } from 'react';
-import { withReauth } from '../../../admin/reauth';
+import { withReauth, withSecondFactor } from '../../../admin/reauth';
 import { ApiError } from '../../../api/client';
 import { useT } from '../../../i18n';
 import { apiFetch } from '../../../api/client';
@@ -73,26 +73,32 @@ export function DeleteMessagesCard() {
     const clean = code.replace(/\s+/g, '');
     setBusy(true);
     try {
-      await withReauth(() =>
-        apiFetch<SelfDeleteRun>(path, {
-          method: 'POST',
-          retries: 0,
-          json: {
-            confirm_username: typed.trim(),
-            password,
-            servers,
-            dms,
-            ...(beforeMs !== undefined && Number.isFinite(beforeMs) ? { before_ms: beforeMs } : {}),
-            ...(needCode && clean
-              ? {
-                  mfa: {
-                    method: /^\d{6}$/.test(clean) ? 'totp' : 'recovery',
-                    code: clean,
-                  },
-                }
-              : {}),
-          },
-        }),
+      // 403 is the staff re-auth; 400 `mfa: required` is the second factor, which the dialog collects
+      // (a passkey cannot be typed into the code box).
+      await withSecondFactor(() =>
+        withReauth(() =>
+          apiFetch<SelfDeleteRun>(path, {
+            method: 'POST',
+            retries: 0,
+            json: {
+              confirm_username: typed.trim(),
+              password,
+              servers,
+              dms,
+              ...(beforeMs !== undefined && Number.isFinite(beforeMs)
+                ? { before_ms: beforeMs }
+                : {}),
+              ...(needCode && clean
+                ? {
+                    mfa: {
+                      method: /^\d{6}$/.test(clean) ? 'totp' : 'recovery',
+                      code: clean,
+                    },
+                  }
+                : {}),
+            },
+          }),
+        ),
       );
       setOpen(false);
       setQueued(true);

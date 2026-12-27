@@ -111,6 +111,7 @@ async fn the_public_compliance_object_names_the_initial_invite_credits() {
     // No auth service is wired in this world, so the default shows.
     assert_eq!(v["invite_initial_credits"], 5);
     assert_eq!(v["minimum_age"], 13);
+    assert_eq!(v["discord_sign_in"], false);
 }
 
 #[tokio::test]

@@ -30,12 +30,15 @@ export const register = async (req: RegisterRequest) => {
 };
 
 export interface DiscordLink {
-  id: string;
   username: string;
-  email?: string;
 }
-export const getPendingDiscord = () =>
-  apiFetch<DiscordLink | null>('/sr/auth/discord/pending', { retries: 0 });
+/** The server answers `{pending: false}` when nobody is waiting; that is `null` here. */
+export const getPendingDiscord = async (): Promise<DiscordLink | null> => {
+  const res = await apiFetch<{ pending: boolean; username?: string }>('/sr/auth/discord/pending', {
+    retries: 0,
+  });
+  return res.pending && res.username !== undefined ? { username: res.username } : null;
+};
 export const unlinkPendingDiscord = () =>
   apiFetch<void>('/sr/auth/discord/pending', { method: 'DELETE', retries: 0 });
 /** Full-page redirect target that starts the Discord OAuth round trip. */
