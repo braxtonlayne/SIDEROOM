@@ -556,6 +556,8 @@ stage_upgrade_rollback() {
 }
 
 stage_logs() {
+  # The runner sometimes has 443 taken before Caddy starts; say by what.
+  sudo -n ss -Htanp "( sport = :80 or sport = :443 )" || true
   dc ps -a || true
   dc logs --no-color --tail 80 || true
 }
