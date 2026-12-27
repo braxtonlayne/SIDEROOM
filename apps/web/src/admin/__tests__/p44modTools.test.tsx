@@ -207,7 +207,7 @@ describe('Admin > Moderation > Subtree cases (MOD-GRD-001)', () => {
         target_account_id: '20',
         action: null,
         reason: 'Ignored two reports.',
-        proposed_by: '1',
+        proposed_by: '2',
         approved_by: null,
         state: 'pending',
         created_at_ms: 1_700_000_000_000,

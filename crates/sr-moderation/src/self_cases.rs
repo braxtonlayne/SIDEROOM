@@ -33,13 +33,15 @@ pub(crate) async fn is_about(
     let Some(person) = subject_person else {
         return Ok(false);
     };
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = $1 AND person_id = $2)",
+    Ok(
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = $1 AND person_id = $2)",
+        )
+        .bind(viewer)
+        .bind(person)
+        .fetch_one(&mut *conn)
+        .await?,
     )
-    .bind(viewer)
-    .bind(person)
-    .fetch_one(&mut *conn)
-    .await?)
 }
 
 /// Whether `who` is platform staff with `MANAGE_CASES` and no other Person on the staff holds it.

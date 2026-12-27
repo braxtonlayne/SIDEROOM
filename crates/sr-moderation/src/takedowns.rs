@@ -1534,7 +1534,9 @@ impl Moderation {
             json!({ "kind": item.kind.as_str(), "target_id": item.id.to_string() }),
         )
         .await?;
-        let d = self.detail_in(&mut tx, who.user_id(), notice_id, now).await?;
+        let d = self
+            .detail_in(&mut tx, who.user_id(), notice_id, now)
+            .await?;
         tx.commit().await?;
         Ok(d)
     }
@@ -1591,7 +1593,9 @@ impl Moderation {
             json!({ "item_id": item_id.to_string() }),
         )
         .await?;
-        let d = self.detail_in(&mut tx, who.user_id(), notice_id, now).await?;
+        let d = self
+            .detail_in(&mut tx, who.user_id(), notice_id, now)
+            .await?;
         tx.commit().await?;
         Ok(d)
     }

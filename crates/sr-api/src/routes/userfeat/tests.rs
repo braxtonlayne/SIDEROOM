@@ -1,5 +1,4 @@
-//! Endpoint tests that need no database: authentication on eve    let ids: Vec<&str> = seen.iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(ids, ["1"]);y route, id and body validation that runs before
+//! Endpoint tests that need no database: authentication on every route, id and body validation that runs before
 //! any query, the error mapping, and the OpenAPI fragment. Behaviour against real tables is covered by
 //! `sr-userfeat/tests/db.rs` and the Postgres-backed wiring tests in `sr-server`.
 
@@ -478,7 +477,8 @@ async fn suggestions_in_a_hidden_channel_are_not_listed() {
     let rows = vec![suggestion("1", open), suggestion("2", hidden)];
     let user = UserId::new(MEMBER as u64);
     let seen = visible_to(&m, user, rows.clone()).await;
-    assert_eq!(seen.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["1"]);
+    let ids: Vec<&str> = seen.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["1"]);
     let owner = visible_to(&m, UserId::new(1), rows).await;
     assert_eq!(owner.len(), 2);
 }
