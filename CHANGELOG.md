@@ -12,10 +12,10 @@ what the operator now has to know. Keep each wave to a handful of lines.
 
 - Private channels stay private: people who cannot see one no longer receive its name or topic, new channels in a private category and duplicated channels stay private, and Starboard never reposts from them. A timeout or case freeze now ends your call.
 - Your account is harder to take over: sign-ins are recorded, "This wasn't me" restores your old email and removes sign-in methods added since, and signing out stops notifications to that device. Deleting your account now removes your birthday, reminders, unsent messages, bookmarks and personal lists.
-- Scheduled messages are checked again when they are due, the server Verification Level is enforced, AutoMod reads edits and thread titles, and you cannot work a report about yourself. Deleted channels keep their messages for 30 days.
+- Scheduled messages are checked again when they are due, the server Verification Level is enforced, AutoMod reads edits and thread titles, and you cannot work a report about yourself. Deleted channels keep their messages for 30 days. Legal holds stack: held content stays until the last hold on it is released.
 - Fixed: Cinema uploads with the Docker images, invites, notes edited on two devices, text typed while files upload, and submissions reaching each other's chapters. Withdrawn uploads are deleted after 14 days. "Apply to join", buttons on private bot replies and whole-server Discord bridging are hidden until they work.
 - For the operator: **read UPGRADE.md first. Stop the old server before migrating, never run old and new together, upgrade transcode workers with the server, and check onboarding questions for powerful roles.** Compose gains an object backup, and rotating the secret key now covers every stored secret.
-- For the team: none of this has been compiled or run yet; it is proven only when CI passes (rows SEC-AUD-593 to 606). Known gaps are rows 607 to 615.
+- For the team: this is proven by CI on the pull request, not on a server (rows SEC-AUD-593 to 606). Known gaps are rows 607 to 615.
 
 ## Phase 115 - 2026-11-19
 
