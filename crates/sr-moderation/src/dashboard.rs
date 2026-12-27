@@ -18,6 +18,7 @@ use utoipa::ToSchema;
 use crate::Transition;
 use crate::error::{ModError, ModResult, invalid};
 use crate::model::{CaseState, Who};
+use crate::self_cases::list_filter;
 use crate::service::{Moderation, require_staff};
 
 /// The longest window a dashboard figure may cover.
@@ -289,10 +290,12 @@ impl Moderation {
             data_requests: None,
         };
         if cases {
-            v.inbox = Some(self.dash_inbox().await?);
-            v.health = Some(self.dash_health(days).await?);
-            v.retention = Some(self.dash_retention().await?);
-            v.age = Some(self.dash_age(days).await?);
+            // D-1063: a case about the viewer is not counted for them either.
+            let own = self.own_filter(&Who::Staff(c)).await?;
+            v.inbox = Some(self.dash_inbox(&own).await?);
+            v.health = Some(self.dash_health(days, &own).await?);
+            v.retention = Some(self.dash_retention(&own).await?);
+            v.age = Some(self.dash_age(days, &own).await?);
         }
         if bans {
             v.bans = Some(self.dash_bans(days).await?);
@@ -310,12 +313,18 @@ impl Moderation {
     const INBOX_CASES: &'static str = "c.state = 'open' AND c.assignee_id IS NULL \
         AND c.routing IN ('platform', 'reviewers')";
 
-    async fn dash_inbox(&self) -> ModResult<DashInbox> {
+    /// The SQL on `moderation_cases c` that leaves the viewer's own cases out (D-1063).
+    async fn own_filter(&self, who: &Who<'_>) -> ModResult<String> {
+        let mut conn = self.pool.acquire().await?;
+        list_filter(&mut conn, who).await
+    }
+
+    async fn dash_inbox(&self, own: &str) -> ModResult<DashInbox> {
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT count(DISTINCT c.id) AS groups, count(r.id) AS reports, \
              (extract(epoch FROM now() - min(r.created_at)))::bigint AS oldest \
              FROM moderation_cases c JOIN moderation_reports r ON r.case_id = c.id AND r.state = 'received' \
-             WHERE {}",
+             WHERE {} AND {own}",
             Self::INBOX_CASES
         )))
         .fetch_one(&self.pool)
@@ -327,19 +336,19 @@ impl Moderation {
         })
     }
 
-    async fn dash_health(&self, days: i32) -> ModResult<DashHealth> {
+    async fn dash_health(&self, days: i32, own: &str) -> ModResult<DashHealth> {
         // Only the cases platform staff may see count (D-209): a server's own cases are its moderators'.
-        let visible = "c.routing IN ('platform', 'reviewers')";
-        let day_rows = sqlx::query(
+        let visible = format!("c.routing IN ('platform', 'reviewers') AND {own}");
+        let day_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "WITH s AS (SELECT date_trunc('day', now() AT TIME ZONE 'UTC') - make_interval(days => $1 - 1) AS d0) \
              SELECT to_char(g, 'YYYY-MM-DD') AS day, COALESCE(x.n, 0)::bigint AS n \
              FROM s, generate_series(s.d0, s.d0 + make_interval(days => $1 - 1), interval '1 day') g \
              LEFT JOIN (SELECT date_trunc('day', r.created_at AT TIME ZONE 'UTC') AS d, count(*) AS n \
                         FROM moderation_reports r JOIN moderation_cases c ON c.id = r.case_id \
                         WHERE r.created_at >= (SELECT d0 FROM s) AT TIME ZONE 'UTC' \
-                          AND c.routing IN ('platform', 'reviewers') GROUP BY 1) x ON x.d = g \
-             ORDER BY g",
-        )
+                          AND {visible} GROUP BY 1) x ON x.d = g \
+             ORDER BY g"
+        )))
         .bind(days)
         .fetch_all(&self.pool)
         .await?;
@@ -420,7 +429,7 @@ impl Moderation {
         })
     }
 
-    async fn dash_retention(&self) -> ModResult<DashRetention> {
+    async fn dash_retention(&self, own: &str) -> ModResult<DashRetention> {
         let limits = self.limits().await?;
         let queries: [(&str, &str); 5] = [
             (
@@ -461,8 +470,9 @@ impl Moderation {
             "SELECT count(*) AS active, \
              count(*) FILTER (WHERE coalesce(reviewed_at, created_at) < now() - make_interval(days => $1)) AS due, \
              count(*) FILTER (WHERE erasure_flagged_at IS NOT NULL AND erasure_decision IS NULL) AS erasure \
-             FROM moderation_holds WHERE released_at IS NULL",
-        )
+             FROM moderation_holds h WHERE h.released_at IS NULL AND NOT EXISTS \
+                 (SELECT 1 FROM moderation_cases c WHERE c.id = h.case_id AND NOT ({own}))"
+        )))
         .bind(i32::try_from(limits.hold_review_days).unwrap_or(90))
         .fetch_one(&self.pool)
         .await?;
@@ -499,7 +509,7 @@ impl Moderation {
         })
     }
 
-    async fn dash_age(&self, days: i32) -> ModResult<DashAge> {
+    async fn dash_age(&self, days: i32, own: &str) -> ModResult<DashAge> {
         let one = |sql: &'static str| async move {
             sqlx::query_scalar::<_, i64>(sql)
                 .fetch_one(&self.pool)
@@ -516,15 +526,16 @@ impl Moderation {
         .bind(days)
         .fetch_one(&self.pool)
         .await?;
-        let child_safety_open_cases = one(
-            "SELECT count(*) FROM moderation_cases WHERE category = 'child_safety' \
-             AND state IN ('open', 'triage', 'investigating')",
-        )
+        let child_safety_open_cases: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM moderation_cases c WHERE c.category = 'child_safety' \
+             AND c.state IN ('open', 'triage', 'investigating') AND {own}"
+        )))
+        .fetch_one(&self.pool)
         .await?;
-        let child_safety_reports: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM moderation_reports WHERE category = 'child_safety' \
-             AND created_at >= now() - make_interval(days => $1)",
-        )
+        let child_safety_reports: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM moderation_reports r JOIN moderation_cases c ON c.id = r.case_id \
+             WHERE r.category = 'child_safety' AND r.created_at >= now() - make_interval(days => $1) AND {own}"
+        )))
         .bind(days)
         .fetch_one(&self.pool)
         .await?;
@@ -663,7 +674,8 @@ impl Moderation {
     /// inbox section, read on their own so the hub does not build the whole dashboard. `MANAGE_CASES`.
     pub async fn inbox_count(&self, who: &Who<'_>) -> ModResult<DashInbox> {
         require_staff(who, P::MANAGE_CASES, "MANAGE_CASES")?;
-        self.dash_inbox().await
+        let own = self.own_filter(who).await?;
+        self.dash_inbox(&own).await
     }
 
     /// Reports nobody has picked up, grouped by case (a case is one target, so a group of several reports is a
@@ -676,6 +688,7 @@ impl Moderation {
     ) -> ModResult<InboxPage> {
         require_staff(who, P::MANAGE_CASES, "MANAGE_CASES")?;
         let limit = limit.clamp(1, 100);
+        let own = self.own_filter(who).await?;
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT c.id, c.summary, c.target_kind, c.severity, \
              array_agg(DISTINCT r.category ORDER BY r.category) AS categories, \
@@ -683,7 +696,7 @@ impl Moderation {
              (extract(epoch FROM min(r.created_at)) * 1000)::bigint AS first_ms, \
              (extract(epoch FROM max(r.created_at)) * 1000)::bigint AS last_ms \
              FROM moderation_cases c JOIN moderation_reports r ON r.case_id = c.id AND r.state = 'received' \
-             WHERE {} AND ($1::bigint IS NULL OR c.id > $1) \
+             WHERE {} AND {own} AND ($1::bigint IS NULL OR c.id > $1) \
              GROUP BY c.id ORDER BY c.id LIMIT $2",
             Self::INBOX_CASES
         )))
@@ -732,8 +745,9 @@ impl Moderation {
                 "dismiss at most {MAX_BULK} cases at a time"
             )));
         }
+        let own = self.own_filter(who).await?;
         let still: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT c.id FROM moderation_cases c WHERE c.id = ANY($1) AND {}",
+            "SELECT c.id FROM moderation_cases c WHERE c.id = ANY($1) AND {} AND {own}",
             Self::INBOX_CASES
         )))
         .bind(case_ids)

@@ -28,6 +28,7 @@ pub mod model;
 mod reports;
 pub mod rings;
 pub mod rules;
+mod self_cases;
 pub mod service;
 pub mod snapshot;
 mod subtree;

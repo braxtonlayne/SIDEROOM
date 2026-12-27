@@ -1422,3 +1422,48 @@ async fn a_branch_action_runs_once_under_a_race() {
         .unwrap();
     assert_eq!(state, "executed");
 }
+
+/// p116 #197: restricted staff cannot lift their own restriction or decide their own appeal.
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn nobody_lifts_or_decides_their_own_restriction() {
+    let w = world().await;
+    let (m, pool) = (&w.m, w.db.pool());
+    let boss = acct(pool, "selfboss", 100).await;
+    let restricted = acct(pool, "selfstaff", 100).await;
+    let own = owner(boss.account);
+    let timeout = m
+        .timeout_member(&Who::Staff(&own), restricted.account, 60, Some("cool off"))
+        .await
+        .unwrap();
+    m.appeal_restriction(restricted.account, timeout.id, "not fair")
+        .await
+        .unwrap();
+
+    let me = staff(restricted.account, P::MANAGE_CASES);
+    let who = Who::Staff(&me);
+    assert_eq!(
+        m.lift_restriction(&who, timeout.id, Some("mine"))
+            .await
+            .err(),
+        Some(ModError::Forbidden)
+    );
+    assert_eq!(
+        m.decide_restriction_appeal(
+            &who,
+            timeout.id,
+            AppealDecision::Overturned,
+            Some("mine"),
+            true
+        )
+        .await
+        .err(),
+        Some(ModError::Forbidden)
+    );
+    assert_eq!(
+        restriction_state(pool, restricted.account, "timeout")
+            .await
+            .as_deref(),
+        Some("active")
+    );
+}

@@ -316,6 +316,12 @@ impl AuditRepository for PgSettingsRepo {
                AND ($3::smallint IS NULL OR action = $3) \
                AND ($4::bigint IS NULL OR id < $4) \
                AND ($6::bigint IS NULL OR target_id = $6) \
+               AND ($7::bigint IS NULL OR NOT EXISTS ( \
+                     SELECT 1 FROM moderation_cases c \
+                     WHERE (c.subject_account_id = $7 \
+                            OR c.subject_person_id = (SELECT person_id FROM accounts WHERE id = $7)) \
+                       AND (audit_log_entries.options ->> 'case_id' = c.id::text \
+                            OR audit_log_entries.reason = 'case:' || c.id::text))) \
              ORDER BY id DESC LIMIT $5",
             audit_cols()
         );
@@ -326,6 +332,7 @@ impl AuditRepository for PgSettingsRepo {
             .bind(q.before.map(i))
             .bind(q.clamped_limit() as i64)
             .bind(q.target_id.map(i))
+            .bind(q.viewer.map(|v| i(v.get())))
             .fetch_all(&self.pool)
             .await
             .map_err(db)?

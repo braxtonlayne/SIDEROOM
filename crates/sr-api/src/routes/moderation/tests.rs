@@ -3,12 +3,18 @@
 //! `SR_TEST_DATABASE_URL`:
 //! `SR_TEST_DATABASE_URL=postgres://... cargo test -p sr-api moderation::tests -- --ignored --test-threads=1`
 
-use super::{ModerationDeps, router};
+use super::{Actor, ModerationDeps, router};
 use crate::{
     ApiSettings, AppState,
     auth::{csrf, memory::MemorySessions},
     build_router,
     routes::admin::AdminDeps,
+    routes::auth::{
+        AccountRecord, AccountState as AuthState, AuthService, mail::MemoryMailer,
+        memory::MemoryAuthStore,
+    },
+    routes::messages::{FixedEntitlements, MessagesDeps},
+    routes::settings::SettingsDeps,
 };
 use axum::{
     Router,
@@ -24,11 +30,20 @@ use sr_auth::{
     repo::{SessionRecord, SessionRepository},
     session::SessionToken,
 };
-use sr_core::PlatformPermissions as P;
+use sr_chat::{
+    Member, Role, guild_rules::plan_new_guild, memory::MemoryBackend, repo::GuildRepository,
+    settings::memory::MemorySettingsRepo,
+};
+use sr_core::{
+    Clock, ManualClock, PlatformPermissions as P, RoleId, SnowflakeGenerator, UserId,
+    permissions::{Overwrite, OverwriteKind, Permissions},
+};
+use sr_events::InProcessBus;
 use sr_features::{
     FeatureRegistry, FeatureService, InMemorySettingsStore, ModerationReportsFeature,
 };
 use sr_moderation::Moderation;
+use sr_storage::ObjectStoreStorage;
 use std::{collections::HashMap, sync::Arc};
 use tower::ServiceExt;
 
@@ -50,6 +65,11 @@ struct Env {
 }
 
 async fn env(pool: sqlx::PgPool) -> Env {
+    env_with(pool, false).await
+}
+
+/// `reauth`: demand the second-factor window; CASE_STAFF has an account with no second factor behind it.
+async fn env_with(pool: sqlx::PgPool, reauth: bool) -> Env {
     let admin = Arc::new(MemoryAdminRepo::default());
     admin.add_account(
         SYSTEM_USER_ID,
@@ -142,14 +162,38 @@ async fn env(pool: sqlx::PgPool) -> Env {
     .with_case_actions(actions.clone());
     let mut settings = ApiSettings::default();
     settings.rate_limit.enabled = false;
-    let state = AppState::builder()
+    let auth = Arc::new(MemoryAuthStore::new(sessions.clone()));
+    auth.add_account(AccountRecord {
+        id: CASE_STAFF,
+        person_id: CASE_STAFF,
+        username: "casestaff".into(),
+        display_name: None,
+        email: "casestaff@x.test".into(),
+        email_verified: true,
+        password_hash: "x".into(),
+        state: AuthState::Active,
+        age_confirmed: None,
+        age_confirmed_at: None,
+        locale: "en-US".into(),
+        flags: 0,
+    });
+    let next = std::sync::atomic::AtomicI64::new(50_000);
+    let auth_svc = Arc::new(AuthService::new(
+        auth,
+        Arc::new(MemoryMailer::new()),
+        Arc::new(move || next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)),
+    ));
+    let mut builder = AppState::builder()
         .settings(settings)
         .sessions(sessions)
-        .extension(Arc::new(AdminDeps::new(svc)))
+        .extension(Arc::new(AdminDeps::new(svc).with_reauth(reauth)))
         .extension(Arc::new(
             ModerationDeps::new(moderation).with_features(features.clone()),
-        ))
-        .build();
+        ));
+    if reauth {
+        builder = builder.extension(auth_svc);
+    }
+    let state = builder.build();
     Env {
         app: build_router(state, router()),
         admin,
@@ -1927,4 +1971,156 @@ async fn age_tools_and_the_hold_decision_over_http() {
         )
         .await;
     assert_eq!(s, StatusCode::CONFLICT, "{b}");
+}
+
+/// p116 #80: suspending an account from a case asks for the second factor, like every other way to do it.
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn suspending_from_a_case_asks_for_the_second_factor() {
+    let db = sr_db::testing::TestDb::new().await.expect("test db");
+    let pool = db.pool().clone();
+    for (id, name) in [(CASE_STAFF, "casestaff"), (TARGET, "target")] {
+        pg_account(&pool, id, name).await;
+    }
+    let e = env_with(pool, true).await;
+    let (st, case) = e
+        .call(
+            Some(CASE_STAFF),
+            Method::POST,
+            "/moderation/cases",
+            Some(json!({"category": "harassment", "target_kind": "user",
+                        "target_id": TARGET.to_string(), "subject_account_id": TARGET.to_string()})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{case}");
+    let id = case["id"].as_str().unwrap().to_owned();
+    let (s, b) = e
+        .call(
+            Some(CASE_STAFF),
+            Method::POST,
+            &format!("/moderation/cases/{id}/actions"),
+            Some(json!({"action": "suspend_account", "perform": true, "note": "because"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(b["code"], 900004, "{b}");
+    assert!(e.actions.0.lock().unwrap().is_empty());
+}
+
+/// D-1065 at the route layer: the check every work route runs (`Actor::who_for_work`) refuses a server
+/// moderator who cannot view the reported channel, and lets the server owner through.
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn a_moderator_without_the_channel_cannot_work_the_case() {
+    let db = sr_db::testing::TestDb::new().await.expect("test db");
+    let pool = db.pool().clone();
+
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(1_800_000_000_000));
+    let backend = MemoryBackend::new();
+    let storage = Arc::new(ObjectStoreStorage::in_memory());
+    let ids = SnowflakeGenerator::new(clock.clone(), 9, 9).unwrap();
+    let (owner, moderator) = (UserId::new(OWNER as u64), UserId::new(MEMBER as u64));
+    let plan = plan_new_guild(owner, "Club", 1_800_000_000_000, || ids.generate()).unwrap();
+    let (guild, channel) = (plan.guild.id, plan.channels[2].id);
+    backend.insert_guild(&plan).await.unwrap();
+    let role = RoleId::new(ids.generate().get());
+    {
+        let mut d = backend.data();
+        d.roles.push(Role {
+            id: role,
+            guild_id: guild,
+            name: "mods".into(),
+            color: 0,
+            secondary_color: None,
+            tertiary_color: None,
+            hoist: false,
+            position: 1,
+            permissions: Permissions::MANAGE_MESSAGES,
+            mentionable: false,
+            managed: false,
+            unicode_emoji: None,
+            icon_key: None,
+        });
+        d.members.push(Member {
+            guild_id: guild,
+            user_id: moderator,
+            nick: None,
+            role_ids: vec![role],
+            joined_at_ms: 1_800_000_000_000,
+            communication_disabled_until_ms: None,
+            pending: false,
+            avatar_key: None,
+            banner_key: None,
+            bio: None,
+            extras: Default::default(),
+        });
+    }
+    let settings = SettingsDeps::new(
+        Arc::new(MemorySettingsRepo::default()),
+        Arc::new(backend.clone()),
+        storage.clone(),
+        clock.clone(),
+        Arc::new(|| 1),
+        1,
+        5,
+    )
+    .unwrap();
+    let messages = MessagesDeps::new(
+        backend.clone(),
+        Arc::new(backend.clone()),
+        storage,
+        Arc::new(InProcessBus::new()),
+        Arc::new(FixedEntitlements(1 << 20)),
+        Arc::new(backend.clone()),
+        None,
+        clock.clone(),
+        1,
+        1,
+    )
+    .unwrap();
+    let next = std::sync::atomic::AtomicI64::new(6_000_000);
+    let moderation = Moderation::new(
+        pool.clone(),
+        Arc::new(move || next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+    );
+
+    let case = 777_i64;
+    sqlx::query(
+        "INSERT INTO moderation_cases (id, category, routing, target_kind, target_id, target_channel_id, \
+         guild_id, opened_by_kind) VALUES ($1, 'spam', 'guild', 'message', 1, $2, $3, 'staff')",
+    )
+    .bind(case)
+    .bind(channel.get() as i64)
+    .bind(guild.get() as i64)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let deps = Arc::new(ModerationDeps::new(moderation));
+    let settings = Arc::new(settings);
+    let messages = Arc::new(messages);
+    let actor = |user_id: i64| Actor {
+        user_id,
+        staff: None,
+        deps: deps.clone(),
+        settings: Some(settings.clone()),
+        messages: Some(messages.clone()),
+    };
+
+    assert!(actor(MEMBER).who_for_work(case).await.is_ok());
+
+    backend.data().overwrites.insert(
+        channel,
+        vec![Overwrite {
+            id: sr_core::Snowflake::new(MEMBER as u64),
+            kind: OverwriteKind::Member,
+            allow: Permissions::empty(),
+            deny: Permissions::VIEW_CHANNEL,
+        }],
+    );
+    let hidden = actor(MEMBER);
+    assert!(hidden.who_for_work(case).await.is_err());
+    let who = hidden.who_for(case).await.unwrap();
+    assert!(hidden.channel_hidden(&who, case).await.unwrap());
+    assert!(actor(OWNER).who_for_work(case).await.is_ok());
 }

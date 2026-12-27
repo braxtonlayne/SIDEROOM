@@ -196,7 +196,12 @@ pub async fn open_case(
 pub async fn get_case(a: Actor, Path(case_id): Path<String>) -> ApiResult<Json<CaseDetail>> {
     let cid = id(&case_id, "case")?;
     let who = a.who_for(cid).await?;
-    a.svc().get_case(&who, cid).await.map(Json).map_err(map_err)
+    let hidden = a.channel_hidden(&who, cid).await?;
+    a.svc()
+        .get_case_view(&who, cid, hidden)
+        .await
+        .map(Json)
+        .map_err(map_err)
 }
 
 /// Body of a state change.
@@ -224,7 +229,7 @@ pub async fn set_state(
     Json(b): Json<StateBody>,
 ) -> ApiResult<Json<CaseSummary>> {
     let cid = id(&case_id, "case")?;
-    let who = a.who_for(cid).await?;
+    let who = a.who_for_work(cid).await?;
     a.svc()
         .set_state(
             &who,
@@ -261,7 +266,7 @@ pub async fn reopen(
     Json(b): Json<ReasonOnly>,
 ) -> ApiResult<Json<CaseSummary>> {
     let cid = id(&case_id, "case")?;
-    let who = a.who_for(cid).await?;
+    let who = a.who_for_work(cid).await?;
     a.svc()
         .reopen_case(&who, cid, b.reason.as_deref())
         .await
@@ -291,7 +296,7 @@ pub async fn add_note(
     Json(b): Json<CaseNoteBody>,
 ) -> ApiResult<(StatusCode, Json<CaseNote>)> {
     let cid = id(&case_id, "case")?;
-    let who = a.who_for(cid).await?;
+    let who = a.who_for_work(cid).await?;
     a.svc()
         .add_note(&who, cid, &b.body)
         .await
@@ -310,7 +315,7 @@ pub async fn add_note(
 )]
 pub async fn claim(a: Actor, Path(case_id): Path<String>) -> ApiResult<Json<CaseSummary>> {
     let cid = id(&case_id, "case")?;
-    let who = a.who_for(cid).await?;
+    let who = a.who_for_work(cid).await?;
     a.svc()
         .assign(&who, cid, true)
         .await
@@ -328,7 +333,7 @@ pub async fn claim(a: Actor, Path(case_id): Path<String>) -> ApiResult<Json<Case
 )]
 pub async fn release(a: Actor, Path(case_id): Path<String>) -> ApiResult<Json<CaseSummary>> {
     let cid = id(&case_id, "case")?;
-    let who = a.who_for(cid).await?;
+    let who = a.who_for_work(cid).await?;
     a.svc()
         .assign(&who, cid, false)
         .await
@@ -400,10 +405,15 @@ pub async fn record_action(
     Json(b): Json<ActionBody>,
 ) -> ApiResult<Json<CaseSummary>> {
     let cid = id(&case_id, "case")?;
-    let who = a.who_for(cid).await?;
+    let who = a.who_for_work(cid).await?;
     if b.perform {
         let action = sr_moderation::PerformedAction::parse(&b.action)
             .ok_or_else(|| map_err(ModError::Invalid("unknown action".into())))?;
+        // Suspending an account is a second-factor action wherever it starts. The path cannot be listed in
+        // `SENSITIVE_ACTIONS`: server moderators use it for their own actions.
+        if action == sr_moderation::PerformedAction::SuspendAccount && matches!(who, Who::Staff(_)) {
+            a.staff_only()?.require_reauth().await?;
+        }
         let attachment_id = b
             .attachment_id
             .as_deref()
@@ -528,4 +538,34 @@ pub async fn ban(
     staff_result(ctx, "moderation.case.ban", Some(("case", cid)), r)
         .await
         .map(|ban_id| Json(BanDone { ban_id }))
+}
+
+/// Remove the reported status ring of a case (`MANAGE_CASES`, a reason): nobody is served it any more, its row
+/// and file stay under the case's hold, and the author is told (D-1095).
+#[utoipa::path(
+    post, path = "/moderation/cases/{case_id}/ring/remove", request_body = ReasonOnly,
+    params(("case_id" = String, Path, description = "Case snowflake")),
+    responses((status = 200, body = CaseSummary), (status = 400, body = ErrorBody),
+              (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+              (status = 404, body = ErrorBody), (status = 409, body = ErrorBody)),
+    security(("session" = []))
+)]
+pub async fn remove_ring(
+    a: Actor,
+    Path(case_id): Path<String>,
+    Json(b): Json<ReasonOnly>,
+) -> ApiResult<Json<CaseSummary>> {
+    let cid = id(&case_id, "case")?;
+    let ctx = a.staff_only()?;
+    let r = a
+        .svc()
+        .remove_reported_ring(
+            &Who::Staff(&ctx.caller),
+            cid,
+            b.reason.as_deref().unwrap_or(""),
+        )
+        .await;
+    staff_result(ctx, "moderation.case.ring_remove", Some(("case", cid)), r)
+        .await
+        .map(Json)
 }

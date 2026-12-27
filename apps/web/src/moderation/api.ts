@@ -207,6 +207,10 @@ export interface CaseDetail {
   holds: HoldView[];
   appeal: AppealView | null;
   access: 'read' | 'work' | 'manage';
+  /** The case is about the viewer, the only platform staff member: no reporter, no actions (D-1063). */
+  about_viewer?: boolean;
+  /** A server moderator cannot view the reported channel: the content is left out (D-1065). */
+  channel_hidden?: boolean;
 }
 
 const qs = (p: Record<string, string | number | boolean | null | undefined>) => {
@@ -279,6 +283,9 @@ export const performCaseAction = (
     ...(timeoutMinutes ? { timeout_minutes: timeoutMinutes } : {}),
     ...(attachmentId ? { attachment_id: attachmentId } : {}),
   });
+/** Remove the reported status ring of a case: hidden from everybody, kept as evidence (D-1095). */
+export const removeCaseRing = (id: string, reason: string) =>
+  send<CaseSummary>(`/moderation/cases/${id}/ring/remove`, 'POST', { reason });
 export const warnCase = (id: string, text: string) =>
   send<{ delivered: boolean }>(`/moderation/cases/${id}/warn`, 'POST', { text });
 export const banFromCase = (

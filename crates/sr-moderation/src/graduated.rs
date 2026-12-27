@@ -181,6 +181,40 @@ pub(crate) async fn guard_target(
     Ok(())
 }
 
+/// A restriction on the caller, under any account of their Person, is somebody else's to lift or decide (the
+/// Owner excepted).
+async fn guard_not_own(conn: &mut PgConnection, c: &Caller, account: i64) -> ModResult<()> {
+    if c.is_owner {
+        return Ok(());
+    }
+    let own: bool = sqlx::query_scalar(
+        "SELECT $1 = $2 OR EXISTS(SELECT 1 FROM accounts a JOIN accounts b ON b.person_id = a.person_id \
+         WHERE a.id = $1 AND b.id = $2)",
+    )
+    .bind(c.user_id)
+    .bind(account)
+    .fetch_one(&mut *conn)
+    .await?;
+    if own {
+        return Err(ModError::Forbidden);
+    }
+    Ok(())
+}
+
+/// Staff lists never point the viewer at a case about themselves (D-1063).
+fn without_own_case(
+    who: &Who<'_>,
+    rows: ModResult<Vec<RestrictionView>>,
+) -> ModResult<Vec<RestrictionView>> {
+    let mut rows = rows?;
+    for r in &mut rows {
+        if r.account_id == who.user_id() {
+            r.case_id = None;
+        }
+    }
+    Ok(rows)
+}
+
 impl Moderation {
     async fn restriction_by_id(
         &self,
@@ -299,6 +333,7 @@ impl Moderation {
         .await?;
         let v = self.restriction_by_id(&mut tx, id, false).await?;
         tx.commit().await?;
+        self.notice_published().await;
         self.tell_member(
             account,
             &format!(
@@ -357,6 +392,7 @@ impl Moderation {
         .await?;
         let v = self.restriction_by_id(&mut tx, id, false).await?;
         tx.commit().await?;
+        self.notice_published().await;
         Ok(v)
     }
 
@@ -427,7 +463,7 @@ impl Moderation {
         )
         .await?;
         tx.commit().await?;
-        rows.iter().map(restriction_from).collect()
+        without_own_case(who, rows.iter().map(restriction_from).collect())
     }
 
     /// Lift a restriction early (`MANAGE_CASES`). A reason is required.
@@ -442,6 +478,7 @@ impl Moderation {
         let reason = rules::reason(reason)?;
         let mut tx = self.pool.begin().await?;
         let r = self.restriction_by_id(&mut tx, id, true).await?;
+        guard_not_own(&mut tx, c, r.account_id).await?;
         if r.state != "active" {
             return Err(conflict("That restriction is no longer active"));
         }
@@ -478,6 +515,7 @@ impl Moderation {
         .await?;
         let v = self.restriction_by_id(&mut tx, id, false).await?;
         tx.commit().await?;
+        self.notice_published().await;
         Ok(v)
     }
 
@@ -541,7 +579,7 @@ impl Moderation {
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .fetch_all(&self.pool)
             .await?;
-        rows.iter().map(restriction_from).collect()
+        without_own_case(who, rows.iter().map(restriction_from).collect())
     }
 
     /// Decide an appeal of a restriction (`MANAGE_CASES`): a staff member other than the one who imposed it (or
@@ -559,6 +597,7 @@ impl Moderation {
         let reason = rules::reason(reason)?;
         let mut tx = self.pool.begin().await?;
         let r = self.restriction_by_id(&mut tx, id, true).await?;
+        guard_not_own(&mut tx, c, r.account_id).await?;
         if r.appeal_state.as_deref() != Some("open") {
             return Err(conflict("There is no open appeal on that restriction"));
         }
@@ -613,6 +652,9 @@ impl Moderation {
         .await?;
         let v = self.restriction_by_id(&mut tx, id, false).await?;
         tx.commit().await?;
+        if decision == AppealDecision::Overturned {
+            self.notice_published().await;
+        }
         Ok(v)
     }
 

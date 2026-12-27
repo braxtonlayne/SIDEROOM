@@ -31,6 +31,8 @@ type Dialog =
   | { kind: 'warn' }
   | { kind: 'hold' }
   | { kind: 'ban' }
+  | { kind: 'ring' }
+  | { kind: 'escalate' }
   | { kind: 'release'; hold: api.HoldView }
   | { kind: 'appeal'; decision: 'upheld' | 'overturned' };
 
@@ -284,12 +286,32 @@ export function CasePage({
       <Async res={res}>
         {(d) => {
           const c = d.case;
-          const work = d.access !== 'read';
+          const work = d.access !== 'read' && !d.channel_hidden;
           const manage = d.access === 'manage';
+          const ringRemovable =
+            c.target_kind === 'status_ring' &&
+            !d.events.some((e) => e.detail['action'] === 'remove_ring');
           const moves = MOVES[c.state];
           return (
             <>
               <h2 className="ss-title">{t('admin.moderation.case.title', { id: c.id })}</h2>
+              {d.about_viewer && (
+                <Notice variant="warning" role="status" className="ss-status">
+                  {t('admin.moderation.case.aboutYou')}
+                </Notice>
+              )}
+              {d.channel_hidden && (
+                <>
+                  <Notice variant="warning" role="status" className="ss-status">
+                    {t('admin.moderation.case.channelHidden')}
+                  </Notice>
+                  <div className="ss-toolbar">
+                    <Button variant="secondary" onClick={() => setDialog({ kind: 'escalate' })}>
+                      {t('admin.moderation.case.escalate')}
+                    </Button>
+                  </div>
+                </>
+              )}
               {c.takedown && (
                 <p>
                   <TakedownBadge takedown={c.takedown} onOpen={onOpenNotice} />
@@ -376,6 +398,11 @@ export function CasePage({
                       <Button variant="secondary" onClick={() => setDialog({ kind: 'warn' })}>
                         {t('admin.moderation.case.warn')}
                       </Button>
+                      {ringRemovable && (
+                        <Button variant="danger" onClick={() => setDialog({ kind: 'ring' })}>
+                          {t('admin.moderation.case.removeRing')}
+                        </Button>
+                      )}
                       <Button variant="secondary" onClick={() => setDialog({ kind: 'hold' })}>
                         {t('admin.moderation.case.placeHold')}
                       </Button>
@@ -402,7 +429,9 @@ export function CasePage({
                           ? t('admin.moderation.case.reporter', { name: r.reporter.username })
                           : t('admin.moderation.case.reporterHidden')}
                       </div>
-                      <div>{r.note || t('admin.moderation.case.noNote')}</div>
+                      {!d.about_viewer && !d.channel_hidden && (
+                        <div>{r.note || t('admin.moderation.case.noNote')}</div>
+                      )}
                       <div className="ss-meta">{fmtMs(r.created_at_ms)}</div>
                     </div>
                   </li>
@@ -410,7 +439,9 @@ export function CasePage({
               </ul>
 
               <h3 className="ss-subtitle">{t('admin.moderation.case.evidenceHeading')}</h3>
-              {d.evidence.length === 0 && <p>{t('admin.moderation.case.noEvidence')}</p>}
+              {d.evidence.length === 0 && !d.channel_hidden && (
+                <p>{t('admin.moderation.case.noEvidence')}</p>
+              )}
               {d.evidence.map((ev) =>
                 ev.payload.kind === 'guestbook_note' ? (
                   <GuestbookNoteEvidence
@@ -812,6 +843,28 @@ function CaseDialogs({
           onChange={(e) => setText(e.target.value)}
         />
       </FormDialog>
+      <ReasonDialog
+        open={dialog?.kind === 'ring'}
+        danger
+        title={t('admin.moderation.case.removeRing')}
+        description={t('admin.moderation.case.removeRingDescription')}
+        confirmLabel={t('admin.moderation.case.removeRing')}
+        onCancel={close}
+        onConfirm={async (reason) =>
+          done(() => api.removeCaseRing(id, reason), t('admin.moderation.case.ringRemovedNotice'))()
+        }
+      />
+      <ReasonDialog
+        open={dialog?.kind === 'escalate'}
+        title={t('admin.moderation.case.escalate')}
+        description={t('admin.moderation.case.escalateDescription')}
+        confirmLabel={t('admin.moderation.case.escalate')}
+        reasonOptional
+        onCancel={close}
+        onConfirm={async (reason) =>
+          done(() => api.escalateCase(id, reason), t('admin.moderation.case.escalatedNotice'))()
+        }
+      />
       <ReasonDialog
         open={dialog?.kind === 'hold'}
         title={t('admin.moderation.dialog.holdTitle')}
