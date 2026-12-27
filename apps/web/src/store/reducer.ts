@@ -437,7 +437,8 @@ function staleWindows(
 
 /** The direct messages that a READY with `private_channels` no longer names leave the store. */
 function dropUnlistedDms(s: StoreData, ready: Obj): Partial<StoreData> {
-  const listed = new Set(((ready.private_channels as Channel[] | undefined) ?? []).map((c) => c.id));
+  const dms = (ready.private_channels as Channel[] | undefined) ?? [];
+  const listed = new Set(dms.map((c) => c.id));
   const ids = s.channelIdsByGuild[DM_GUILD] ?? [];
   const gone = ids.filter((id) => !listed.has(id));
   if (!gone.length) return {};
@@ -573,7 +574,9 @@ export function reduceDispatch(
       }
       out = { ...out, members: own, memberIdsByGuild: {}, partialMemberLists: {} };
       // A direct message READY no longer lists was closed, or the viewer was removed from the group.
-      if (d.private_channels) out = { ...out, ...dropUnlistedDms({ ...s, ...out } as StoreData, d) };
+      if (d.private_channels) {
+        out = { ...out, ...dropUnlistedDms({ ...s, ...out } as StoreData, d) };
+      }
       return out;
     }
     case 'GUILD_CREATE': {
