@@ -22,8 +22,18 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - uses: extractions/setup-just@v2
-      - run: just gen-api
+      - id: gen
+        run: just gen-api
       - name: Fail if generated client differs from committed
         run: git diff --exit-code -- packages/api-client
       - name: Fail if generated MSW handlers differ from openapi.json (XC-TEST-003)
         run: pnpm --filter @sideroom/api-client mocks:check
+      # A contributor without the toolchain takes the regenerated client from here.
+      - name: Upload the regenerated client on a mismatch
+        if: failure() && steps.gen.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-client-regenerated
+          path: |
+            packages/api-client
+            !packages/api-client/node_modules
