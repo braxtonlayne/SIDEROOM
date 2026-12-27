@@ -211,7 +211,7 @@ impl EventStartNotifier for EventStartPush {
         .await;
         // Members who muted new events of this server hear nothing.
         let mut users = Vec::with_capacity(interested.len());
-        for u &interested {
+        for u in &interested {
             match self
                 .social
                 .service
