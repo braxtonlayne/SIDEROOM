@@ -659,6 +659,24 @@ pub(crate) async fn voice(net: &dyn NetProbe, s: &Settings) -> Check {
     if !s.voice_enabled {
         return Check::new("voice", t, Status::Pass, "voice is off");
     }
+    // The embedded SFU on a public host that announces only loopback: signalling works and no call connects.
+    // Separate voice nodes (`voice.endpoints`) announce their own addresses.
+    let loopback_only = s
+        .voice_announce_ips
+        .iter()
+        .all(|ip| ip.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()));
+    if s.voice_endpoints.is_empty()
+        && loopback_only
+        && !sr_core::config::is_development_host(&s.public_url)
+    {
+        return Check::new(
+            "voice",
+            t,
+            Status::Fail,
+            "voice.announce_ips is only loopback, so no call can connect: set SR_VOICE_ANNOUNCE_IPS \
+             (voice.announce_ips) to this host's public IP",
+        );
+    }
     let targets: Vec<String> = if s.voice_endpoints.is_empty() {
         vec![s.public_url.clone()]
     } else {
@@ -855,6 +873,7 @@ mod tests {
             turn: Default::default(),
             voice_enabled: false,
             voice_endpoints: vec![],
+            voice_announce_ips: vec!["203.0.113.5".into()],
             esplora_url: None,
             esplora_allow_private: false,
             disk_paths: vec!["/data".into()],
@@ -1279,6 +1298,26 @@ mod tests {
         let c = voice(&down, &s).await;
         assert_eq!(c.status, Status::Fail);
         assert!(c.detail.contains("sfu.test:7443"));
+    }
+
+    #[tokio::test]
+    async fn voice_with_only_a_loopback_address_fails_on_a_public_host() {
+        let net = FakeNet::default();
+        let mut s = settings();
+        s.voice_enabled = true;
+        s.voice_announce_ips = vec!["127.0.0.1".into()];
+        let c = voice(&net, &s).await;
+        assert_eq!(c.status, Status::Fail);
+        assert!(c.detail.contains("SR_VOICE_ANNOUNCE_IPS"));
+        // A development host, a real address and separate voice nodes are fine.
+        s.public_url = "http://localhost:8080".into();
+        assert_eq!(voice(&net, &s).await.status, Status::Pass);
+        s.public_url = "https://sr.example.org".into();
+        s.voice_announce_ips.push("203.0.113.5".into());
+        assert_eq!(voice(&net, &s).await.status, Status::Pass);
+        s.voice_announce_ips = vec!["127.0.0.1".into()];
+        s.voice_endpoints = vec!["wss://sfu.test:7443/voice/ws".into()];
+        assert_eq!(voice(&net, &s).await.status, Status::Pass);
     }
 
     #[test]

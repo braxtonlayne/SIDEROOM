@@ -1173,6 +1173,19 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> anyhow::Res
         store: Arc::new(sr_db::chat_repo::PgMessageStore::new(pool.clone())),
     });
 
+    if cfg.voice.enabled
+        && cfg.voice.endpoints.is_empty()
+        && !sr_core::config::is_development_host(&cfg.server.public_url)
+        && cfg.voice.announce_ips.iter().all(|ip| {
+            ip.parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+        })
+    {
+        tracing::warn!(
+            "voice.announce_ips is only loopback: calls will not connect. Set SR_VOICE_ANNOUNCE_IPS to \
+             this host's public IP"
+        );
+    }
     // Voice (off by default): the embedded SFU and the gateway's token/relay wiring.
     let voice_setup = if cfg.voice.enabled {
         Some(crate::voice::start(&cfg, &master_key).await?)
