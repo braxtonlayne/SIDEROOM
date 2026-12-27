@@ -34,10 +34,27 @@ impl Gateway {
     /// Bring the channel lists of the sessions of `guild` (of `only`, when set) in line with their members'
     /// access. Runs on the guild's pump, so it is ordered with the guild's other dispatches.
     pub(crate) async fn sync_channels(&self, guild: GuildId, only: Option<UserId>) {
-        let targets: Vec<Arc<Session>> = self
+        let targets = self
             .guild_sessions(guild)
             .into_iter()
             .filter(|s| only.is_none_or(|u| u == s.user))
+            .collect();
+        self.sync_sessions(guild, targets).await;
+    }
+
+    /// After lost events: the sessions of `guild` that no resync repairs (D-646), bots and detached ones.
+    pub(crate) async fn sync_unrepaired_channels(&self, guild: GuildId) {
+        let targets = self
+            .guild_sessions(guild)
+            .into_iter()
+            .filter(|s| s.bot || !s.is_attached())
+            .collect();
+        self.sync_sessions(guild, targets).await;
+    }
+
+    async fn sync_sessions(&self, guild: GuildId, targets: Vec<Arc<Session>>) {
+        let targets: Vec<Arc<Session>> = targets
+            .into_iter()
             .filter(|s| s.wants("CHANNEL_CREATE") && s.sent(guild).is_some())
             .collect();
         if targets.is_empty() {

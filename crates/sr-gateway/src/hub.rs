@@ -895,7 +895,6 @@ impl Gateway {
         if recent.len() >= IDENTIFY_LIMIT {
             return Err("identify rate limited");
         }
-        recent.push_back(now);
         loop {
             let held = st.sessions.values().filter(|s| s.user == user).count()
                 + st.identifying.get(&user).copied().unwrap_or(0);
@@ -913,6 +912,8 @@ impl Gateway {
             };
             Self::remove_locked(&mut st, &s);
         }
+        // Only an accepted IDENTIFY counts, so a tab retrying at the session limit locks nothing out.
+        st.identifies.entry(user).or_default().push_back(now);
         *st.identifying.entry(user).or_default() += 1;
         Ok(Reservation {
             gw: self.clone(),
@@ -943,14 +944,18 @@ impl Gateway {
         if let Some((id, n)) = shard {
             guilds.retain(|g| (g.get() >> 22) % u64::from(n.max(1)) == u64::from(id));
         }
+        // The guild is followed from before anything is read, so that an idle one does not lose a change made
+        // while this session is built.
         let epochs: Vec<u64> = {
-            let st = self.st();
+            let mut st = self.st();
             guilds
                 .iter()
-                .map(|g| st.structure_epoch.get(g).copied().unwrap_or(0))
+                .map(|g| {
+                    self.ensure_guild_task(&mut st, *g);
+                    st.structure_epoch.get(g).copied().unwrap_or(0)
+                })
                 .collect()
         };
-        // A few guilds at a time, in order (RDY-PERF-002: one after the other, READY of a member of 60
         // servers waited for every GUILD_CREATE to be read in turn).
         let built: Vec<(Value, Option<Value>)> = futures::stream::iter(guilds.iter().copied())
             .map(|g| async move {
@@ -1201,7 +1206,12 @@ impl Gateway {
                     let Some(inner) = weak.upgrade() else { break };
                     match item {
                         Ok(ev) => Gateway { inner }.on_guild_event(g, ev).await,
-                        Err(missed) => Gateway { inner }.on_guild_lag(g, missed),
+                        Err(missed) => {
+                            let gw = Gateway { inner };
+                            gw.on_guild_lag(g, missed);
+                            // The resync skips bots and detached sessions: take away what they lost.
+                            gw.sync_unrepaired_channels(g).await;
+                        }
                     }
                 }
             }),
@@ -1258,14 +1268,14 @@ impl Gateway {
         if crate::lists::changes_snapshot(&ev) {
             self.bump_snapshot_epoch(guild);
         }
+        if crate::lists::changes_members(&ev) || matches!(ev, DomainEvent::ChannelCreated { .. }) {
+            *self.st().structure_epoch.entry(guild).or_default() += 1;
+        }
         self.note_typing(&ev);
         if crate::lists::changes_members(&ev) {
             self.schedule_list_refresh(guild, true);
         }
         self.voice_on_guild_event(guild, &ev).await;
-        if crate::lists::changes_members(&ev) || matches!(ev, DomainEvent::ChannelCreated { .. }) {
-            *self.st().structure_epoch.entry(guild).or_default() += 1;
-        }
         let access = crate::channel_sync::scope(&ev);
         // Before an edited channel's CHANNEL_UPDATE, so that a member who gained it gets the CHANNEL_CREATE
         // first. Every other event goes out first, so the client has the new roles when the channel arrives.

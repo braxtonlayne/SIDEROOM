@@ -1425,3 +1425,17 @@ async fn a_revoked_session_leaves_its_call_without_the_grace() {
     e.gw.voice_session_revoked(u(MEMBER), &sid).await;
     assert!(e.gw.voice_state(u(MEMBER)).is_none());
 }
+
+/// Someone who sees only the old channel learns that the member left it, not where they went.
+#[tokio::test]
+async fn a_move_to_a_hidden_channel_names_it_only_to_those_who_see_it() {
+    let e = env();
+    let mut a = client(&e, MEMBER).await;
+    let mut friend = client(&e, FRIEND).await;
+    a.voice(1, Some(LOBBY.get()), false, false).await;
+    assert_eq!(friend.event("VOICE_STATE_UPDATE").await["channel_id"], "20");
+    a.voice(1, Some(STAFF_VOICE.get()), false, false).await;
+    let seen = friend.event("VOICE_STATE_UPDATE").await;
+    assert_eq!(seen["user_id"], "1");
+    assert!(seen["channel_id"].is_null(), "{seen}");
+}

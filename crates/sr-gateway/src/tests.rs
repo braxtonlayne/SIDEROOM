@@ -3690,6 +3690,11 @@ async fn an_account_holds_at_most_twenty_five_sessions() {
     }
     let (_c, code) = try_identify(&e, "bot:5").await;
     assert_eq!(code, Some(close::RATE_LIMITED));
+    // Refused retries are not counted against the rate, or they would lock the account out.
+    for _ in 0..10 {
+        let (_c, code) = try_identify(&e, "bot:5").await;
+        assert_eq!(code, Some(close::RATE_LIMITED));
+    }
     // Another account is not affected.
     let (_other, code) = try_identify(&e, "bot:6").await;
     assert_eq!(code, None);
@@ -3740,4 +3745,44 @@ async fn a_kick_during_identify_is_not_lost() {
     assert_eq!(a.expect_event("GUILD_DELETE").await["d"]["id"], "1");
     emit(&e.bus, msg(G1, OPEN, 900)).await;
     a.silent().await;
+}
+
+/// A change of access made while the only member of an idle server is connecting is not lost.
+#[tokio::test]
+async fn an_access_change_during_identify_is_not_lost() {
+    let e = env();
+    e.dir.payloads.lock().unwrap().insert(G1, channel_payload());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *e.dir.payload_gate.lock().unwrap() = Some((entered.clone(), gate.clone()));
+    let mut a = connect(&e);
+    a.recv().await;
+    a.send(json!({"op": 2, "d": {"token": "user:1", "intents": GUILDS_MSGS}}))
+        .await;
+    entered.notified().await;
+    e.dir.hidden.lock().unwrap().insert((u(1), SECRET));
+    emit(&e.bus, channel_updated(11)).await;
+    settle().await;
+    gate.notify_one();
+    a.expect_event("READY").await;
+    assert_eq!(channel_ids(&a.expect_event("GUILD_CREATE").await), ["10", "11"]);
+    assert_eq!(channel_ids(&a.expect_event("GUILD_CREATE").await), ["10"]);
+}
+
+/// Bots get no resync after lost events, so they are told what they lost directly.
+#[tokio::test]
+async fn a_lagged_guild_topic_still_takes_lost_channels_from_bots() {
+    let l = Lagging::new();
+    l.e.dir
+        .payloads
+        .lock()
+        .unwrap()
+        .insert(G1, channel_payload());
+    let mut a = connect(&l.e);
+    a.identify("bot:1", GUILDS_MSGS, 1).await;
+    settle().await;
+    a.drain().await;
+    l.e.dir.hidden.lock().unwrap().insert((u(1), SECRET));
+    flood_guild(&l.e).await;
+    assert_eq!(a.next_event("CHANNEL_DELETE").await["d"]["id"], "11");
 }

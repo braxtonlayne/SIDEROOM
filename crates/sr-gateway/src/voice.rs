@@ -613,27 +613,44 @@ impl Gateway {
             .filter(|s| s.wants("VOICE_STATE_UPDATE"))
             .collect();
         let users: HashSet<UserId> = targets.iter().map(|s| s.user).collect();
+        // Whoever cannot see the channel now named learns that the member left the old one, not where to.
+        let named = body["channel_id"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+            .map(ChannelId::new);
+        let mut left = body.clone();
+        if let Some(o) = left.as_object_mut() {
+            o.insert("channel_id".into(), Value::Null);
+        }
+        // `Some(true)`: the state as it is; `Some(false)`: without the channel; `None`: nothing.
         let checks = users.into_iter().map(|u| {
             let dir = self.inner.dir.clone();
             async move {
                 if always.contains(&u) {
-                    return (u, true);
+                    return (u, Some(true));
                 }
-                for c in channels {
+                if let Some(c) = named
+                    && dir.can_view_channel(u, guild, c).await
+                {
+                    return (u, Some(true));
+                }
+                for c in channels.iter().filter(|c| Some(**c) != named) {
                     if dir.can_view_channel(u, guild, *c).await {
-                        return (u, true);
+                        return (u, Some(named.is_none()));
                     }
                 }
-                (u, false)
+                (u, None)
             }
         });
-        let allowed: HashMap<UserId, bool> = futures::future::join_all(checks)
+        let allowed: HashMap<UserId, Option<bool>> = futures::future::join_all(checks)
             .await
             .into_iter()
             .collect();
         for s in targets {
-            if allowed.get(&s.user).copied().unwrap_or(false) {
-                s.deliver("VOICE_STATE_UPDATE", body.clone());
+            match allowed.get(&s.user).copied().flatten() {
+                Some(true) => s.deliver("VOICE_STATE_UPDATE", body.clone()),
+                Some(false) => s.deliver("VOICE_STATE_UPDATE", left.clone()),
+                None => {}
             }
         }
     }
