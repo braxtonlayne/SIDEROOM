@@ -17,6 +17,7 @@ import {
 import { warmLoungeRoute } from '../../../test/warmRoutes';
 import { browserAudioDeps } from '../../../voice/deps';
 import { setAudioFetcher } from '../../../voice/soundboard';
+import { applyToJoin } from '../sections/CommunityMore';
 
 warmLoungeRoute();
 
@@ -156,6 +157,29 @@ describe('Community: access and applications (LNG-SSET-039, LNG-SSET-042)', () =
     reviewed_at: null,
     rejection_reason: null,
     ...over,
+  });
+
+  // D-1099: the applicant's side is not built, so these cases turn the hidden controls on.
+  beforeEach(() => {
+    applyToJoin.shown = true;
+  });
+  afterEach(() => {
+    applyToJoin.shown = false;
+  });
+
+  it('hides applying to join while nobody can send an application (D-1099)', async () => {
+    applyToJoin.shown = false;
+    seed({ perms: [MANAGE.guild] });
+    server.use(
+      http.get('*/api/v1/guilds/g1/directory', () =>
+        HttpResponse.json({ message: 'Unknown', code: 10004 }, { status: 404 }),
+      ),
+    );
+    await openTab('Access');
+    expect(await screen.findByText('Anyone with an invite link can join.')).toBeVisible();
+    expect(screen.queryByText('Applications are closed.')).toBeNull();
+    expect(screen.queryByRole('switch', { name: /Let people apply to join/ })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Applications' })).toBeNull();
   });
 
   it('shows how people get in and approves an application', async () => {

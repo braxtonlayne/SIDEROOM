@@ -212,6 +212,16 @@ const FORMAT_GLYPH: Record<string, string> = {
 
 let fileCounter = 0;
 
+/** Takes back the words (and files) of a send that failed. */
+type TakeBack = (caption: string, marks: Map<string, string>, lost: File[]) => void;
+
+/** The mounted composer of each channel: an upload can outlive the composer that started it. */
+const openBoxes = new Map<Snowflake, TakeBack>();
+
+/** A failed message's words go back in front of whatever was typed since. */
+const giveBack = (caption: string, typed: string) =>
+  typed.trim() ? (caption ? `${caption}\n${typed}` : typed) : caption;
+
 export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   {
     channelId,
@@ -258,6 +268,20 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const fileInput = useRef<HTMLInputElement | null>(null);
   const acId = useId();
   const [text, setText] = useState(() => drafts.get(channelId) ?? '');
+  // What the box and the reply bar hold now, for work that finishes later.
+  const textRef = useRef(text);
+  textRef.current = text;
+  const replyIdRef = useRef<Snowflake | null>(null);
+  replyIdRef.current = replyTo?.id ?? null;
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  /** The files of the send in flight. */
+  const inFlight = useRef(new Set<string>());
   const pendingSel = useRef<{ s: number; e: number } | null>(null);
   const lastTyping = useRef(0);
   const tokens = useRef(new Map<string, string>());
@@ -406,6 +430,21 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     [toast, t, maxUpload],
   );
   useImperativeHandle(handle, () => ({ addFiles }), [addFiles]);
+  useEffect(() => {
+    const takeBack: TakeBack = (caption, marks, lost) => {
+      for (const [k, v] of marks) if (!tokens.current.has(k)) tokens.current.set(k, v);
+      setText((typed) => {
+        const next = giveBack(caption, typed);
+        drafts.set(channelId, next);
+        return next;
+      });
+      if (lost.length) addFiles(lost);
+    };
+    openBoxes.set(channelId, takeBack);
+    return () => {
+      if (openBoxes.get(channelId) === takeBack) openBoxes.delete(channelId);
+    };
+  }, [channelId, addFiles]);
   // Files shared into this channel from another app (Share Target, G-18) arrive as attachments.
   useEffect(() => {
     addFiles(queuedFiles.take(channelId));
@@ -435,7 +474,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const resuming = !sending && files.some((f) => f.resume && f.status === 'uploading');
 
   const removeFile = (id: string) => {
-    if (sending) abort.current?.abort();
+    // Removing a file added during an upload leaves the upload running.
+    if (sending && inFlight.current.has(id)) abort.current?.abort();
     const gone = files.find((f) => f.id === id);
     if (gone?.resume) discardChatUpload(channelId, gone.resume.uploadId);
     setFiles((cur) => cur.filter((f) => f.id !== id));
@@ -450,13 +490,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   };
 
   // ---- sending ----
-  const finishSend = () => {
+  const clearBox = () => {
     drafts.delete(channelId);
     setText('');
     setCaret(0);
     tokens.current.clear();
-    setFiles([]);
-    onCancelReply();
+  };
+
+  const startSlowmode = () => {
     if (slowmodeSeconds && !bypassSlowmode) {
       const end = Date.now() + slowmodeSeconds * 1000;
       setCooldownEnd(end);
@@ -464,48 +505,75 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     }
   };
 
-  const submit = (content: string, poll?: NewPoll, more: { tts?: boolean } = {}) => {
+  /** `typed` is what the box held when Send was pressed; anything typed since stays in it. */
+  const submit = (
+    content: string,
+    poll?: NewPoll,
+    more: { tts?: boolean } = {},
+    typed: string = textRef.current,
+  ) => {
     const base = {
       ...(replyTo && !ping ? { mentionRepliedUser: false } : {}),
       ...(poll ? { poll } : {}),
       ...(more.tts ? { tts: true } : {}),
     };
-    if (files.length === 0) {
+    const untouched = textRef.current === typed;
+    // A poll made while files upload goes without them: they belong to the send in flight.
+    if (files.length === 0 || sending) {
       actions.sendMessage(
         channelId,
         content,
         replyTo?.id ?? null,
         Object.keys(base).length ? base : undefined,
       );
-      finishSend();
+      if (untouched) clearBox();
+      onCancelReply();
+      startSlowmode();
       return;
     }
+    const sent = files;
+    const replyId = replyTo?.id ?? null;
+    const marks = new Map(tokens.current);
+    // The box is emptied now, so what is typed during the upload is the next message.
+    if (untouched) clearBox();
+    inFlight.current = new Set(sent.map((f) => f.id));
     const ctl = new AbortController();
     abort.current = ctl;
     setSending(true);
-    uploadFiles(channelId, files, { onUpdate: patchFile, signal: ctl.signal })
+    uploadFiles(channelId, sent, { onUpdate: patchFile, signal: ctl.signal })
       .then((refs) => {
-        actions.sendMessage(channelId, content, replyTo?.id ?? null, {
-          ...base,
-          attachments: refs,
-        });
+        actions.sendMessage(channelId, content, replyId, { ...base, attachments: refs });
         // The tray is cleared in the same update as each file's 'done', so it never sees that state and
         // cannot announce it (the CI run of keyboard flow 5): say it here, once per uploaded file.
-        for (const f of files) announce(t('a11y.announce.uploadDone', { name: f.name }));
-        finishSend();
+        for (const f of sent) announce(t('a11y.announce.uploadDone', { name: f.name }));
+        const ids = new Set(sent.map((f) => f.id));
+        setFiles((cur) => cur.filter((f) => !ids.has(f.id)));
+        if (replyIdRef.current === replyId) onCancelReply();
+        startSlowmode();
       })
       .catch((e: unknown) => {
+        const caption = untouched ? typed : '';
+        const box = openBoxes.get(channelId);
+        // If this composer is gone (the channel was left), its tray is too: the files go back as well.
+        const lost = alive.current ? [] : sent.map((f) => f.file);
+        if (box) box(caption, marks, lost);
+        else {
+          drafts.set(channelId, giveBack(caption, drafts.get(channelId) ?? ''));
+          queuedFiles.set(channelId, lost);
+        }
         if (ctl.signal.aborted) return;
         const msg = e instanceof Error ? e.message : t('lounge.composer.uploadFailed');
         toast.show({ title: msg, variant: 'danger', duration: 5000 });
       })
       .finally(() => {
+        inFlight.current.clear();
         setSending(false);
         abort.current = null;
       });
   };
 
   const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduleText, setScheduleText] = useState('');
   const showSendButton = useSavedPrefs().showSendButton;
   const send = () => {
     if (sending || resuming || cooldownLeft > 0) return;
@@ -537,7 +605,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         }
       }
     }
-    expandForSend(content, (c) => submit(c, undefined, { tts }));
+    const typed = text;
+    expandForSend(content, (c) => submit(c, undefined, { tts }, typed));
   };
 
   /** An app command typed in the box: commands without options run at once, the rest open the option form. */
@@ -867,6 +936,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const remaining = MAX_MESSAGE_LENGTH - text.length;
   const showCounter = remaining <= 200;
   const hasContent = !!text.trim() || files.length > 0;
+  // Scheduled messages are text only.
+  const scheduleBlocked = files.length > 0 || !!replyTo;
 
   if (!canSend || timedOutUntil) {
     return (
@@ -1156,13 +1227,25 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             </Popover>
           </>
         )}
-        <Tooltip content={t('lounge.composer.schedule')}>
+        <Tooltip
+          content={t(
+            scheduleBlocked ? 'p116n.composer.scheduleTextOnly' : 'lounge.composer.schedule',
+          )}
+        >
           <button
             type="button"
             className="lng-icon-btn"
             aria-label={t('lounge.composer.schedule')}
             disabled={!hasContent || text.trim().startsWith('/')}
-            onClick={() => setScheduleOpen(true)}
+            // Not `disabled`: the button must still take hover and focus to say why (D-1091).
+            aria-disabled={scheduleBlocked || undefined}
+            onClick={() => {
+              if (scheduleBlocked) return;
+              expandForSend(resolveTokens(text.trim(), tokens.current), (content) => {
+                setScheduleText(content);
+                setScheduleOpen(true);
+              });
+            }}
           >
             <Icon name="clock" size={20} />
           </button>
@@ -1238,11 +1321,12 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       <ScheduleDialog
         open={scheduleOpen}
         channelId={channelId}
-        content={resolveTokens(text.trim(), tokens.current)}
+        content={scheduleText}
         onClose={() => setScheduleOpen(false)}
         onScheduled={() => {
           setScheduleOpen(false);
-          finishSend();
+          // Only the text was scheduled: files, the reply and slowmode stay as they are (D-1091).
+          clearBox();
         }}
       />
       {appForm && guildId && (

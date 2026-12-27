@@ -2,7 +2,7 @@
 // draft through the submission routes (never the publisher routes). The submitter's editor components are reused:
 // the series metadata form, the artwork field and the chapter rename form. Every write shows on the timeline
 // for the submitter.
-import { Badge, Button, Notice } from '@sideroom/ui';
+import { Badge, Button, ConfirmDialog, Notice } from '@sideroom/ui';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useCallback, useEffect, useState } from 'react';
 import { useT } from '../../i18n';
@@ -44,6 +44,8 @@ function ReviewerEditBody({ submission, preview, onChanged }: ReviewerEditProps)
   const [list, setList] = useState<DraftChapterList | null>(null);
   const [failed, setFailed] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
+  /** The chapter the reviewer asked to remove: deleting it needs a second click (web-admin-7). */
+  const [removing, setRemoving] = useState<DraftChapter | null>(null);
   const [busy, setBusy] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
   const newSeries = submission.kind === 'library.series';
@@ -154,7 +156,7 @@ function ReviewerEditBody({ submission, preview, onChanged }: ReviewerEditProps)
                       variant="ghost"
                       aria-label={t('review.reviewerEdit.removeLabel', { name: nameOf(c) })}
                       disabled={busy}
-                      onClick={() => void run(() => rv.deleteDraftChapter(id, c.id))}
+                      onClick={() => setRemoving(c)}
                     >
                       {t('review.reviewerEdit.remove')}
                     </Button>
@@ -165,6 +167,19 @@ function ReviewerEditBody({ submission, preview, onChanged }: ReviewerEditProps)
           ))}
         </ul>
       )}
+      <ConfirmDialog
+        open={removing !== null}
+        title={removing ? t('review.reviewerEdit.removeLabel', { name: nameOf(removing) }) : ''}
+        description={t('p116n.reviewerEdit.removeBody')}
+        confirmLabel={t('review.reviewerEdit.remove')}
+        danger
+        onConfirm={() => {
+          const chapter = removing;
+          setRemoving(null);
+          if (chapter) void run(() => rv.deleteDraftChapter(id, chapter.id));
+        }}
+        onCancel={() => setRemoving(null)}
+      />
     </section>
   );
 }

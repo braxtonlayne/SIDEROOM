@@ -361,7 +361,22 @@ function RulesForm({
 
 // ---- Access: apply to join, applications queue (LNG-SSET-039, LNG-SSET-042) ----
 
+/**
+ * D-1099 (wave 116, #41): nobody outside can apply yet, so the switch, the form editor, the queue and the
+ * "people can apply" line are hidden. The API and stored forms stay. The group that builds the applicant's side
+ * removes this flag; until then only tests turn it on.
+ */
+export const applyToJoin = { shown: false };
+
 export function AccessTab({ guildId }: { guildId: string }) {
+  return applyToJoin.shown ? (
+    <AccessWithApplications guildId={guildId} />
+  ) : (
+    <AccessSummary guildId={guildId} />
+  );
+}
+
+function AccessWithApplications({ guildId }: { guildId: string }) {
   const t = useT();
   const res = useResource(`appform:${guildId}`, () => more.getApplicationForm(guildId));
   return (
@@ -378,7 +393,7 @@ export function AccessTab({ guildId }: { guildId: string }) {
 }
 
 /** Tells how people can get in today: invites, applying, and whether the Directory lists the server. */
-function AccessSummary({ guildId, form }: { guildId: string; form: more.ApplicationFormObject }) {
+function AccessSummary({ guildId, form }: { guildId: string; form?: more.ApplicationFormObject }) {
   const t = useT();
   const community = useResource(`community:${guildId}`, () => api.getCommunity(guildId));
   const listing = useResource(`listing:${guildId}`, () => more.getOwnListing(guildId));
@@ -392,11 +407,13 @@ function AccessSummary({ guildId, form }: { guildId: string; form: more.Applicat
             ? t('settings.communityMore.accessInvitesPaused')
             : t('settings.communityMore.accessInvites')}
         </li>
-        <li>
-          {form.enabled
-            ? t('settings.communityMore.accessApplyOn')
-            : t('settings.communityMore.accessApplyOff')}
-        </li>
+        {form && (
+          <li>
+            {form.enabled
+              ? t('settings.communityMore.accessApplyOn')
+              : t('settings.communityMore.accessApplyOff')}
+          </li>
+        )}
         <li>
           {listed
             ? t('settings.communityMore.accessListed')

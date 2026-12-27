@@ -187,6 +187,39 @@ describe('notes store', () => {
     expect(api.rows.size).toBe(2);
   });
 
+  it('text queued or still waiting when a conflict is found goes to the copy, not over it', async () => {
+    const api = fakeServer();
+    const keys = memoryKeys();
+    const one = createNotesStore({ keys, api, uuid });
+    await one.init();
+    await one.setup('queued conflict phrase', ROUNDS);
+    const id = (await one.create('v1'))!;
+    const two = createNotesStore({ keys, api, uuid });
+    await two.init();
+    await two.save(id, 'theirs');
+
+    // The second save is queued behind the first, which finds the conflict.
+    const first = one.save(id, 'mine');
+    const second = one.save(id, 'mine, and more');
+    expect(await first).toBe(true);
+    expect(await second).toBe(true);
+    const original = () => one.getState().notes.find((x) => x.id === id)!;
+    const copy = () => one.getState().notes.find((x) => x.id !== id)!;
+    expect(original()).toMatchObject({ text: 'theirs', replaced: 1, movedTo: copy().id });
+    expect(copy().text).toBe('mine, and more');
+
+    // An editor's timer fires afterwards with text started before the conflict.
+    expect(await one.save(id, 'mine, and more still', 0)).toBe(true);
+    expect(original().text).toBe('theirs');
+    expect(copy().text).toBe('mine, and more still');
+    expect(api.rows.size).toBe(2);
+
+    // Text written after seeing their version saves to the note itself.
+    expect(await one.save(id, 'theirs, edited here', 1)).toBe(true);
+    expect(original()).toMatchObject({ text: 'theirs, edited here', replaced: 1 });
+    expect(api.rows.size).toBe(2);
+  });
+
   it('delete, start over and lock', async () => {
     const api = fakeServer();
     const keys = memoryKeys();
@@ -242,5 +275,69 @@ describe('notes store', () => {
     expect(await store.save(id, 'changed')).toBe(false);
     expect(store.getState().problem).toBe('offline');
     expect(store.getState().notes[0]!.text).toBe('small');
+  });
+});
+
+describe('locking with unsent text', () => {
+  let next = 0;
+  const uuid = () => `lock-${++next}`;
+
+  async function ready() {
+    const api = fakeServer();
+    const keys = memoryKeys();
+    const store = createNotesStore({ keys, api, uuid });
+    await store.init();
+    await store.setup('lock test phrase', ROUNDS);
+    const id = (await store.create('first'))!;
+    const online = api.put;
+    const offline = () => {
+      api.put = async () => {
+        throw new Error('offline');
+      };
+    };
+    return { api, keys, store, id, online, offline };
+  }
+
+  it('does not lock while a save has failed', async () => {
+    const { keys, store, id, offline } = await ready();
+    offline();
+    expect(await store.save(id, 'typed offline')).toBe(false);
+    expect(await store.lockIfSaved()).toBe(false);
+    expect(store.getState().status).toBe('ready');
+    expect(await keys.load()).not.toBeNull();
+  });
+
+  it('lock() still forgets the key, for "lock anyway" and sign-out', async () => {
+    const { keys, store, id, offline } = await ready();
+    offline();
+    await store.save(id, 'typed offline');
+    await store.lock();
+    expect(store.getState().status).toBe('no-key');
+    expect(await keys.load()).toBeNull();
+  });
+
+  it('locks once the failed text has been sent', async () => {
+    const { api, store, id, online, offline } = await ready();
+    offline();
+    await store.save(id, 'typed offline');
+    api.put = online;
+    expect(await store.lockIfSaved()).toBe(true);
+    expect(store.getState().status).toBe('no-key');
+    expect(api.rows.get(id)!.revision).toBeGreaterThan(1);
+  });
+
+  it('sends held text, including what is typed during the flush, before locking', async () => {
+    const { store, id } = await ready();
+    const sent: string[] = [];
+    const waiting = ['held', 'typed meanwhile'];
+    store.hold(() => {
+      const text = waiting.shift();
+      if (text === undefined) return null;
+      sent.push(text);
+      return store.save(id, text);
+    });
+    expect(await store.lockIfSaved()).toBe(true);
+    expect(sent).toEqual(['held', 'typed meanwhile']);
+    expect(store.getState().status).toBe('no-key');
   });
 });

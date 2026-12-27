@@ -1,5 +1,5 @@
 import { NativeSelect, Spinner, useToast } from '@sideroom/ui';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ApiError } from '../../api/client';
 import { useT } from '../../i18n';
 import type { RawComponent } from '../../store/types';
@@ -29,6 +29,14 @@ export interface ComponentContext {
 
 const isStaff = (customId: string | undefined) => parseStaffButton(customId) !== null;
 
+/** Something that would press: a button that is not a link, or a select menu. */
+const hasControls = (rows: RawComponent[]) =>
+  rows.some((r) =>
+    (r.components ?? []).some(
+      (c) => (c.type === 2 && STYLE[c.style ?? 1] !== 'link') || SELECT_TYPES.includes(c.type),
+    ),
+  );
+
 /**
  * Buttons and select menus on app messages (LNG-MSGUI-022). Link buttons open their URL. Everything else
  * shows a loading state while the app answers the interaction (DEV-BOT-004), then the app's reply arrives
@@ -41,12 +49,20 @@ export function ComponentRows({
   rows,
   guildId,
   context,
+  privateReply,
 }: {
   rows: RawComponent[];
   guildId?: Snowflake | undefined;
   context?: ComponentContext | undefined;
+  /**
+   * D-1092: the server cannot take presses on a private (ephemeral) reply yet, so its controls are shown off,
+   * with the reason. Link buttons still open. Round 4 (#40) removes this and passes a `context` instead.
+   */
+  privateReply?: boolean | undefined;
 }) {
   const t = useT();
+  const reasonId = useId();
+  const reason = privateReply ? t('p116n.components.privateReply') : undefined;
   const toast = useToast();
   const report = useReportOutcome();
   const cardPress = useCardPress();
@@ -176,6 +192,7 @@ export function ComponentRows({
             className="lng-component-row"
             role="group"
             aria-label={t('lounge.components.messageActions')}
+            title={reason}
           >
             {(row.components ?? []).slice(0, 5).map((c, j) => {
               const key = `${i}:${j}`;
@@ -202,7 +219,8 @@ export function ComponentRows({
                     type="button"
                     className="lng-cbtn"
                     data-style={style}
-                    disabled={c.disabled || busy === key}
+                    disabled={c.disabled || privateReply || busy === key}
+                    aria-describedby={privateReply ? reasonId : undefined}
                     aria-busy={busy === key || undefined}
                     onClick={() =>
                       isStaff(c.custom_id) && context
@@ -224,7 +242,8 @@ export function ComponentRows({
                     <NativeSelect
                       aria-label={label}
                       data-select-type={c.type}
-                      disabled={c.disabled || busy === key}
+                      disabled={c.disabled || privateReply || busy === key}
+                      aria-describedby={privateReply ? reasonId : undefined}
                       aria-busy={busy === key || undefined}
                       value=""
                       onChange={(e) =>
@@ -250,6 +269,9 @@ export function ComponentRows({
             })}
           </div>
         ))}
+      {reason && hasControls(rows) && (
+        <p id={reasonId} className="lng-muted">{reason}</p>
+      )}
     </div>
   );
 }

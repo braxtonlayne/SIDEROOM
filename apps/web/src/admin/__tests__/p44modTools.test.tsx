@@ -1,6 +1,6 @@
 // MOD-GRD-001: Admin > Moderation > Subtree cases (the case view, the node decisions, the two-person requests and
 // the Operator's branch action) and the member's own "Your account review" and transparency cards.
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { AccountReviewCard, TransparencyCard } from '../../settings/user/sections/AccountReview';
@@ -180,11 +180,58 @@ describe('Admin > Moderation > Subtree cases (MOD-GRD-001)', () => {
     expect(
       await screen.findByRole('button', { name: 'Branch action (Operator)' }, SLOW),
     ).toBeInTheDocument();
-    await userEvent.click(await screen.findByRole('button', { name: 'Run the branch action' }));
+    // The button waits for the case's account, which the confirmation names.
+    const run = await screen.findByRole('button', { name: 'Run the branch action' }, SLOW);
+    await waitFor(() => expect(run).toBeEnabled(), SLOW);
+    await userEvent.click(run);
+    const dialog = await screen.findByRole('dialog', { name: 'Run the branch action?' });
+    expect(dialog).toHaveTextContent('Freeze every account invited down from @banned_one');
+    expect(ran).toBeUndefined();
+    const confirm = within(dialog).getByRole('button', { name: 'Run the branch action' });
+    expect(confirm).toBeDisabled();
+    await userEvent.type(within(dialog).getByRole('textbox'), 'banned_one');
+    await userEvent.click(confirm);
     expect(
       await screen.findByText(/Branch action done: 3 accounts/, undefined, SLOW),
     ).toBeInTheDocument();
     expect(ran).toEqual({ request_id: '77' });
+  });
+
+  it('names the member to the second approver and approves only after a confirmation', async () => {
+    asStaff({ perms: ['STAFF_BASIC', 'MANAGE_CASES'] });
+    serve([
+      {
+        id: '78',
+        kind: 'sterilize',
+        case_id: '900',
+        target_account_id: '20',
+        action: null,
+        reason: 'Ignored two reports.',
+        proposed_by: '1',
+        approved_by: null,
+        state: 'pending',
+        created_at_ms: 1_700_000_000_000,
+        nodes_actioned: null,
+      },
+    ]);
+    let approvals = 0;
+    server.use(
+      http.post('*/api/v1/admin/moderation/requests/78/approve', () => {
+        approvals += 1;
+        return HttpResponse.json({ id: '78' });
+      }),
+    );
+    openAdmin('moderation');
+    await userEvent.click(await screen.findByRole('tab', { name: 'Subtree cases' }, SLOW));
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Open' }, SLOW))[0]!);
+    const requests = await screen.findByRole('list', { name: 'Requests on this case' }, SLOW);
+    expect(await within(requests).findByText('@the_inviter', undefined, SLOW)).toBeInTheDocument();
+    await userEvent.click(within(requests).getByRole('button', { name: 'Approve' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Approve this request?' });
+    expect(dialog).toHaveTextContent('@the_inviter');
+    expect(approvals).toBe(0);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(approvals).toBe(1));
   });
 
   it('does not show the branch action to a staff member who is not the Owner', async () => {
