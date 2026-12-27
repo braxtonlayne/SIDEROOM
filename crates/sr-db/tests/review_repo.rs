@@ -1635,7 +1635,11 @@ async fn a_member_cannot_reach_another_members_chapters_of_the_same_series() {
         let preview = w.review.preview_mine(w.member, s.id).await.unwrap();
         let shown = preview["chapters"].as_array().unwrap();
         let theirs = their_ch.to_string();
-        assert!(shown.iter().all(|c| c["id"].as_str() != Some(theirs.as_str())));
+        assert!(
+            shown
+                .iter()
+                .all(|c| c["id"].as_str() != Some(theirs.as_str()))
+        );
     }
     let listed = w
         .ops

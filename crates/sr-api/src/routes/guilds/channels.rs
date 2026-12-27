@@ -530,6 +530,7 @@ pub async fn get_channel(
     responses((status = 200, body = ChannelObject), (status = 400, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)),
     security(("authorization" = []), ("session" = []))
 )]
+#[allow(clippy::too_many_arguments)] // axum extractors
 pub async fn modify_channel(
     p: Principal,
     Api(api): Api,

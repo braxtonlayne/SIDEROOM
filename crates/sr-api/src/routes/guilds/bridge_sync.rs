@@ -570,6 +570,7 @@ mod switch_tests {
     responses((status = 200, body = BridgeModeObject), (status = 400, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, body = ErrorBody)),
     security(("session" = []))
 )]
+#[allow(clippy::too_many_arguments)] // axum extractors
 pub async fn set_mode(
     SessionOnly(p): SessionOnly,
     gate: MfaGate,
