@@ -53,6 +53,8 @@ use crate::{
     ready::{DbReady, StorageReady},
 };
 
+pub mod key_rotation;
+
 /// Parse the 64-hex-char secret key; empty yields a random ephemeral key.
 pub fn secret_key(hex: &str) -> anyhow::Result<[u8; 32]> {
     if hex.is_empty() {
@@ -1171,6 +1173,19 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> anyhow::Res
         store: Arc::new(sr_db::chat_repo::PgMessageStore::new(pool.clone())),
     });
 
+    if cfg.voice.enabled
+        && cfg.voice.endpoints.is_empty()
+        && !sr_core::config::is_development_host(&cfg.server.public_url)
+        && cfg.voice.announce_ips.iter().all(|ip| {
+            ip.parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+        })
+    {
+        tracing::warn!(
+            "voice.announce_ips is only loopback: calls will not connect. Set SR_VOICE_ANNOUNCE_IPS to \
+             this host's public IP"
+        );
+    }
     // Voice (off by default): the embedded SFU and the gateway's token/relay wiring.
     let voice_setup = if cfg.voice.enabled {
         Some(crate::voice::start(&cfg, &master_key).await?)
@@ -1183,7 +1198,7 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> anyhow::Res
     let gateway = Gateway::new(
         GatewayConfig {
             // Cookie-authenticated web sessions may IDENTIFY from the public origin only.
-            allowed_origins: vec![cfg.server.public_url.trim_end_matches('/').to_owned()],
+            allowed_origins: vec![sr_api::state::public_origin(&cfg.server.public_url)],
             // READY always names a resume URL, as Discord's does: typed libraries (serenity's `Ready`) refuse a
             // READY whose `resume_gateway_url` is null, and never get past it.
             resume_gateway_url: Some(gateway_ws_url(&cfg.server.public_url)),
@@ -1308,9 +1323,7 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> anyhow::Res
     let vapid = if cfg.server.secret_key.expose().is_empty() {
         sr_push::VapidKey::generate().map_err(|e| anyhow::anyhow!("{e}"))?
     } else {
-        sr_push::load_or_create_vapid(push_store.as_ref(), &master_key)
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?
+        key_rotation::load_vapid(&pool, &master_key, &previous_keys).await?
     };
     let push_deps = Arc::new(routes::push::PushDeps::new(
         push_store.clone(),
@@ -1335,7 +1348,7 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> anyhow::Res
             },
             unfurl_policy_for_feeds.clone(),
         )
-        .with_public_origin(&cfg.server.public_url)
+        .with_public_origin(&sr_api::state::public_origin(&cfg.server.public_url))
         .with_resolver(mount_resolver.clone())
         .with_facts(scope_facts.clone())
         .with_standing(scope_facts.clone())
@@ -2192,7 +2205,7 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> anyhow::Res
             )),
             sr_voice::lobby::LobbyHub::default(),
             sr_gateway::guest::GuestConfig {
-                allowed_origins: vec![cfg.server.public_url.trim_end_matches('/').to_owned()],
+                allowed_origins: vec![sr_api::state::public_origin(&cfg.server.public_url)],
                 ..sr_gateway::guest::GuestConfig::default()
             },
         );

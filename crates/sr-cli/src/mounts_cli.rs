@@ -14,20 +14,28 @@ use sr_storage::s3admin::S3Admin;
 /// Returns how many were re-sealed.
 pub async fn rotate_mounts(repo: &dyn MountRepo, sealer: &dyn Sealer) -> Result<usize> {
     let mut n = 0;
+    let mut failed = Vec::new();
     for m in repo.list_all().await.context("listing storage mounts")? {
-        let sealed = m.secret_key_enc.reseal(sealer, m.id).with_context(|| {
-            format!(
-                "re-sealing mount {} (is the old key still listed in server.secret_key_previous?)",
-                m.id
-            )
-        })?;
+        let name = || format!("storage_mounts.secret_key_enc of mount {}", m.id);
+        let Ok(sealed) = m.secret_key_enc.reseal(sealer, m.id) else {
+            failed.push(name());
+            continue;
+        };
         if repo
-            .set_sealed(m.id, sealed)
+            .swap_sealed(m.id, &m.secret_key_enc, sealed)
             .await
             .context("saving a re-sealed mount")?
         {
             n += 1;
+        } else {
+            failed.push(format!("{} (changed while rotating)", name()));
         }
+    }
+    if !failed.is_empty() {
+        bail!(
+            "{} (is the old key still listed in server.secret_key_previous?)",
+            failed.join(", ")
+        );
     }
     Ok(n)
 }

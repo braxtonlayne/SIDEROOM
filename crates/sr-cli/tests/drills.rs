@@ -24,6 +24,10 @@ use sr_db::{
     sealed::SecretBox,
     testing::TestDb,
 };
+use sr_server::app::key_rotation::{
+    SEALED_COLUMNS, arcade_seed_aad, bridge_bot_aad, bridge_webhook_aad, load_vapid, stale,
+};
+use sr_storage::mounts::{SealedSecret, Secret};
 
 /// Two distinct 32-byte keys, 64 hex characters each (the shape `server.secret_key` has).
 const KEY_A: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -499,5 +503,286 @@ async fn drill_restore_force_keeps_the_schema_when_the_dump_is_unreadable() {
         .await
         .unwrap();
     assert_eq!(still, 1);
+    d.done().await;
+}
+
+/// A third key, listed nowhere until the operator puts it back.
+const KEY_C: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+
+/// Columns that hold bytes, or look secret by name, and are not sealed with the server secret.
+const NOT_SEALED: &[(&str, &str)] = &[
+    // Public halves and identifiers of passkeys.
+    ("passkey_credentials", "credential_id"),
+    ("passkey_credentials", "cose_key"),
+    ("passkey_credentials", "aaguid"),
+    ("accounts", "user_handle"),
+    // A few characters shown to the owner so that secrets can be told apart.
+    ("applications", "client_secret_hint"),
+    // Which side a bridge's first copy starts from.
+    ("bridge_sync_plans", "seed_structure"),
+    ("bug_reports", "screenshot"),
+    // Encrypted in the browser with a key the server never sees.
+    ("scratch_notes", "ciphertext"),
+];
+
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn every_column_that_could_hold_a_sealed_value_is_classified() {
+    let d = Drill::new("columns").await;
+    let columns: Vec<(String, String)> = sqlx::query_as(
+        "SELECT c.table_name::text, c.column_name::text FROM information_schema.columns c \
+         JOIN information_schema.tables t USING (table_schema, table_name) \
+         WHERE c.table_schema = current_schema() AND t.table_type = 'BASE TABLE' \
+         AND c.table_name <> '_sqlx_migrations' AND c.column_name::text !~ '(hash|sha256|digest)' \
+         AND (c.data_type = 'bytea' OR (c.data_type IN ('text', 'jsonb') \
+         AND c.column_name::text ~ '(sealed|_enc$|_enc_|secret|seed|cipher|private_key)'))",
+    )
+    .fetch_all(d.pool())
+    .await
+    .unwrap();
+    let is = |list: &[(&str, &str)], t: &str, c: &str| list.iter().any(|(a, b)| *a == t && *b == c);
+    let unknown: Vec<_> = columns
+        .iter()
+        .filter(|(t, c)| !is(SEALED_COLUMNS, t, c) && !is(NOT_SEALED, t, c))
+        .collect();
+    assert!(
+        unknown.is_empty(),
+        "new column(s) {unknown:?}: if sealed with server.secret_key, add to SEALED_COLUMNS and to \
+         rotate-secret-key; otherwise add to NOT_SEALED with the reason"
+    );
+    for (t, c) in SEALED_COLUMNS {
+        assert!(
+            columns.iter().any(|(a, b)| a == t && b == c),
+            "{t}.{c} is listed as sealed but the schema has no such column"
+        );
+    }
+    d.done().await;
+}
+
+async fn blobs(d: &Drill, table: &str, column: &str) -> Vec<Vec<u8>> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT {column} FROM {table} WHERE {column} IS NOT NULL"
+    )))
+    .fetch_all(d.pool())
+    .await
+    .unwrap()
+}
+
+async fn bridge_map(d: &Drill, guild: i64, seal_with: [u8; 32]) -> i64 {
+    let (channel, map) = ((d.ids)(), (d.ids)());
+    sqlx::query("INSERT INTO channels (id, guild_id, type, name) VALUES ($1, $2, 0, 'bridged')")
+        .bind(channel)
+        .bind(guild)
+        .execute(d.pool())
+        .await
+        .unwrap();
+    let token = SecretBox::new(seal_with)
+        .seal(&bridge_webhook_aad(map), b"webhook-token")
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO bridge_channel_maps (id, guild_id, channel_id, discord_channel_id, \
+         discord_webhook_id, webhook_token_enc, direction, created_by) \
+         VALUES ($1, $2, $3, $1, 7, $4, 'both', 1)",
+    )
+    .bind(map)
+    .bind(guild)
+    .bind(channel)
+    .bind(token)
+    .execute(d.pool())
+    .await
+    .unwrap();
+    map
+}
+
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn rotating_the_secret_key_covers_every_sealed_column() {
+    let d = Drill::new("sealed").await;
+    let a = SecretBox::new(key(KEY_A));
+    // Day 0: one value in every sealed column, under key A.
+    let alice = d.account("alice").await;
+    enrol(&d.store(key(KEY_A), vec![]), alice, &totp_secret(3)).await;
+    let apps = d.apps(key(KEY_A), vec![]);
+    let app = apps
+        .create_application(alice, "Seal Bot", "")
+        .await
+        .unwrap()
+        .application
+        .id;
+    apps.set_endpoint(alice, app, Some("https://bot.example.com/i".into()))
+        .await
+        .unwrap();
+    let vapid = load_vapid(d.pool(), &key(KEY_A), &[])
+        .await
+        .unwrap()
+        .public_key();
+
+    let guild = (d.ids)();
+    sqlx::query("INSERT INTO guilds (id, name, owner_id) VALUES ($1, 'Guild', $2)")
+        .bind(guild)
+        .bind(alice)
+        .execute(d.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO bridges (guild_id, discord_guild_id, bot_user_id, bot_token_enc, created_by) \
+         VALUES ($1, 2, 3, $2, $4)",
+    )
+    .bind(guild)
+    .bind(a.seal(&bridge_bot_aad(guild), b"bot-token").unwrap())
+    .bind(alice)
+    .execute(d.pool())
+    .await
+    .unwrap();
+    let map = bridge_map(&d, guild, key(KEY_A)).await;
+    // One webhook is under a key the operator forgot: the rotation must do the rest and say so.
+    let forgotten = bridge_map(&d, guild, key(KEY_C)).await;
+
+    let mount = (d.ids)();
+    let sealed = SealedSecret::seal(&a, mount, &Secret::new("bucket-secret")).unwrap();
+    sqlx::query(
+        "INSERT INTO storage_mounts (id, owner_kind, label, provider, endpoint, bucket, access_key_id, \
+         secret_key_enc) VALUES ($1, 'platform', 'inst', 'garage', 'http://127.0.0.1:1', 'bucket', 'GKTEST', $2)",
+    )
+    .bind(mount)
+    .bind(sealed.as_bytes())
+    .execute(d.pool())
+    .await
+    .unwrap();
+    // So are one TOTP secret and one mount: neither may stop the other rows.
+    let bob = d.account("bob").await;
+    enrol(&d.store(key(KEY_C), vec![]), bob, &totp_secret(60)).await;
+    let lost_mount = (d.ids)();
+    let lost = SealedSecret::seal(
+        &SecretBox::new(key(KEY_C)),
+        lost_mount,
+        &Secret::new("other-secret"),
+    )
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO storage_mounts (id, owner_kind, owner_id, label, provider, endpoint, bucket, access_key_id, \
+         secret_key_enc) VALUES ($1, 'user', $3, 'mine', 'garage', 'http://127.0.0.1:1', 'other', 'GKTEST', $2)",
+    )
+    .bind(lost_mount)
+    .bind(lost.as_bytes())
+    .bind(bob)
+    .execute(d.pool())
+    .await
+    .unwrap();
+    let signing = (d.ids)();
+    sqlx::query("INSERT INTO arcade_signing_keys (id, verify_key, seed_sealed) VALUES ($1, $2, $3)")
+        .bind(signing)
+        .bind("ab".repeat(32))
+        .bind(a.seal(&arcade_seed_aad(signing), &[9_u8; 32]).unwrap())
+        .execute(d.pool())
+        .await
+        .unwrap();
+
+    let mut before = Vec::new();
+    for (table, column) in SEALED_COLUMNS {
+        let values = blobs(&d, table, column).await;
+        assert!(
+            !values.is_empty(),
+            "the drill seeds nothing in {table}.{column}"
+        );
+        before.push(values);
+    }
+
+    // The server restarted before the command ran still opens the Web Push key.
+    let during = load_vapid(d.pool(), &key(KEY_B), &[key(KEY_A)])
+        .await
+        .unwrap();
+    assert_eq!(during.public_key(), vapid);
+
+    // Stopped by the forgotten row: it is named, everything else is done, and a rerun finishes.
+    let out = d.cli(KEY_B, &[KEY_A], &["rotate-secret-key"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains(&format!("map {forgotten}")), "{err}");
+    assert!(err.contains(&format!("account {bob}")), "{err}");
+    assert!(err.contains(&format!("mount {lost_mount}")), "{err}");
+    // The good rows of the same tables were done all the same.
+    assert_eq!(
+        d.store(key(KEY_B), vec![])
+            .totp_get(alice)
+            .await
+            .unwrap()
+            .unwrap()
+            .secret,
+        totp_secret(3)
+    );
+    load_vapid(d.pool(), &key(KEY_B), &[]).await.unwrap();
+    d.ok(KEY_B, &[KEY_A, KEY_C], &["rotate-secret-key"]);
+
+    // Key A and C are gone: every column was rewritten and opens under B alone.
+    for ((table, column), old) in SEALED_COLUMNS.iter().zip(&before) {
+        let new = blobs(&d, table, column).await;
+        assert_eq!(new.len(), old.len(), "{table}.{column}");
+        assert!(
+            new.iter().all(|v| !old.contains(v)),
+            "rotate-secret-key left a value of {table}.{column} as it was"
+        );
+    }
+    let after = load_vapid(d.pool(), &key(KEY_B), &[]).await.unwrap();
+    assert_eq!(after.public_key(), vapid);
+    assert!(load_vapid(d.pool(), &key(KEY_A), &[]).await.is_err());
+
+    let b = SecretBox::new(key(KEY_B));
+    let bot: Vec<u8> = blobs(&d, "bridges", "bot_token_enc").await.remove(0);
+    assert_eq!(b.open(&bridge_bot_aad(guild), &bot).unwrap(), b"bot-token");
+    for id in [map, forgotten] {
+        let hook: Vec<u8> = sqlx::query_scalar(
+            "SELECT webhook_token_enc FROM bridge_channel_maps WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(d.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            b.open(&bridge_webhook_aad(id), &hook).unwrap(),
+            b"webhook-token"
+        );
+    }
+    let seed = blobs(&d, "arcade_signing_keys", "seed_sealed").await.remove(0);
+    assert_eq!(b.open(&arcade_seed_aad(signing), &seed).unwrap(), [9_u8; 32]);
+    let stored: Vec<u8> =
+        sqlx::query_scalar("SELECT secret_key_enc FROM storage_mounts WHERE id = $1")
+            .bind(mount)
+            .fetch_one(d.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        SealedSecret::from_bytes(stored)
+            .open(&b, mount)
+            .unwrap()
+            .expose(),
+        "bucket-secret"
+    );
+    let target = d
+        .apps(key(KEY_B), vec![])
+        .endpoint_target(app)
+        .await
+        .unwrap();
+    assert!(target.is_some(), "the signing seed opens under key B alone");
+
+    // A server still on the old key writes after the rotation: it is found, and the next run re-seals it.
+    assert!(
+        stale(d.pool(), key(KEY_B), &[key(KEY_A)])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let late = bridge_map(&d, guild, key(KEY_A)).await;
+    let found = stale(d.pool(), key(KEY_B), &[key(KEY_A)]).await.unwrap();
+    assert_eq!(
+        found,
+        [format!(
+            "bridge_channel_maps.webhook_token_enc of map {late}"
+        )]
+    );
+    let out = d.ok(KEY_B, &[KEY_A], &["rotate-secret-key"]);
+    assert!(out.contains("1 value(s) were still sealed with a previous key"), "{out}");
+    let out = d.ok(KEY_B, &[KEY_A], &["rotate-secret-key"]);
+    assert!(out.contains("0 value(s) were still sealed with a previous key"), "{out}");
     d.done().await;
 }

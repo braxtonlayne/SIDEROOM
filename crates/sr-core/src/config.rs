@@ -512,6 +512,8 @@ pub struct BridgeConfig {
     pub discord_api: Option<String>,
     /// The gateway WebSocket, for example `ws://127.0.0.1:8090/gateway` (`SR_BRIDGE__DISCORD_GATEWAY`).
     pub discord_gateway: Option<String>,
+    /// Offer the whole-server mode of the bridge (D-1096, `SR_BRIDGE__ALLOW_WHOLE_SERVER`). Default false.
+    pub allow_whole_server: bool,
 }
 
 /// `[activities]`: Activities (DEV-ACT, docs/11 section 3). Off by default: when on, the server answers on
@@ -655,6 +657,79 @@ pub fn secret_file_var(key: &str) -> String {
     format!("SR_{}_FILE", key.to_ascii_uppercase().replace('.', "__"))
 }
 
+/// Every key whose value is text. From the environment such a value is kept as the exact text typed: figment would
+/// otherwise read `123` as a number (which a text field refuses), `00123` as `123` and `true` as a boolean. Comma
+/// lists (`list_or_csv`) and array-valued keys are not here.
+pub const TEXT_ENV_KEYS: &[&str] = &[
+    "server.bind",
+    "server.public_url",
+    "server.metrics_bind",
+    "server.metrics_token",
+    "server.secret_key",
+    "database.url",
+    "storage.endpoint",
+    "storage.region",
+    "storage.bucket",
+    "storage.access_key",
+    "storage.secret_key",
+    "log.filter",
+    "smtp.host",
+    "smtp.username",
+    "smtp.password",
+    "smtp.from",
+    "discord.client_id",
+    "discord.client_secret",
+    "connections.github.client_id",
+    "connections.github.client_secret",
+    "connections.discord.client_id",
+    "connections.discord.client_secret",
+    "connections.spotify.client_id",
+    "connections.spotify.client_secret",
+    "connections.twitch.client_id",
+    "connections.twitch.client_secret",
+    "connections.youtube.client_id",
+    "connections.youtube.client_secret",
+    "connections.reddit.client_id",
+    "connections.reddit.client_secret",
+    "connections.steam.client_id",
+    "connections.steam.client_secret",
+    "search.dir",
+    "gif.provider",
+    "gif.api_key",
+    "gif.client_key",
+    "gif.country",
+    "gif.locale",
+    "lookup.tmdb_api_key",
+    "lookup.comicvine_api_key",
+    "voice.bind_ip",
+    "voice.token_secret",
+    "voice.turn.secret",
+    "web.root",
+    "bridge.discord_api",
+    "bridge.discord_gateway",
+];
+
+/// Merge the raw text of every `SR_*` variable that names a key in [`TEXT_ENV_KEYS`] over what the typed
+/// environment layer read. `vars` is the environment (injected for tests). Names are matched without regard to
+/// case, as the environment provider matches them; a trailing line break (a CRLF env file) is not part of the value.
+pub fn with_raw_env_text(
+    mut f: Figment,
+    vars: impl IntoIterator<Item = (String, String)>,
+) -> Figment {
+    for (name, value) in vars {
+        let name = name.trim().to_ascii_lowercase();
+        let Some(path) = name.strip_prefix("sr_") else {
+            continue;
+        };
+        let path = path.replace("__", ".");
+        if let Some(key) = TEXT_ENV_KEYS.iter().find(|k| **k == path) {
+            let text = value.trim_end_matches(['\r', '\n']);
+            f = f.merge(Serialized::default(key, text));
+        }
+    }
+    f
+}
+
 /// Read a secret file: one value, trailing newline trimmed, never empty.
 fn read_secret_file(var: &str, path: &str) -> Result<String, ConfigError> {
     let raw = std::fs::read_to_string(path)
@@ -712,7 +787,11 @@ impl Config {
         if let Some(p) = toml_path {
             f = f.merge(Toml::file(p));
         }
-        f.merge(Env::prefixed("SR_").split("__"))
+        let f = f.merge(Env::prefixed("SR_").split("__"));
+        // `vars_os`, not `vars`: another program's non-UTF-8 variable must not stop the load.
+        let vars = std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
+        with_raw_env_text(f, vars)
     }
 
     /// Load and validate configuration.
@@ -1138,6 +1217,73 @@ secret_key = \"abc\"
                 .expose(),
             "s3cret-value-123456"
         );
+    }
+
+    #[test]
+    fn text_values_from_the_environment_keep_the_exact_text() {
+        let typed = [
+            ("SR_DISCORD__CLIENT_ID", "123456789012345678"),
+            ("SR_CONNECTIONS__DISCORD__CLIENT_ID", "00123"),
+            ("SR_SMTP__PASSWORD", "00123456"),
+            ("SR_SMTP__USERNAME", "true"),
+            ("SR_STORAGE__BUCKET", "[1,2]"),
+            ("sr_log__filter", "1.50"),
+            ("SR_WEB__ROOT", "2026"),
+        ];
+        let vars = typed.map(|(k, v)| (k.to_owned(), v.to_owned()));
+        let cfg = Config::from_figment(&with_raw_env_text(base(), vars)).unwrap();
+        assert_eq!(cfg.discord.client_id, "123456789012345678");
+        assert_eq!(cfg.connections.discord.client_id, "00123");
+        assert_eq!(cfg.smtp.password.expose(), "00123456");
+        assert_eq!(cfg.smtp.username, "true");
+        assert_eq!(cfg.storage.bucket, "[1,2]");
+        assert_eq!(cfg.log.filter, "1.50");
+        assert_eq!(cfg.web.root.as_deref(), Some("2026"));
+        // A CRLF env file does not leave a carriage return in the value.
+        let vars = [("SR_SMTP__PASSWORD".to_owned(), "0042\r".to_owned())];
+        let cfg = Config::from_figment(&with_raw_env_text(base(), vars)).unwrap();
+        assert_eq!(cfg.smtp.password.expose(), "0042");
+    }
+
+    #[test]
+    fn every_text_field_is_listed_for_the_raw_environment() {
+        // A new text or optional field fails here until it is in TEXT_ENV_KEYS or named below as not text.
+        const NOT_TEXT: &[&str] = &[
+            "smtp.tls",
+            "activities.origin_mode",
+            "connections.github.enabled",
+            "connections.discord.enabled",
+            "connections.spotify.enabled",
+            "connections.twitch.enabled",
+            "connections.youtube.enabled",
+            "connections.reddit.enabled",
+            "connections.steam.enabled",
+        ];
+        fn walk(v: &serde_json::Value, path: &str, out: &mut Vec<String>) {
+            match v {
+                serde_json::Value::Object(m) => {
+                    for (k, v) in m {
+                        let p = if path.is_empty() {
+                            k.clone()
+                        } else {
+                            format!("{path}.{k}")
+                        };
+                        walk(v, &p, out);
+                    }
+                }
+                serde_json::Value::String(_) | serde_json::Value::Null => out.push(path.to_owned()),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        let json = serde_json::to_value(Config::default()).unwrap();
+        walk(&json, "", &mut found);
+        for p in found {
+            assert!(
+                TEXT_ENV_KEYS.contains(&p.as_str()) || NOT_TEXT.contains(&p.as_str()),
+                "{p} is missing from TEXT_ENV_KEYS"
+            );
+        }
     }
 
     #[test]

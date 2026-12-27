@@ -223,10 +223,22 @@ stage_backups() {
   log "dump: $dump"
 
   log "2/6 the base backup, with the exact command of deploy/systemd/sideroom-basebackup.service"
-  unit_cmd=$(sed -n 's/^ExecStart=.* exec -T postgres sh -c "\(.*\)"$/\1/p' "$repo/deploy/systemd/sideroom-basebackup.service")
+  unit_cmd=$(sed -n 's/^ExecStart=.* exec -T -u postgres postgres sh -c "\(.*\)"$/\1/p' "$repo/deploy/systemd/sideroom-basebackup.service")
   [ -n "$unit_cmd" ] || die "could not read the command out of sideroom-basebackup.service"
-  dc exec -T postgres sh -c "$unit_cmd"
+  pg_user "$unit_cmd"
   dc exec -T postgres sh -c 'ls /var/backups/sideroom/base/base-*/backup.json' >/dev/null || die "no base backup was written"
+
+  log "2b/6 the point-in-time recovery of deploy/BACKUP.md, from that base backup into a scratch volume"
+  pitr_volume=sideroom_recovered_smoke
+  docker volume rm "$pitr_volume" >/dev/null 2>&1 || true
+  base=$(pg_user 'ls -1d /var/backups/sideroom/base/base-* | sort | tail -n 1' | tr -d '\r')
+  dc run --rm --no-deps -T --user root -v "$pitr_volume:/recovered" postgres chown postgres:postgres /recovered
+  dc run --rm --no-deps -T --user postgres -v "$pitr_volume:/recovered" postgres sh -ec "
+    sh /opt/sideroom/scripts/pitr-restore.sh '$base' /recovered/data /var/lib/postgresql/wal-archive
+    pg_ctl -D /recovered/data -o '-c listen_addresses= -k /tmp' -w -t 120 start
+    psql -X -A -t -v ON_ERROR_STOP=1 -h /tmp -U sideroom -d sideroom -c 'select count(*) from accounts'
+    pg_ctl -D /recovered/data -w stop"
+  docker volume rm "$pitr_volume" >/dev/null
 
   log "3/6 restore.sh into a second database"
   q postgres "drop database if exists sideroom_restored"
@@ -492,12 +504,12 @@ stage_upgrade_apply() {
   sr_cli_c upgrade --no-backup
   log "$(q sideroom "select count(*) from _sqlx_migrations") migrations applied (was $(cat "$(upgrade_state migrations)") at the backup)"
   log "UPGRADE.md step 7: restart sr-server on the new image"
-  dc up -d sr-server
+  dc up -d --force-recreate sr-server
   # UPGRADE.md step 5 and the D-385 release note (step 2): Caddy reads the release's Caddyfile only when it is
   # recreated. Without this the previous file's try_files fallback keeps serving index.html for every path, so the
   # gate never sees /board and /register is the landing shell.
   log "UPGRADE.md step 5: recreate Caddy so it reads the release's Caddyfile"
-  dc up -d --force-recreate caddy
+  dc up -d --no-deps --force-recreate caddy
 }
 
 # `upgrade-verify <before|after-upgrade|after-rollback>`: Owner sign-in through Caddy and Admin > System, then the
@@ -536,8 +548,10 @@ stage_upgrade_rollback() {
   unpack_release "$SMOKE_BASE_SHA"
   set_image "$SMOKE_PREV_IMAGE"
   dc up -d sr-server
+  # The index still holds what was written after the dump.
+  sr_cli_c reindex
   # The previous Caddyfile goes with the previous server (it is read only when Caddy is recreated).
-  dc up -d --force-recreate caddy
+  dc up -d --no-deps --force-recreate caddy
 }
 
 stage_logs() {

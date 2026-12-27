@@ -484,6 +484,13 @@ pub trait MountRepo: MountResolver {
     async fn list_all(&self) -> MountResult<Vec<Mount>>;
     /// Replace only the sealed secret (key rotation). `false` when no live mount.
     async fn set_sealed(&self, id: i64, sealed: SealedSecret) -> MountResult<bool>;
+    /// [`set_sealed`](Self::set_sealed), only while the stored value is still `old` (key rotation).
+    async fn swap_sealed(
+        &self,
+        id: i64,
+        old: &SealedSecret,
+        sealed: SealedSecret,
+    ) -> MountResult<bool>;
 }
 
 type Rows = BTreeMap<i64, (Mount, bool)>;
@@ -701,6 +708,23 @@ impl MountRepo for MemoryMountRepo {
         let mut rows = self.lock()?;
         Ok(match rows.get_mut(&id) {
             Some((m, false)) => {
+                m.secret_key_enc = sealed;
+                m.updated_at = now_ms();
+                true
+            }
+            _ => false,
+        })
+    }
+
+    async fn swap_sealed(
+        &self,
+        id: i64,
+        old: &SealedSecret,
+        sealed: SealedSecret,
+    ) -> MountResult<bool> {
+        let mut rows = self.lock()?;
+        Ok(match rows.get_mut(&id) {
+            Some((m, false)) if m.secret_key_enc.as_bytes() == old.as_bytes() => {
                 m.secret_key_enc = sealed;
                 m.updated_at = now_ms();
                 true
