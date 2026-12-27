@@ -1430,7 +1430,7 @@ async fn a_revoked_session_leaves_its_call_without_the_grace() {
 #[tokio::test]
 async fn a_move_to_a_hidden_channel_names_it_only_to_those_who_see_it() {
     let e = env();
-    let mut a = client(&e, MEMBER).await;
+    let a = client(&e, MEMBER).await;
     let mut friend = client(&e, FRIEND).await;
     a.voice(1, Some(LOBBY.get()), false, false).await;
     assert_eq!(friend.event("VOICE_STATE_UPDATE").await["channel_id"], "20");

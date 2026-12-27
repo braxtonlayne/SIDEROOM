@@ -62,8 +62,12 @@ jobs:
       - uses: mozilla-actions/sccache-action@v0.0.6
       - run: echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # One failure must not hide the next: every lint is listed, and the tests run whether or not a step before
+      # them failed. The job still fails when any step does.
+      - run: cargo clippy --workspace --all-targets --keep-going -- -D warnings
+        if: ${{ !cancelled() }}
       - uses: taiki-e/install-action@v2
+        if: ${{ !cancelled() }}
         with: { tool: "cargo-nextest,cargo-deny" }
       # FND-CI-002: sqlx queries are runtime-checked (sqlx::query), not macros, so there is
       # no offline metadata (.sqlx/) to verify. Revisit if query! macros are ever adopted.
@@ -80,18 +84,22 @@ jobs:
           cargo clippy -p sr-sdk --no-default-features --features voice-opus --all-targets -- -D warnings
           cargo test -p sr-sdk --no-default-features
           cargo test -p sr-sdk --no-default-features --features voice-opus --lib
-      - run: cargo nextest run --workspace
+      - run: cargo nextest run --workspace --no-fail-fast
+        if: ${{ !cancelled() }}
       # D-163 / F-01: the #[ignore]d Postgres suites (sr-db). Single-threaded because the tests
       # share one database; sr-storage's live S3 suite has its own workflow (storage.yml).
       - name: Postgres-backed tests (ignored suite)
-        run: cargo nextest run --workspace --exclude sr-storage --run-ignored only -j1
+        if: ${{ !cancelled() }}
+        run: cargo nextest run --workspace --exclude sr-storage --run-ignored only -j1 --no-fail-fast
       # OPS-IMM-002 (wave 28): the IMMUTABLE RULE harness (crates/sr-server/tests/immutable_rules.rs) is one of the
       # #[ignore]d suites above, so it runs there on every build: every feature killed, every setting at both ends of its
       # range, and the refusal phase of the authorization matrix, the access log, the audit log and the log chain still
       # hold. This step only fails when the harness is no longer in that suite (a harness that does not run proves nothing).
       - name: The IMMUTABLE RULE harness is in the ignored suite (OPS-IMM-002)
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           listed="$(cargo nextest list --workspace --exclude sr-storage --run-ignored only 2>/dev/null)"
           grep -q 'refusals_and_logs_hold_in_every_flag_state' <<< "$listed"
       - run: cargo deny check
+        if: ${{ !cancelled() }}
