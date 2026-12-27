@@ -138,10 +138,15 @@ impl Vc {
 
     /// A client whose op 101 key package the gateway has not reported: joined, never heard.
     async fn connect_unkeyed_in(server: &Server, user: u64, channel: u64, tcp_only: bool) -> Vc {
+        let token = token_in(user, channel, unix_now() + 60, true);
+        Self::connect_token(server, user, &token, tcp_only).await
+    }
+
+    async fn connect_token(server: &Server, user: u64, token: &str, tcp_only: bool) -> Vc {
         let (mut ws, _) = tokio_tungstenite::connect_async(&server.ws_url)
             .await
             .unwrap();
-        let ready = Self::identify(&mut ws, &token_in(user, channel, unix_now() + 60, true)).await;
+        let ready = Self::identify(&mut ws, token).await;
         let mut vc = Self::with_ws(server, user, ws, tcp_only).await;
         vc.ready = Some(ready);
         vc
@@ -745,6 +750,37 @@ async fn a_mute_issued_before_the_client_connects_still_applies() {
         0,
         "the token said speak=true, the later mute wins"
     );
+    server.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn identifying_again_with_a_token_from_before_a_mute_stays_muted() {
+    let server = start_server(false).await;
+    // Minted two seconds ago.
+    let old = token(1, unix_now() + 58, true);
+    let first = Vc::connect_token(&server, 1, &old, false).await;
+    // The mute reaches the live participant, so nothing is pending for a join.
+    server
+        .handle
+        .apply(VoiceCommand::SetFlags {
+            channel: ChannelId::new(CHANNEL),
+            user: UserId::new(1),
+            speak: false,
+            deaf: false,
+            ptt_required: false,
+            priority: false,
+            camera: false,
+            screen: false,
+        })
+        .await;
+    let mut a = Vc::connect_token(&server, 1, &old, false).await;
+    drop(first);
+    key(&server, 1, CHANNEL, true).await;
+    let mut b = Vc::connect(&server, 2, false).await;
+    settle(&mut a, &mut b).await;
+    a.talk = Some(-28);
+    both(&mut a, &mut b, Duration::from_millis(1000)).await;
+    assert_eq!(b.frames_from(1), 0, "the old token undid the mute");
     server.handle.shutdown().await;
 }
 

@@ -692,6 +692,25 @@ describe('server-driven changes', () => {
     expect(h.sent.at(-1)!.d).not.toHaveProperty('sr_reconnect');
   });
 
+  it('says reconnect again on RESUMED when the one sent after READY may be lost', async () => {
+    const h = harness();
+    await connected(h);
+    h.c.configure({ sessionId: () => 'sess-2' });
+    h.emit('READY', {});
+    h.emit('RESUMED', {});
+    expect(h.sent.at(-1)!.d).toMatchObject({ sr_reconnect: true, sr_prev_session: 'sess-1' });
+  });
+
+  it('takes not_in_voice as a disconnect and sends nothing back', async () => {
+    const h = harness();
+    await connected(h);
+    const sentBefore = h.sent.length;
+    h.emit('SR_VOICE_ERROR', { code: 'not_in_voice', channel_id: 'c1' });
+    expect(sess().error?.code).toBe('disconnected');
+    expect(h.sent).toHaveLength(sentBefore);
+    expect(h.last().disconnected).toBeGreaterThan(0);
+  });
+
   it('asks again for a voice server that was wanted while the gateway was down', async () => {
     const h = harness();
     await connected(h);

@@ -776,7 +776,10 @@ export class VoiceController {
       // A brand-new gateway session knows nothing of our voice state: say it again. Once the gateway had
       // confirmed us, this is a reconnect: it keeps our place, and never takes it from a second device.
       if (t) {
-        this.sendState(this.confirmedSession !== null || this.awaitingServer);
+        const reconnect = this.confirmedSession !== null || this.awaitingServer;
+        // Still owed an answer: if this is lost too, RESUMED must say "reconnect" again, never a plain join.
+        if (reconnect) this.awaitingServer = true;
+        this.sendState(reconnect);
         this.armWait();
       }
       return;
@@ -821,6 +824,11 @@ export class VoiceController {
       }
       // Stream ops (18 to 22) are answered with `channel_id: null`; a refused stream op never ends the call.
       if (d.channel_id === null) return;
+      // Our state went while a change was on its way (a moderator disconnected us): that, and nothing to send.
+      if (d.code === 'not_in_voice') {
+        this.dropped();
+        return;
+      }
       if (d.code === 'joined_elsewhere') {
         this.takenOver();
         return;
@@ -873,28 +881,7 @@ export class VoiceController {
     if (v.channel_id === null) {
       // Disconnected by a moderator or the server (not by us: leave() clears the target first, rejoin()
       // clears joinedSeen first).
-      if (this.joinedSeen) {
-        const keep = {
-          selfMute: useVoiceSession.getState().selfMute,
-          selfDeaf: useVoiceSession.getState().selfDeaf,
-        };
-        this.dropCaptures();
-        this.teardownEngine();
-        clearTimeout(this.waitTimer);
-        this.offDispatch?.();
-        this.offDispatch = null;
-        this.target = null;
-        this.joinedSeen = false;
-        this.server = null;
-        resetSession({
-          ...keep,
-          status: 'error',
-          error: { code: 'disconnected', message: 'You were disconnected from voice.' },
-        });
-        this.cue('selfLeave');
-        this.applyPtt();
-        this.applyKeys();
-      }
+      if (this.joinedSeen) this.dropped();
       return;
     }
     let cameraDropped = false;
@@ -929,6 +916,30 @@ export class VoiceController {
     this.maybeStart();
     // The server keeps `self_video` across a move: say the camera is off, from the new channel.
     if (cameraDropped) this.announceVideo();
+  }
+
+  /** The server no longer has us in voice: tear down and say so, sending nothing. */
+  private dropped(): void {
+    const keep = {
+      selfMute: useVoiceSession.getState().selfMute,
+      selfDeaf: useVoiceSession.getState().selfDeaf,
+    };
+    this.dropCaptures();
+    this.teardownEngine();
+    clearTimeout(this.waitTimer);
+    this.offDispatch?.();
+    this.offDispatch = null;
+    this.target = null;
+    this.joinedSeen = false;
+    this.server = null;
+    resetSession({
+      ...keep,
+      status: 'error',
+      error: { code: 'disconnected', message: 'You were disconnected from voice.' },
+    });
+    this.cue('selfLeave');
+    this.applyPtt();
+    this.applyKeys();
   }
 
   private onOtherState(userId: string, channelId: string | null): void {

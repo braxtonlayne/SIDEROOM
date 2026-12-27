@@ -419,7 +419,7 @@ pub async fn build_package<W: Write + Seek>(
     put(&mut zip, "relationships.json", &relationships)?;
 
     let servers = json!({
-        "memberships": rows(pool, "SELECT m.guild_id::text AS guild_id, g.name, m.nick, m.bio, m.joined_at FROM guild_members m JOIN guilds g ON g.id = m.guild_id WHERE m.user_id = $1 ORDER BY m.guild_id", user).await?,
+        "memberships": rows(pool, "SELECT m.guild_id::text AS guild_id, g.name, m.nick, m.bio, m.joined_at, m.voice_mute, m.voice_deaf FROM guild_members m JOIN guilds g ON g.id = m.guild_id WHERE m.user_id = $1 ORDER BY m.guild_id", user).await?,
         "owned": rows(pool, "SELECT id::text AS guild_id, name, created_at FROM guilds WHERE owner_id = $1 ORDER BY id", user).await?,
     });
     put(&mut zip, "servers.json", &servers)?;

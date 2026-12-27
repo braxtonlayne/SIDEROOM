@@ -328,7 +328,7 @@ impl Gateway {
 
     /// `CALL_CREATE`, with who is in it, to a session that has just connected, for every running call its
     /// user belongs to (VOICE-5).
-    pub(crate) fn call_announce_running(&self, s: &Session) {
+    pub(crate) async fn call_announce_running(&self, s: &Session) {
         let channels: Vec<ChannelId> = self
             .st()
             .vx
@@ -338,6 +338,11 @@ impl Gateway {
             .map(|(ch, _)| *ch)
             .collect();
         for ch in channels {
+            // That list can be stale (removed from the group while offline, or blocked in a 1:1 during the call): ask
+            // now. No answer, no announcement.
+            if self.inner.dir.dm_call_members(ch, s.user).await.is_none() {
+                continue;
+            }
             if let Some(body) = self.call_state(s.user, ch)
                 && s.wants("CALL_CREATE")
                 && s.owns_user_event(&body)
