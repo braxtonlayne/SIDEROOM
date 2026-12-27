@@ -15,6 +15,7 @@
 //! keeps the search access caches fresh ([`SearchDeps::apply_event`]). When the consumer lags and events are
 //! dropped, a rate-limited `search.reindex` repairs the index ([`LagRecovery`]).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,13 +26,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sr_api::routes::search::SearchDeps;
 use sr_chat::Message;
-use sr_chat::repo::{ChatRepository, MessageStore, Page};
-use sr_core::{ChannelId, GuildId, MessageId};
+use sr_chat::repo::{ChatRepository, MessageStore, Page, UserLookup};
+use sr_core::{ChannelId, GuildId, MessageId, UserId};
 use sr_db::jobs::{self, Job, NewJob};
 use sr_db::runner::{HandlerError, JobRunner};
 use sr_db::{DbResult, PgPool};
 use sr_events::{DomainEvent, FirehoseDedup};
-use sr_search::{MessageEvent, MessageIndex};
+use sr_search::{AuthorType, MessageEvent, MessageIndex};
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 
@@ -39,6 +40,21 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 pub const INDEX_MESSAGE_KIND: &str = "search.index_message";
 /// Job kind for the full rebuild.
 pub const REINDEX_KIND: &str = "search.reindex";
+
+/// Kind of the hourly removal of old finished job rows (one or more is written per message).
+pub const PURGE_JOBS_KIND: &str = "jobs.purge_succeeded";
+/// Reserved singleton id for [`PURGE_JOBS_KIND`].
+pub const PURGE_JOBS_JOB_ID: i64 = 2660;
+const PURGE_JOBS_INTERVAL: Duration = Duration::from_secs(3600);
+/// A succeeded job row is kept this long (the admin jobs page lists them).
+const SUCCEEDED_JOB_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// Rows removed per statement, and the most statements per run.
+const PURGE_JOBS_BATCH: i64 = 5000;
+const PURGE_JOBS_MAX_BATCHES: usize = 200;
+
+/// Held while index jobs are applied and around each page of a reindex, so a job cannot land between the
+/// rebuild reading a message and adding it: a delete would be undone, an edit overwritten with the old text.
+static INDEX_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Messages read per page during a reindex.
 const REINDEX_PAGE: usize = 1000;
@@ -367,10 +383,12 @@ impl Indexer {
     /// Apply several job payloads, in order, with one index commit (RDY-PERF-002: a commit and reader
     /// reload per message capped indexing at a few dozen messages per second).
     pub async fn handle_many(&self, payloads: &[IndexPayload]) -> Result<(), IndexError> {
+        let _writing = INDEX_WRITE.lock().await;
         let mut events = Vec::with_capacity(payloads.len());
         for &p in payloads {
             events.push(self.event_of(p).await?);
         }
+        self.mark_bot_authors(&mut events).await?;
         self.apply(events).await
     }
 
@@ -397,6 +415,38 @@ impl Indexer {
         })
     }
 
+    /// Set the author type of bot accounts (`authorType:bot`), with one account lookup for all of `events`.
+    async fn mark_bot_authors(&self, events: &mut [MessageEvent]) -> Result<(), IndexError> {
+        let authors: HashSet<UserId> = events
+            .iter()
+            .filter_map(|e| match e {
+                MessageEvent::Created(m) | MessageEvent::Updated(m) => Some(m.author_id),
+                _ => None,
+            })
+            .collect();
+        if authors.is_empty() {
+            return Ok(());
+        }
+        let authors: Vec<UserId> = authors.into_iter().collect();
+        let bots: HashSet<UserId> = self
+            .repo
+            .users(&authors)
+            .await
+            .map_err(|e| IndexError::Repo(e.to_string()))?
+            .into_iter()
+            .filter(|u| u.bot)
+            .map(|u| u.id)
+            .collect();
+        for e in events {
+            if let MessageEvent::Created(m) | MessageEvent::Updated(m) = e
+                && bots.contains(&m.author_id)
+            {
+                m.author_type = AuthorType::Bot;
+            }
+        }
+        Ok(())
+    }
+
     async fn apply(&self, events: Vec<MessageEvent>) -> Result<(), IndexError> {
         let index = self.index.clone();
         tokio::task::spawn_blocking(move || index.apply_batch(&events))
@@ -418,6 +468,7 @@ impl Indexer {
         for &channel in channels {
             let mut after: Option<MessageId> = None;
             loop {
+                let _writing = INDEX_WRITE.lock().await;
                 let page = self
                     .store
                     .fetch(
@@ -435,7 +486,8 @@ impl Indexer {
                     break;
                 };
                 let n = page.len();
-                let events = self.events_for_page(&page).await?;
+                let mut events = self.events_for_page(&page).await?;
+                self.mark_bot_authors(&mut events).await?;
                 total += n as u64;
                 self.add_bulk(events).await?;
                 if total - committed >= REINDEX_COMMIT_EVERY {
@@ -551,13 +603,51 @@ async fn reindex_handler(
     Ok(())
 }
 
+/// Delete old succeeded job rows in batches, then re-queue this singleton.
+async fn purge_jobs_handler(pool: PgPool, job: Job) -> Result<(), HandlerError> {
+    let mut removed = 0u64;
+    for _ in 0..PURGE_JOBS_MAX_BATCHES {
+        let n = jobs::purge_succeeded(&pool, SUCCEEDED_JOB_RETENTION, PURGE_JOBS_BATCH).await?;
+        removed += n;
+        if n < PURGE_JOBS_BATCH.unsigned_abs() {
+            break;
+        }
+    }
+    if removed > 0 {
+        tracing::info!(removed, "deleted old finished job rows");
+    }
+    jobs::reschedule_running(&pool, job.id, PURGE_JOBS_INTERVAL).await?;
+    Ok(())
+}
+
 /// Register both search job kinds on `runner`. Message jobs run one handler at a time (the index has a
 /// single writer); each takes the queued backlog with it, see [`INDEX_BATCH`].
+///
+/// Also registers and arms [`PURGE_JOBS_KIND`], since these jobs are what fills the table. Call from within
+/// a Tokio runtime.
 pub fn register(runner: JobRunner, pool: &PgPool, indexer: Arc<Indexer>) -> JobRunner {
     let for_messages = indexer.clone();
     let pool = pool.clone();
     let messages_pool = pool.clone();
+    let purge_pool = pool.clone();
+    let arm_pool = pool.clone();
+    tokio::spawn(async move {
+        let armed = jobs::schedule_singleton(
+            &arm_pool,
+            PURGE_JOBS_JOB_ID,
+            PURGE_JOBS_KIND,
+            &json!({}),
+            PURGE_JOBS_INTERVAL,
+        )
+        .await;
+        if let Err(e) = armed {
+            tracing::error!(error = %e, "could not schedule the finished-job purge");
+        }
+    });
     runner
+        .register(PURGE_JOBS_KIND, 1, move |job| {
+            Box::pin(purge_jobs_handler(purge_pool.clone(), job))
+        })
         .register(INDEX_MESSAGE_KIND, 1, move |job| {
             Box::pin(index_handler(
                 for_messages.clone(),
@@ -717,6 +807,7 @@ mod tests {
         channel: ChannelId,
         clock: Arc<ManualClock>,
         svc: sr_chat::ChatService<MemoryBackend>,
+        backend: MemoryBackend,
     }
 
     async fn world() -> World {
@@ -757,6 +848,7 @@ mod tests {
             channel,
             clock,
             svc,
+            backend,
         }
     }
 
@@ -850,6 +942,39 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    /// `authorType:bot` finds a bot account's messages, from a single job and from a reindex.
+    #[tokio::test]
+    async fn bot_authors_are_indexed_as_bots() {
+        let w = world().await;
+        w.backend.data().users.insert(
+            UserId::new(2),
+            sr_chat::repo::UserSummary {
+                id: UserId::new(2),
+                username: "helper".into(),
+                display_name: None,
+                avatar_key: None,
+                banner_key: None,
+                bot: true,
+                primary_guild: None,
+                patron: false,
+            },
+        );
+        let id = w.say("beep boop").await;
+        w.indexer
+            .handle(IndexPayload {
+                op: IndexOp::Upsert,
+                channel_id: w.channel.get(),
+                message_id: id.get(),
+                guild_id: 0,
+            })
+            .await
+            .unwrap();
+        assert_eq!(w.hits("beep authorType:bot"), 1);
+        assert_eq!(w.hits("beep authorType:user"), 0);
+        w.indexer.reindex(&[w.channel]).await.unwrap();
+        assert_eq!(w.hits("beep authorType:bot"), 1);
     }
 
     #[tokio::test]
