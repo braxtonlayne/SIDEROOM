@@ -31,6 +31,7 @@ import { ForwardedFrame } from './msg/Forwarded';
 import { InlineEdit } from './msg/InlineEdit';
 import { MessageLine, useHiddenKind } from './msg/lineText';
 import { PollView } from './msg/Poll';
+import { usePublishEntry } from './msg/usePublish';
 import { ReactionRow } from './msg/Reactions';
 import { REMIND_CHOICES } from './shell/savedMessages';
 import { Sticker } from './msg/Sticker';
@@ -305,6 +306,7 @@ function MessageItemImpl(props: MessageItemProps) {
 
   const developerMode = useDeveloperMode();
   const scrapbookEntry = useScrapbookMenuEntry(guildId, m.channelId, m.id, !!m.pending);
+  const publishEntry = usePublishEntry(m, isOwn, !!canManage);
   const menu = useMemo<MenuEntry[]>(() => {
     const entries: MenuEntry[] = [
       {
@@ -374,6 +376,7 @@ function MessageItemImpl(props: MessageItemProps) {
         })),
       });
     if (scrapbookEntry) entries.push(scrapbookEntry);
+    if (publishEntry) entries.push(publishEntry);
     if (canPinHere)
       entries.push({
         label: m.pinned ? t('lounge.messageItem.unpinMessage') : t('lounge.messageItem.pinMessage'),
@@ -427,6 +430,7 @@ function MessageItemImpl(props: MessageItemProps) {
     onOpenThread,
     reportEntry,
     scrapbookEntry,
+    publishEntry,
   ]);
 
   if (isSystemMessage(m)) {

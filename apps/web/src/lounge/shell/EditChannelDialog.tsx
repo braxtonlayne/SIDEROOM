@@ -1,4 +1,4 @@
-import { Button, Modal, Spinner } from '@sideroom/ui';
+import { Button, Modal, Notice, Spinner, Switch } from '@sideroom/ui';
 import { useNavigate } from '@tanstack/react-router';
 import { useCallback, useState } from 'react';
 import { useT } from '../../i18n';
@@ -8,6 +8,9 @@ import { FormContext, useResource, useViewer, type FormHandle } from '../../sett
 import { ChannelEditor } from '../../settings/server/sections/Channels';
 import { LoadError } from '../../settings/server/ui';
 import { useLoungeRoute } from '../nav';
+
+/** Channel flag of an announcement channel that publishes every new message (LNG-CHN-004). */
+const AUTO_PUBLISH = 1 << 24;
 
 /**
  * Edit Channel / Edit Category (LNG-CHN-017). The same editor Server Settings uses (overview, permission
@@ -31,6 +34,23 @@ export function EditChannelDialog({
   const channels = res.data ?? [];
   const channel = channels.find((c) => c.id === channelId);
   const categories = channels.filter((c) => c.type === 4);
+
+  const [publishBusy, setPublishBusy] = useState(false);
+  const [publishFailed, setPublishFailed] = useState(false);
+  const flags = (channel as (api.ChannelObject & { flags?: number }) | undefined)?.flags ?? 0;
+  const setAutoPublish = async (on: boolean) => {
+    setPublishBusy(true);
+    setPublishFailed(false);
+    const body: api.ChannelBody & { flags: number } = { flags: on ? AUTO_PUBLISH : 0 };
+    try {
+      await api.modifyChannel(channelId, body);
+      await res.reload();
+    } catch {
+      setPublishFailed(true);
+    } finally {
+      setPublishBusy(false);
+    }
+  };
 
   const onDeleted = useCallback(() => {
     const st = useStore.getState();
@@ -81,6 +101,19 @@ export function EditChannelDialog({
         </p>
       ) : (
         <FormContext.Provider value={setForm}>
+          {channel.type === 5 && (
+            <div className="ss-form">
+              {publishFailed && <Notice variant="danger">{t('p116e.autoPublish.failed')}</Notice>}
+              <Switch
+                label={t('p116e.autoPublish.label')}
+                description={t('p116e.autoPublish.hint')}
+                checked={(flags & AUTO_PUBLISH) !== 0}
+                // The editor reloads after the change, so unsaved edits must be saved first.
+                disabled={publishBusy || !!form?.dirty}
+                onChange={(e) => void setAutoPublish(e.target.checked)}
+              />
+            </div>
+          )}
           <ChannelEditor
             key={channel.id}
             guildId={guildId}
