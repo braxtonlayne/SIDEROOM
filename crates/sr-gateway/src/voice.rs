@@ -169,6 +169,9 @@ pub struct VoiceState {
     /// A moderator moved the member into a channel they cannot join themselves. A permission change does not
     /// throw them out of it; their own next join to another channel is checked as usual.
     pub moved_in: bool,
+    /// The session an accepted reconnect said it replaced. Should the answer be lost and that client identify yet
+    /// again, it still names that one, and is still the same client.
+    pub reconnected_from: Option<String>,
 }
 
 impl VoiceState {
@@ -807,6 +810,7 @@ impl Gateway {
         if let Some(h) = &held_state
             && h.session_id != s.id
             && inp.sr_prev_session.as_deref() != Some(h.session_id.as_str())
+            && (inp.sr_prev_session.is_none() || inp.sr_prev_session != h.reconnected_from)
         {
             return Err(JoinDenied::JoinedElsewhere);
         }
@@ -944,6 +948,13 @@ impl Gateway {
             video_quality: info.video_quality,
             joined_ms: cur.as_ref().map_or_else(unix_ms, |c| c.joined_ms),
             moved_in,
+            reconnected_from: if reconnect {
+                inp.sr_prev_session.clone()
+            } else {
+                cur.as_ref()
+                    .filter(|c| c.session_id == s.id)
+                    .and_then(|c| c.reconnected_from.clone())
+            },
         };
         if fresh_join {
             self.voice_server_update_check(&new)?;
@@ -1760,6 +1771,7 @@ mod tests {
             video_quality: 1,
             joined_ms: 0,
             moved_in: false,
+            reconnected_from: None,
         }
     }
 

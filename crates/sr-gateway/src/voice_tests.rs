@@ -67,6 +67,8 @@ struct Dir {
     removed_from_dm: Mutex<Vec<UserId>>,
     /// Server mute / deafen stored on the membership (D-1101).
     moderation: Mutex<HashMap<UserId, (bool, bool)>>,
+    /// The stored mute / deafen cannot be read.
+    moderation_down: Mutex<bool>,
     /// Members in a guild timeout.
     timed_out: Mutex<Vec<UserId>>,
 }
@@ -96,6 +98,7 @@ impl Dir {
             default_limits: Mutex::new(VoiceLimits::free()),
             removed_from_dm: Mutex::new(Vec::new()),
             moderation: Mutex::new(HashMap::new()),
+            moderation_down: Mutex::new(false),
             timed_out: Mutex::new(Vec::new()),
         }
     }
@@ -213,6 +216,9 @@ impl GuildDirectory for Dir {
     }
 
     async fn voice_moderation(&self, _guild: GuildId, user: UserId) -> Option<(bool, bool)> {
+        if *self.moderation_down.lock().unwrap() {
+            return None;
+        }
         Some(
             self.moderation
                 .lock()
@@ -1581,6 +1587,13 @@ async fn a_second_device_keeps_the_call_when_the_first_one_leaves_or_reconnects(
         e.gw.voice_state(u(MEMBER)).unwrap().session_id,
         phone_session
     );
+
+    // Had that answer been lost, the same client would identify again and still name the old session.
+    let mut again = client(&e, MEMBER).await;
+    again
+        .send(reconnect_frame(Some(1), LOBBY, Some(&phone_session)))
+        .await;
+    again.event("VOICE_SERVER_UPDATE").await;
 }
 
 #[tokio::test]
@@ -1663,4 +1676,14 @@ async fn someone_who_connects_during_a_call_is_told_who_is_in_it() {
         }
     }
     assert!(saw_caller);
+}
+
+#[tokio::test]
+async fn a_join_is_refused_while_the_stored_mute_cannot_be_read() {
+    let e = env();
+    *e.dir.moderation_down.lock().unwrap() = true;
+    let mut a = client(&e, MEMBER).await;
+    a.voice(1, Some(LOBBY.get()), false, false).await;
+    assert_eq!(a.event("SR_VOICE_ERROR").await["code"], "voice_unavailable");
+    assert!(e.gw.voice_state(u(MEMBER)).is_none());
 }

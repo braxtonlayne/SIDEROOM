@@ -297,6 +297,9 @@ export class RtcVoiceEngine implements VoiceEngine {
   private offerPending = false;
   /** Our own offer must be (re)sent once the line is free / the socket is back. */
   private reoffer: { restart: boolean } | null = null;
+  /** Whether the outstanding offer restarts ICE, and the socket (`wsGen`) it went out on. */
+  private pendingRestart = false;
+  private offerGen = 0;
   private chain: Promise<void> = Promise.resolve();
   private offLevel: (() => void) | null = null;
   private offLost: (() => void) | null = null;
@@ -479,8 +482,7 @@ export class RtcVoiceEngine implements VoiceEngine {
         this.socketRetries = 0;
         this.startHeartbeat(d.heartbeat_interval || 13_750);
         this.applyParticipants(d);
-        if (this.reoffer) this.enqueue(() => this.negotiate(this.reoffer?.restart ?? false));
-        else if (this.pc?.connectionState === 'connected') this.setStatus('connected');
+        this.enqueue(() => this.resumeOffer());
         break;
       }
       case VoiceOp.HEARTBEAT_ACK:
@@ -622,6 +624,22 @@ export class RtcVoiceEngine implements VoiceEngine {
     });
   }
 
+  /**
+   * The socket is back. An offer sent on the old one may never have arrived, and its answer cannot reach this
+   * one: left pending it would block every later offer of the call (VOICE-4). Take it back and offer again.
+   */
+  private async resumeOffer(): Promise<void> {
+    const pc = this.pc;
+    if (pc && this.offerPending && this.offerGen !== this.wsGen) {
+      this.offerPending = false;
+      this.reoffer = { restart: this.pendingRestart || (this.reoffer?.restart ?? false) };
+      if (pc.signalingState === 'have-local-offer')
+        await pc.setLocalDescription({ type: 'rollback' });
+    }
+    if (this.reoffer) await this.negotiate(this.reoffer.restart);
+    else if (this.pc?.connectionState === 'connected') this.setStatus('connected');
+  }
+
   private async negotiate(restart: boolean): Promise<void> {
     if (!this.params) return;
     if (!this.pc) this.pc = this.buildPeer();
@@ -633,6 +651,7 @@ export class RtcVoiceEngine implements VoiceEngine {
     }
     this.reoffer = null;
     this.offerPending = true;
+    this.pendingRestart = restart;
     const offer = await pc.createOffer(restart ? { iceRestart: true } : undefined);
     // Opus DTX / FEC / mono go into the local description too, so what we sent is what we run.
     // The music line (when one is attached) gets its own stereo Opus payload type and profile; every other audio
@@ -656,6 +675,7 @@ export class RtcVoiceEngine implements VoiceEngine {
       this.reoffer = { restart };
       await pc.setLocalDescription({ type: 'rollback' });
     } else {
+      this.offerGen = this.wsGen;
       this.announceOutgoing();
       if (this.hints) this.sendHints(this.hints);
     }
