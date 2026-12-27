@@ -1497,3 +1497,68 @@ async fn one_attachment_is_removed_from_a_case() {
     );
     assert!(env.storage.head(&key2).await.is_err());
 }
+
+/// D-1108: a temporary voice room in a private category is private, with and without a creator.
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn a_temporary_room_in_a_private_category_is_private() {
+    use sr_core::Snowflake;
+    use sr_core::permissions::{Overwrite, OverwriteKind, Permissions};
+    let f = fx().await;
+    let everyone = i64::try_from(f.guild.get()).unwrap();
+    let category = f
+        .guilds
+        .create_channel(
+            f.owner,
+            f.guild,
+            sr_chat::channel_rules::NewChannel::new(sr_chat::ChannelType::Category, "Private"),
+            vec![Overwrite {
+                id: Snowflake::new(f.guild.get()),
+                kind: OverwriteKind::Role,
+                allow: Permissions::empty(),
+                deny: Permissions::VIEW_CHANNEL,
+            }],
+        )
+        .await
+        .unwrap()
+        .channel
+        .id;
+    let view = i64::try_from(Permissions::VIEW_CHANNEL.bits()).unwrap();
+    for creator in [Some(UserId::new(5)), None] {
+        let room = f
+            .actions
+            .create_voice_channel(f.guild, "room", Some(category), 0, creator)
+            .await
+            .unwrap();
+        let deny: Option<i64> = sqlx::query_scalar(
+            "SELECT deny FROM permission_overwrites WHERE channel_id = $1 AND target_id = $2",
+        )
+        .bind(i64::try_from(room.get()).unwrap())
+        .bind(everyone)
+        .fetch_optional(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(deny.map(|d| d & view), Some(view), "creator {creator:?}");
+        let own: Option<i64> = sqlx::query_scalar(
+            "SELECT allow FROM permission_overwrites WHERE channel_id = $1 AND target_id = 5",
+        )
+        .bind(i64::try_from(room.get()).unwrap())
+        .fetch_optional(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(own.map(|a| a & view), creator.map(|_| view));
+    }
+    // A category that cannot be read makes no room.
+    assert!(
+        f.actions
+            .create_voice_channel(
+                f.guild,
+                "room",
+                Some(ChannelId::new(1)),
+                0,
+                Some(UserId::new(5)),
+            )
+            .await
+            .is_err()
+    );
+}
