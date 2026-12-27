@@ -8,6 +8,7 @@
 // keeps the loop from echoing: applying a state never sends a command.
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { ApiError } from '../api/client';
+import { LIVE_MEDIA_PREFIX } from '../cinema/player/model';
 import { AGE_CONFIRMATION_REQUIRED } from '../lib/ageGate';
 import type { PartyApi } from './api';
 import {
@@ -50,8 +51,11 @@ export interface SyncPlayer {
 export interface ControllerDeps {
   api: PartyApi;
   player: SyncPlayer;
-  /** Open the party's media in the player (idempotent for the media that is already open). */
-  load(media: PartyMedia, startMs: number, autoplay: boolean): Promise<void>;
+  /**
+   * Open the party's media in the player (idempotent for the media that is already open). `wanted` turns false
+   * when the viewer has left or started something else meanwhile: the player must then be left alone.
+   */
+  load(media: PartyMedia, startMs: number, autoplay: boolean, wanted: () => boolean): Promise<void>;
   /** Local clock in ms. */
   now(): number;
   /** The signed-in account's id. */
@@ -63,7 +67,24 @@ export interface ControllerDeps {
 }
 
 /** `media`: the party is fine but its title's video could not be loaded (`notReady`: the file is missing). */
-export type PartyErrorKind = 'age' | 'gone' | 'removed' | 'ended' | 'media' | 'notReady' | 'other';
+export type PartyErrorKind =
+  | 'age'
+  | 'gone'
+  | 'removed'
+  | 'ended'
+  /** The viewer started something else (D-1075). */
+  | 'left'
+  | 'media'
+  | 'notReady'
+  | 'other';
+
+/** The fields of a player item that say whether it is the party's. */
+export interface PlayingItem {
+  title_id: string;
+  episode_id: string | null;
+  trailer?: boolean;
+  live?: unknown;
+}
 
 export interface Reaction {
   id: number;
@@ -217,6 +238,37 @@ export class PartyController {
     this.store.setState(initial(), true);
   }
 
+  /** Whether `item` in the Cinema player is what the party plays. */
+  isPartyItem(item: PlayingItem): boolean {
+    const m = this.state.party?.media;
+    if (!m || item.trailer || m.kind === 'embed' || m.kind === 'direct') return false;
+    if (m.live) return !!item.live && item.title_id === `${LIVE_MEDIA_PREFIX}${m.title_id}`;
+    return (
+      !item.live &&
+      item.title_id === m.title_id &&
+      item.episode_id === (m.episode_id !== '0' ? m.episode_id : null)
+    );
+  }
+
+  /**
+   * D-1075: the viewer started something else, so leave the party. Unlike `close()` the player is not touched:
+   * it belongs to the new item now. Returns the id of the party left.
+   */
+  detach(): string | null {
+    const { status, party } = this.state;
+    if (status !== 'active' && status !== 'opening') return null;
+    this.teardown();
+    this.token++;
+    if (!party) {
+      this.store.setState(initial(), true);
+      return null;
+    }
+    void this.deps.api.leave(party.id).catch(() => undefined);
+    // The party (with its invite code) is kept so that Rejoin can open it again.
+    this.set({ status: 'ended', error: { kind: 'left', message: '' } });
+    return party.id;
+  }
+
   private teardown() {
     for (const u of this.unsubs.splice(0)) u();
     if (this.tickTimer) clearInterval(this.tickTimer);
@@ -263,8 +315,10 @@ export class PartyController {
         this.finish('removed', 'You are no longer in this watch party.');
         return;
       }
-      // A lost gateway event is repaired here.
-      this.receive(r.playback, 'heartbeat');
+      // A lost gateway event is repaired here. The beat carries no media, so a version that jumped means the
+      // whole party has to be read again: the title may have changed with it.
+      if (r.playback.version <= this.state.appliedVersion) return;
+      if (!(await this.refetch(party.id))) this.receive(r.playback, 'heartbeat');
     } catch {
       /* the next beat tries again */
     }
@@ -306,13 +360,15 @@ export class PartyController {
     this.set({ status: 'ended', error: { kind, message } });
   }
 
-  /** The `you` of a gateway party object, from what the last REST read said plus what the event shows. */
-  private async refreshYou(party: Party) {
+  /** Read the party again and take over what it says (title, playback, `you`). False when that failed. */
+  private async refetch(id: string): Promise<boolean> {
+    const token = this.token;
     try {
-      const fresh = await this.deps.api.get(party.id);
-      if (this.state.party?.id === fresh.id) this.absorb(fresh);
+      const fresh = await this.deps.api.get(id);
+      if (token === this.token && this.state.party?.id === fresh.id) this.absorb(fresh);
+      return true;
     } catch {
-      /* keep what we have */
+      return false; // keep what we have
     }
   }
 
@@ -324,6 +380,10 @@ export class PartyController {
         const id = this.state.party?.id;
         if (!id) return;
         switch (event) {
+          // A gateway session that could not resume lost whatever was sent meanwhile.
+          case 'READY':
+            void this.refetch(id);
+            break;
           case 'WATCH_PARTY_UPDATE':
             this.onUpdate(data as PartyUpdateEvent);
             break;
@@ -386,7 +446,7 @@ export class PartyController {
       next.settings.shared_control !== cur.settings.shared_control ||
       next.settings.queue_policy !== cur.settings.queue_policy;
     this.absorb({ ...next, you: cur.you });
-    if (rolesChanged) void this.refreshYou(next);
+    if (rolesChanged) void this.refetch(next.id);
     // Participants who stopped being stalled are no longer waited for.
     this.set({ waitingFor: next.participants.filter((p) => p.buffering).map(nameOf) });
   }
@@ -436,9 +496,11 @@ export class PartyController {
     const startMs = expectedPositionMs(pb, this.serverNow());
     const autoplay = pb.playing && !pb.auto_paused;
     this.loading = true;
+    const token = this.token;
     try {
-      await this.deps.load(media, startMs, autoplay);
+      await this.deps.load(media, startMs, autoplay, () => token === this.token);
     } catch (e) {
+      if (token !== this.token) return;
       // The party itself answered; only its picture failed. Say so on the stage instead of leaving it black.
       const err = classify(e);
       this.set({
@@ -453,6 +515,7 @@ export class PartyController {
     } finally {
       this.loading = false;
     }
+    if (token !== this.token) return;
     const k = this.state.error?.kind;
     if (k === 'media' || k === 'notReady') this.set({ error: null });
     if (first) this.set({ needsGesture: false });
@@ -481,6 +544,13 @@ export class PartyController {
     const p = this.deps.player;
     const expected = expectedPositionMs(pb, this.serverNow());
     this.nudging = false;
+    if (pb.live) {
+      // A live party has no position: everybody follows their own live edge, so never seek or change speed.
+      this.set({ driftMs: 0 });
+      if (!pb.playing || pb.auto_paused) p.pause();
+      else if (p.paused()) this.set({ needsGesture: !(await p.play()) });
+      return;
+    }
     if (pb.playing && !pb.auto_paused) {
       const drift = p.positionMs() - expected;
       const wasPaused = p.paused();
@@ -581,8 +651,16 @@ export class PartyController {
     } else if (e === 'ended') {
       const key = this.mediaKey(party.media);
       if (this.endedSentFor === key) return;
+      // With no known length the server takes this only from someone who controls playback, and only about
+      // the version they saw.
+      const unmeasured = !party.playback.live && party.playback.duration_ms == null;
+      if (unmeasured && !party.you?.can_control) return;
       this.endedSentFor = key;
-      void this.send({ action: 'ended' });
+      void this.send(
+        unmeasured
+          ? { action: 'ended', expected_version: this.state.appliedVersion }
+          : { action: 'ended' },
+      );
     }
   }
 
@@ -599,6 +677,8 @@ export class PartyController {
       if (e instanceof ApiError && e.status === 409) {
         const pb = (e.body as { playback?: Playback } | null)?.playback;
         if (pb) this.receive(pb, 'conflict');
+        // Somebody else's report got there first; the viewer did nothing that needs saying.
+        if (c.action === 'ended') return;
         this.set({ notice: 'The playback just changed, so your action was not applied.' });
       } else if (e instanceof ApiError && e.status === 403) {
         this.set({ notice: 'You cannot control playback in this party.' });

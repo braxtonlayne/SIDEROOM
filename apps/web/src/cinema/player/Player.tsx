@@ -5,6 +5,7 @@ import { Button, EmptyState, Icon, Spinner } from '@sideroom/ui';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n';
 import { Controls } from './Controls';
+import { canFullscreen, toggleFullscreen } from './device';
 import { PlayGlyph } from './icons';
 import {
   STILL_WATCHING_AFTER,
@@ -17,6 +18,7 @@ import {
 } from './model';
 import { Feedback, NextCard, ResumePrompt, SkipButton, StillWatching } from './Overlays';
 import { playerSession, usePlayer } from './session';
+import { LeftNotice } from '../../watchparty/LeftNotice';
 import './player.css';
 
 const CHROME_HIDE_MS = 3000;
@@ -91,11 +93,11 @@ export function PlayerView({ resumeAt, onResumeHandled, navigate, onExit }: Play
   /* ------------------------------------------------------ full screen */
   const fullscreenTarget = () =>
     (rootRef.current?.closest('[data-theme]') as HTMLElement | null) ?? rootRef.current;
-  const canFullscreen = typeof document !== 'undefined' && !!document.fullscreenEnabled;
-  const toggleFullscreen = useCallback(() => {
-    if (document.fullscreenElement) void document.exitFullscreen();
-    else void fullscreenTarget()?.requestFullscreen?.();
-  }, []);
+  const fullscreenable = canFullscreen();
+  const onFullscreenToggle = useCallback(
+    () => toggleFullscreen(fullscreenTarget(), s.element()),
+    [s],
+  );
   useEffect(() => {
     const on = () => setFullscreen(!!document.fullscreenElement);
     document.addEventListener('fullscreenchange', on);
@@ -168,7 +170,7 @@ export function PlayerView({ resumeAt, onResumeHandled, navigate, onExit }: Play
           s.toggleMute();
           break;
         case 'fullscreen':
-          toggleFullscreen();
+          onFullscreenToggle();
           break;
         case 'captions':
           s.toggleCaptions();
@@ -178,7 +180,7 @@ export function PlayerView({ resumeAt, onResumeHandled, navigate, onExit }: Play
           break;
       }
     },
-    [s, toggleFullscreen],
+    [s, onFullscreenToggle],
   );
 
   useEffect(() => {
@@ -233,7 +235,7 @@ export function PlayerView({ resumeAt, onResumeHandled, navigate, onExit }: Play
           if (e.target instanceof HTMLVideoElement) s.toggle();
         }}
         onDoubleClick={(e) => {
-          if (e.target instanceof HTMLVideoElement) toggleFullscreen();
+          if (e.target instanceof HTMLVideoElement) onFullscreenToggle();
         }}
       />
 
@@ -340,15 +342,16 @@ export function PlayerView({ resumeAt, onResumeHandled, navigate, onExit }: Play
             />
           )}
 
+          <LeftNotice />
           <Feedback feedback={feedback} />
 
           {status !== 'error' && (
             <Controls
               fullscreen={fullscreen}
-              canFullscreen={canFullscreen}
+              canFullscreen={fullscreenable}
               canPip={canPip}
               canRemote={canRemote}
-              onFullscreen={toggleFullscreen}
+              onFullscreen={onFullscreenToggle}
               onPip={togglePip}
               onRemote={remote}
               onNext={() => goNext(false)}

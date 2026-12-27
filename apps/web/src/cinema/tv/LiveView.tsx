@@ -6,8 +6,10 @@ import { Button, EmptyState, Icon, Spinner } from '@sideroom/ui';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useT } from '../../i18n';
+import { canFullscreen, toggleFullscreen, volumeAdjustable } from '../player/device';
 import { formatClock } from '../player/model';
 import { PauseGlyph, PlayGlyph, VolumeGlyph, Fullscreen, ExitFullscreen } from '../player/icons';
+import { LeftNotice } from '../../watchparty/LeftNotice';
 import { Feedback } from '../player/Overlays';
 import { playerSession, usePlayer } from '../player/session';
 import { getChannelNow, getGuide, tvKeys } from './api';
@@ -211,19 +213,21 @@ export function LiveView({
   const showStatic = prefs.tuningStatic && (flash || (tuning && !first.current));
 
   /* ---- full screen ---- */
-  const toggleFullscreen = useCallback(() => {
-    if (document.fullscreenElement) void document.exitFullscreen();
-    else
-      void (
-        (rootRef.current?.closest('[data-theme]') as HTMLElement | null) ?? rootRef.current
-      )?.requestFullscreen?.();
-  }, []);
+  const onFullscreenToggle = useCallback(
+    () =>
+      toggleFullscreen(
+        (rootRef.current?.closest('[data-theme]') as HTMLElement | null) ?? rootRef.current,
+        s.element(),
+      ),
+    [s],
+  );
   useEffect(() => {
     const on = () => setFullscreen(!!document.fullscreenElement);
     document.addEventListener('fullscreenchange', on);
     return () => document.removeEventListener('fullscreenchange', on);
   }, []);
-  const canFullscreen = typeof document !== 'undefined' && !!document.fullscreenEnabled;
+  const fullscreenable = canFullscreen();
+  const [adjustableVolume] = useState(volumeAdjustable);
 
   /* ---- live edge ---- */
   const dvr = hasDvr(win);
@@ -317,7 +321,7 @@ export function LiveView({
           break;
         case 'f':
         case 'F':
-          toggleFullscreen();
+          onFullscreenToggle();
           break;
         case 'l':
         case 'L':
@@ -349,7 +353,7 @@ export function LiveView({
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [s, step, toggleFullscreen, goLive, poke, settingsOpen, guideOpen]);
+  }, [s, step, onFullscreenToggle, goLive, poke, settingsOpen, guideOpen]);
 
   const leave = () => {
     if (document.fullscreenElement) void document.exitFullscreen();
@@ -392,7 +396,7 @@ export function LiveView({
           if (e.target instanceof HTMLVideoElement) s.toggle();
         }}
         onDoubleClick={(e) => {
-          if (e.target instanceof HTMLVideoElement) toggleFullscreen();
+          if (e.target instanceof HTMLVideoElement) onFullscreenToggle();
         }}
       />
       {prefs.crt && <div className="ltv-crt" aria-hidden="true" />}
@@ -473,6 +477,7 @@ export function LiveView({
           )}
         </div>
       )}
+      <LeftNotice />
       <Feedback feedback={feedback} />
 
       {guideOpen && (
@@ -524,15 +529,17 @@ export function LiveView({
             >
               <VolumeGlyph muted={muted || volume === 0} level={volume} />
             </button>
-            <input
-              type="range"
-              className="ltv-volume"
-              aria-label={tr('cinema.liveView.volume')}
-              min={0}
-              max={100}
-              value={volPct}
-              onChange={(e) => s.setVolume(Number(e.target.value) / 100, false)}
-            />
+            {adjustableVolume && (
+              <input
+                type="range"
+                className="ltv-volume"
+                aria-label={tr('cinema.liveView.volume')}
+                min={0}
+                max={100}
+                value={volPct}
+                onChange={(e) => s.setVolume(Number(e.target.value) / 100, false)}
+              />
+            )}
             {live ? (
               <span className="ltv-live" data-testid="live-badge">
                 <span aria-hidden="true">●</span> {tr('cinema.liveView.live')}
@@ -587,7 +594,7 @@ export function LiveView({
             >
               <Icon name="settings" size={20} />
             </button>
-            {canFullscreen && (
+            {fullscreenable && (
               <button
                 type="button"
                 className="cpl-btn"
@@ -596,7 +603,7 @@ export function LiveView({
                     ? tr('cinema.liveView.exitFullscreen')
                     : tr('cinema.liveView.fullscreen')
                 }
-                onClick={toggleFullscreen}
+                onClick={onFullscreenToggle}
               >
                 {fullscreen ? <ExitFullscreen /> : <Fullscreen />}
               </button>

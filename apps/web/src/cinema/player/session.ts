@@ -121,6 +121,8 @@ export interface StartOptions {
   startAt?: number;
   /** Begin playing (when the browser allows it without a gesture). */
   autoplay?: boolean;
+  /** The watch party opened this item itself, so starting it is not the viewer starting something else. */
+  party?: boolean;
 }
 
 const FEEDBACK_MS = 900;
@@ -146,6 +148,7 @@ export class PlayerSession {
   private pageHooks = false;
   private autoNext = false;
   private audioDefaultDone = false;
+  private startHooks = new Set<(info: PlaybackInfo, opts: StartOptions) => void>();
 
   constructor(private readonly deps: SessionDeps) {
     this.prefs = loadPrefs();
@@ -223,15 +226,35 @@ export class PlayerSession {
 
   /* ----------------------------------------------------------- loading */
 
-  matches(titleId: string, episodeId: string | null) {
+  /**
+   * Whether the running item is the one asked for: same title and episode, a trailer only when a trailer is
+   * wanted, and the same version when the request names one.
+   */
+  matches(
+    titleId: string,
+    episodeId: string | null,
+    want: { trailer?: boolean; variantId?: string | null } = {},
+  ) {
     const i = this.state.info;
     return (
-      !!i && this.state.status !== 'idle' && i.title_id === titleId && i.episode_id === episodeId
+      !!i &&
+      this.state.status !== 'idle' &&
+      i.title_id === titleId &&
+      i.episode_id === episodeId &&
+      !!i.trailer === !!want.trailer &&
+      (!want.variantId || i.variant_id === want.variantId)
     );
+  }
+
+  /** Told before an item replaces the current one, while the old one is still loaded. */
+  onStart(fn: (info: PlaybackInfo, opts: StartOptions) => void): () => void {
+    this.startHooks.add(fn);
+    return () => void this.startHooks.delete(fn);
   }
 
   async start(info: PlaybackInfo, opts: StartOptions = {}): Promise<void> {
     const video = this.element();
+    for (const fn of [...this.startHooks]) fn(info, opts);
     setMiniPlayerActive(true);
     this.flush('close'); // the item being replaced keeps its position
     this.stopInternals(true);
@@ -515,7 +538,11 @@ export class PlayerSession {
       case 'error':
         if (e.kind === 'auth') void this.refreshNow(true);
         else if (e.fatal && e.kind !== 'network')
-          this.set({ status: 'error', error: 'Playback stopped because of a media error.' });
+          this.set({
+            status: 'error',
+            error: 'Playback stopped because of a media error.',
+            waiting: false,
+          });
         break;
     }
   }

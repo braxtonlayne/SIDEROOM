@@ -3,11 +3,15 @@
 // and full screen are always the viewer's own.
 import { Icon, NativeSelect } from '@sideroom/ui';
 import { useEffect, useState } from 'react';
+import { useStore } from 'zustand';
 import { useT } from '../i18n';
+import { volumeAdjustable } from '../cinema/player/device';
 import { formatClock } from '../cinema/player/model';
 import { playerSession, usePlayer } from '../cinema/player/session';
+import { externalHost } from './externalHost';
 import { partyController, useParty } from './runtime';
 import { clock } from './sync';
+import { TrackMenu } from './TrackMenu';
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 export const EMOJI = ['\u{1f37f}', '\u{1f602}', '\u{1f62e}', '❤️', '\u{1f44f}'];
@@ -25,11 +29,23 @@ export function ControlBar({ onFullscreen, canFullscreen, onShare }: ControlBarP
   const s = playerSession();
   const party = useParty((x) => x.party);
   const me = useParty((x) => x.party?.you);
-  const volume = usePlayer((x) => x.volume);
-  const muted = usePlayer((x) => x.muted);
-  const subtitleId = usePlayer((x) => x.subtitleId);
-  const tracks = usePlayer((x) => x.info?.subtitle_tracks.length ?? 0);
-  const t = usePlayer((x) => x.currentTime);
+  const cinemaVolume = usePlayer((x) => x.volume);
+  const cinemaMuted = usePlayer((x) => x.muted);
+  const cinemaTime = usePlayer((x) => x.currentTime);
+  // A link outside the catalog plays on its own stage, not in the Cinema session: time and sound live there.
+  const external = party?.media?.kind === 'embed' || party?.media?.kind === 'direct';
+  const host = externalHost();
+  const externalVolume = useStore(host.store, (x) => x.volume);
+  const externalMuted = useStore(host.store, (x) => x.muted);
+  const [externalMs, setExternalMs] = useState(0);
+  const [adjustableVolume] = useState(volumeAdjustable);
+  useEffect(() => {
+    if (!external) return;
+    const read = () => setExternalMs(host.player.positionMs());
+    read();
+    const id = setInterval(read, 500);
+    return () => clearInterval(id);
+  }, [external, host]);
   const [scrub, setScrub] = useState<number | null>(null);
   const [cooling, setCooling] = useState(false);
 
@@ -47,7 +63,9 @@ export function ControlBar({ onFullscreen, canFullscreen, onShare }: ControlBarP
   const durMs = pb.duration_ms ?? 0;
   // A link outside the catalog has no known length: the time shows alone and the ±10 s buttons seek.
   const noLength = !live && durMs === 0;
-  const posMs = scrub ?? t * 1000;
+  const posMs = scrub ?? (external ? externalMs : cinemaTime * 1000);
+  const volume = external ? externalVolume : cinemaVolume;
+  const muted = external ? externalMuted : cinemaMuted;
   const why = can ? undefined : tr('watchparty.controls.hostOnly');
 
   return (
@@ -195,29 +213,26 @@ export function ControlBar({ onFullscreen, canFullscreen, onShare }: ControlBarP
           muted || volume === 0 ? tr('watchparty.controls.unmute') : tr('watchparty.controls.mute')
         }
         aria-pressed={muted}
-        onClick={() => s.toggleMute()}
+        onClick={() => (external ? host.toggleMute() : s.toggleMute())}
       >
         <Icon name="volume" size={20} />
       </button>
-      <input
-        className="wp-vol"
-        type="range"
-        aria-label={tr('watchparty.controls.volume')}
-        min={0}
-        max={100}
-        value={Math.round((muted ? 0 : volume) * 100)}
-        onChange={(e) => s.setVolume(Number(e.target.value) / 100, false)}
-      />
-      {tracks > 0 && (
-        <button
-          type="button"
-          className="wp-btn wp-btn-text"
-          aria-pressed={subtitleId !== null}
-          onClick={() => s.toggleCaptions()}
-        >
-          {tr('watchparty.controls.captions')}
-        </button>
+      {adjustableVolume && (
+        <input
+          className="wp-vol"
+          type="range"
+          aria-label={tr('watchparty.controls.volume')}
+          min={0}
+          max={100}
+          value={Math.round((muted ? 0 : volume) * 100)}
+          onChange={(e) => {
+            const v = Number(e.target.value) / 100;
+            if (external) host.setVolume(v);
+            else s.setVolume(v, false);
+          }}
+        />
       )}
+      {!external && <TrackMenu />}
       <button
         type="button"
         className="wp-btn"

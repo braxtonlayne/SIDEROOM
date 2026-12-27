@@ -386,3 +386,16 @@ describe('auto-played chain', () => {
     expect(session.state.autoplayedCount).toBe(0);
   });
 });
+
+describe('the item already running', () => {
+  it('is not reused for a trailer or for another version of the film', async () => {
+    const { session, info } = await started({ variant_id: 'v1' });
+    const { title_id: t, episode_id: e } = info;
+    expect(session.matches(t, e)).toBe(true);
+    expect(session.matches(t, e, { variantId: 'v1' })).toBe(true);
+    expect(session.matches(t, e, { variantId: 'v2' })).toBe(false);
+    expect(session.matches(t, e, { trailer: true })).toBe(false);
+    await session.start(makeInfo({ trailer: true }), {});
+    expect(session.matches(t, e)).toBe(false);
+  });
+});

@@ -223,7 +223,9 @@ export async function createHlsEngine(
       hls.recoverMediaError();
       return;
     }
-    if (data.type === ErrorTypes.NETWORK_ERROR) {
+    // A master playlist that never loaded leaves nothing for `startLoad` to resume: say so instead of
+    // spinning for ever.
+    if (data.type === ErrorTypes.NETWORK_ERROR && !String(data.details).startsWith('manifest')) {
       bus.emit({ type: 'error', fatal: true, kind: 'network', status });
       hls.startLoad();
       return;
