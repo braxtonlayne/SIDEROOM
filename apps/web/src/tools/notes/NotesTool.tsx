@@ -193,6 +193,8 @@ function Editor({ state, store }: { state: NotesState; store: NotesStore }) {
   /** The conflict copy the editor was last moved to, to say why. */
   const [movedTo, setMovedTo] = useState<string | null>(null);
   const [lockConfirm, setLockConfirm] = useState(false);
+  /** Locking was refused because some text is not saved; the member may still lock and lose it. */
+  const [lockRefused, setLockRefused] = useState(false);
 
   const current = state.notes.find((n) => n.id === selected) ?? null;
   const held = current ? unsent.current.get(current.id) : undefined;
@@ -206,13 +208,14 @@ function Editor({ state, store }: { state: NotesState; store: NotesStore }) {
     async (id: string) => {
       stopTimer();
       const entry = unsent.current.get(id);
-      if (!entry) return;
+      if (!entry) return true;
       const ok = await store.save(id, entry.text, entry.version);
       // Newer text typed meanwhile is a new entry with its own save.
-      if (unsent.current.get(id) !== entry) return;
+      if (unsent.current.get(id) !== entry) return ok;
       if (ok) unsent.current.delete(id);
       else entry.failed = true;
       repaint();
+      return ok;
     },
     [store, stopTimer, repaint],
   );
@@ -255,6 +258,16 @@ function Editor({ state, store }: { state: NotesState; store: NotesStore }) {
     if (waiting) void store.save(current.id, waiting.text, waiting.version);
     setDraft(current.text);
   }, [current, store, flush, stopTimer]);
+
+  // Locking asks for the text still waiting here.
+  useEffect(
+    () =>
+      store.hold(() => {
+        const ids = [...unsent.current.keys()];
+        return ids.length ? Promise.all(ids.map(flush)) : null;
+      }),
+    [store, flush],
+  );
 
   // Send what is still waiting when the editor goes away.
   useEffect(() => {
@@ -390,13 +403,25 @@ function Editor({ state, store }: { state: NotesState; store: NotesStore }) {
               type="button"
               className="ud-btn"
               onClick={() =>
-                // Waiting text is sent first: locking forgets the key it needs.
-                void Promise.all([...unsent.current.keys()].map(flush)).then(() => store.lock())
+                // Sends what is waiting first, and stays unlocked when some of it cannot be saved.
+                void store.lockIfSaved().then((locked) => setLockRefused(!locked))
               }
             >
               {t('tools.notes.lockConfirm')}
             </button>
-            <button type="button" className="ud-btn" onClick={() => setLockConfirm(false)}>
+            {lockRefused ? (
+              <button type="button" className="ud-btn" onClick={() => void store.lock()}>
+                {t('p116n.notes.lockAnyway')}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="ud-btn"
+              onClick={() => {
+                setLockConfirm(false);
+                setLockRefused(false);
+              }}
+            >
               {t('tools.notes.cancel')}
             </button>
           </>
@@ -407,6 +432,11 @@ function Editor({ state, store }: { state: NotesState; store: NotesStore }) {
         )}
       </div>
       {lockConfirm ? <p className="ud-warn">{t('tools.notes.lockBody')}</p> : null}
+      {lockRefused ? (
+        <p className="ud-warn" role="alert">
+          {t('p116n.notes.unsaved')}
+        </p>
+      ) : null}
       <p className="ud-muted">{t('tools.notes.lostKey')}</p>
     </>
   );

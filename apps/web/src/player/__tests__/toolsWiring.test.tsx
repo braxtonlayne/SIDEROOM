@@ -41,6 +41,7 @@ function fakeNotes(initial: Partial<NotesState>) {
     return id;
   });
   const store = {
+    hold: () => () => undefined,
     getState: () => state,
     subscribe: (f: () => void) => {
       subs.add(f);

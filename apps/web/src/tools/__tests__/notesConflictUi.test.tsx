@@ -26,6 +26,7 @@ function fakeNotes(notes: Note[]) {
   const subs = new Set<() => void>();
   const save = vi.fn(async () => true);
   const store = {
+    hold: () => () => undefined,
     getState: () => state,
     subscribe: (f: () => void) => {
       subs.add(f);

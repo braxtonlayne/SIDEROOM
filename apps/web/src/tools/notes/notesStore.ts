@@ -95,7 +95,17 @@ export interface NotesStore {
   startOver(): Promise<void>;
   /** The recovery file the member keeps: the notes key wrapped with their passphrase. Never contains plaintext. */
   exportFile(): string | null;
-  /** Forget the key in this browser (sign-out on a shared computer). The notes stay on the server. */
+  /**
+   * A surface that holds text before saving it registers here. `send` hands that text to `save` at once and
+   * returns the save, or returns `null` when it holds nothing. Returns the unregister function.
+   */
+  hold(send: () => Promise<unknown> | null): () => void;
+  /**
+   * Send everything still unsent, then forget the key. Resolves `false`, still unlocked, when some text could
+   * not be saved: locking would lose it.
+   */
+  lockIfSaved(): Promise<boolean>;
+  /** Forget the key in this browser, unsent text or not (sign-out). The notes stay on the server. */
   lock(): Promise<void>;
 }
 
@@ -128,6 +138,15 @@ export function createNotesStore(deps: NotesDeps): NotesStore {
   // of a replaced version and the text last put into it.
   const latest = new Map<string, string>();
   const copies = new Map<string, { id: string; text: string }>();
+  // Text handed to `save` that the server does not have yet, by the same key as `latest`.
+  const unsent = new Map<string, { id: string; version: number; text: string; failed: boolean }>();
+  const holders = new Set<() => Promise<unknown> | null>();
+  const removed = new Set<string>();
+
+  const forgetUnsent = (id: string) => {
+    removed.add(id);
+    for (const [edit, e] of unsent) if (e.id === id) unsent.delete(edit);
+  };
 
   const set = (patch: Partial<NotesState>) => {
     state = { ...state, ...patch };
@@ -286,6 +305,11 @@ export function createNotesStore(deps: NotesDeps): NotesStore {
       const seen = version ?? versionOf(id);
       const edit = `${id} ${seen}`;
       latest.set(edit, text);
+      // Nothing to lose in a locked store, a deleted note, or a new note with nothing in it.
+      const empty = text === '' && state.notes.find((n) => n.id === id)?.revision === 0;
+      if (key && !removed.has(id) && !empty) {
+        unsent.set(edit, { id, version: seen, text, failed: false });
+      } else unsent.delete(edit);
       const run = async (): Promise<boolean> => {
         if (!key) return false;
         if (new TextEncoder().encode(text).length > MAX_NOTE_TEXT_BYTES) {
@@ -332,7 +356,14 @@ export function createNotesStore(deps: NotesDeps): NotesStore {
         }
       };
       const prev = chains.get(id) ?? Promise.resolve();
-      const next = prev.then(run, run);
+      const next = prev.then(run, run).then((ok) => {
+        const entry = unsent.get(edit);
+        if (entry?.text === text) {
+          if (ok) unsent.delete(edit);
+          else entry.failed = true;
+        }
+        return ok;
+      });
       chains.set(id, next);
       return next;
     },
@@ -340,9 +371,10 @@ export function createNotesStore(deps: NotesDeps): NotesStore {
     async remove(id) {
       const had = state.notes.find((n) => n.id === id);
       set({ notes: state.notes.filter((n) => n.id !== id) });
-      if (!had || had.revision === 0) return;
+      if (!had || had.revision === 0) return forgetUnsent(id);
       try {
         await api.remove(id);
+        forgetUnsent(id);
       } catch (e) {
         if (!(e instanceof ApiError && e.status === 404)) {
           upsert(had);
@@ -371,11 +403,32 @@ export function createNotesStore(deps: NotesDeps): NotesStore {
       return JSON.stringify({ kind: 'sideroom-notes', v: 1, key: state.bundle });
     },
 
+    hold(send) {
+      holders.add(send);
+      return () => holders.delete(send);
+    },
+
+    async lockIfSaved() {
+      // Text typed while a pass is in flight is picked up by the next; someone who never stops gets `false`.
+      for (let pass = 0; pass < 5; pass++) {
+        const sends = [...holders].map((send) => send()).filter((p) => p !== null);
+        for (const e of [...unsent.values()]) sends.push(store.save(e.id, e.text, e.version));
+        if (sends.length === 0) {
+          await store.lock();
+          return true;
+        }
+        await Promise.all(sends);
+        if ([...unsent.values()].some((e) => e.failed)) return false;
+      }
+      return false;
+    },
+
     async lock() {
       await deps.keys.clear();
       key = null;
       latest.clear();
       copies.clear();
+      unsent.clear();
       set({ status: 'no-key', notes: [], bundle: null });
     },
   };

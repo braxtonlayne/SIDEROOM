@@ -60,6 +60,15 @@ export function useSkinNotes(): SkinNotes {
   const creating = useRef<Promise<string | null> | null>(null);
   /** The note and version the draft was started from; a save of the draft names them. */
   const base = useRef<{ id: string; version: number } | null>(null);
+  /** The last save still on its way, for a lock that has to wait for it. */
+  const sending = useRef<Promise<unknown> | null>(null);
+
+  const track = useCallback((save: Promise<unknown>) => {
+    const mine: Promise<unknown> = Promise.resolve(save).finally(() => {
+      if (sending.current === mine) sending.current = null;
+    });
+    sending.current = mine;
+  }, []);
 
   const flush = useCallback(() => {
     const p = pending.current;
@@ -69,7 +78,7 @@ export function useSkinNotes(): SkinNotes {
     const text = p.text;
     const id = chosen.get(store);
     if (id) {
-      void store.save(id, text, base.current?.id === id ? base.current.version : 0);
+      track(store.save(id, text, base.current?.id === id ? base.current.version : 0));
       return;
     }
     // The scratchpad is empty: the first save creates the note the pad keeps editing. A later save made while
@@ -79,15 +88,27 @@ export function useSkinNotes(): SkinNotes {
         if (newId) chosen.set(store, newId);
         return newId;
       });
+      track(creating.current);
       return;
     }
-    void creating.current.then((newId) => {
-      if (newId) void store.save(newId, text);
-    });
-  }, [store]);
+    track(creating.current.then((newId) => (newId ? store.save(newId, text) : false)));
+  }, [store, track]);
 
   // Save what is still waiting when the pad goes away (a skin change, the player closing).
   useEffect(() => flush, [flush]);
+
+  // Locking asks for the text still waiting here; a pad that goes away stays registered until its save is done.
+  useEffect(() => {
+    if (!store) return;
+    const off = store.hold(() => {
+      flush();
+      return sending.current;
+    });
+    return () => {
+      flush();
+      void (sending.current ?? Promise.resolve()).finally(off);
+    };
+  }, [store, flush]);
 
   // Another device's version replaced the note under the draft: the pad follows its own text to the conflict copy.
   useEffect(() => {
