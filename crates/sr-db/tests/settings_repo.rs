@@ -1000,3 +1000,56 @@ async fn a_ban_racing_an_approval_never_leaves_a_banned_member() {
     .unwrap();
     assert!(!member, "a banned user was added by the approval");
 }
+
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn audit_rows_about_the_readers_own_case_are_left_out() {
+    let pool = pool().await;
+    let test_ids = ids(11);
+    let repo = PgSettingsRepo::new(pool.clone());
+    let subject = account(&pool, &test_ids).await;
+    let owner = account(&pool, &test_ids).await;
+    let guild = GuildId::new(test_ids.generate().get());
+    let case = test_ids.generate().get() as i64;
+    sqlx::query(
+        "INSERT INTO moderation_cases (id, category, routing, target_kind, subject_person_id, opened_by_kind) \
+         SELECT $1, 'harassment', 'guild', 'user', person_id, 'staff' FROM accounts WHERE id = $2",
+    )
+    .bind(case)
+    .bind(subject.get() as i64)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let entry = |action, reason: Option<&str>, options: Option<serde_json::Value>| {
+        let mut e = AuditEntry::new(
+            test_ids.generate().get(),
+            guild,
+            owner,
+            action,
+            Some(5),
+            reason,
+            NOW,
+        )
+        .unwrap();
+        e.options = options;
+        e
+    };
+    let tag = serde_json::json!({ "case_id": case.to_string(), "category": "harassment" });
+    let case_reason = format!("case:{case}");
+    for e in [
+        entry(AuditAction::ModerationCaseDismissed, None, Some(tag)),
+        entry(AuditAction::MemberUpdate, Some(&case_reason), None),
+        entry(AuditAction::RoleCreate, Some("unrelated"), None),
+    ] {
+        repo.append_audit(&e).await.unwrap();
+    }
+
+    let mut q = AuditQuery::new(guild);
+    q.viewer = Some(subject);
+    let mine = repo.list_audit(&q).await.unwrap();
+    assert_eq!(mine.len(), 1);
+    assert_eq!(mine[0].action, AuditAction::RoleCreate);
+    q.viewer = Some(owner);
+    assert_eq!(repo.list_audit(&q).await.unwrap().len(), 3);
+}

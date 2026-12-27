@@ -229,6 +229,8 @@ pub struct AuditQuery {
     /// Only entries with an id below this (pagination cursor).
     pub before: Option<u64>,
     pub limit: usize,
+    /// Who is reading. Entries about a case against them are left out (D-1063).
+    pub viewer: Option<UserId>,
 }
 
 impl AuditQuery {
@@ -240,6 +242,7 @@ impl AuditQuery {
             target_id: None,
             before: None,
             limit: DEFAULT_PAGE,
+            viewer: None,
         }
     }
 
