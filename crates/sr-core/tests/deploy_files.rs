@@ -14,7 +14,7 @@
 //! The YAML is read line by line (the file keeps to a plain two-space layout; a test pins that), which
 //! avoids a YAML dependency for one file.
 
-use sr_core::config::Config;
+use sr_core::config::{Config, with_raw_env_text};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -2026,4 +2026,31 @@ fn the_upgrade_guide_keeps_the_cores_migrates_first_and_reindexes_after_a_rollba
         "the server is started before the migrations"
     );
     assert!(at("## Rolling back") < at("sr-server reindex"));
+}
+
+/// A numeric Discord client id or a digits-only password in the operator's env file stopped the server.
+#[test]
+fn numbers_in_text_settings_of_the_server_env_file_are_kept_as_typed() {
+    let vars = [
+        ("SR_DISCORD__CLIENT_ID", "001234567890123456"),
+        ("SR_SMTP__PASSWORD", "00123"),
+    ]
+    .map(|(k, v)| (k.to_owned(), v.to_owned()));
+    let cfg: Config = with_raw_env_text(Config::figment(None), vars)
+        .extract()
+        .unwrap();
+    assert_eq!(cfg.discord.client_id, "001234567890123456");
+    assert_eq!(cfg.smtp.password.expose(), "00123");
+    assert!(read("deploy/OPERATOR.md").contains("kept exactly as typed"));
+}
+
+/// The installer's umask 077 left the emulator cores and the ingest folder unreadable to the containers.
+#[test]
+fn what_the_containers_read_is_not_left_private_by_the_installer() {
+    let fetch = read("deploy/scripts/fetch-emu-cores.sh");
+    assert!(fetch.contains("\numask 022\n"));
+    assert!(fetch.contains("chmod -R a+rX \"$dest\""));
+    let install = read("deploy/install.sh");
+    assert!(install.contains("(umask 022; mkdir -p \"$SR_INGEST_DIR\")"));
+    assert!(install.contains("chmod -R a+rX \"$SR_WEB_DIR/emu/cores\""));
 }

@@ -40,7 +40,7 @@ The `jobs_processed_total{outcome="failed|dead"}` series names the `kind`. Faile
 
 ## Lost or suspect secret key
 
-`server.secret_key` seals every TOTP secret and every application's interactions signing seed. If it leaked, or you only suspect it, rotate it; ask members to re-enroll TOTP only if a database dump leaked as well (the key alone opens nothing without the database). See BACKUP.md "Secrets rotation" for the backups.
+`server.secret_key` seals every TOTP secret, every application's interactions signing seed, every storage mount's secret key, the Web Push key, the Discord bridge's bot and webhook tokens and the arcade signing seeds. If it leaked, or you only suspect it, rotate it; ask members to re-enroll TOTP only if a database dump leaked as well (the key alone opens nothing without the database). See BACKUP.md "Secrets rotation" for the backups.
 
 This drill is run end to end by `drill_lost_or_suspect_secret_key` in `crates/sr-cli/tests/drills.rs` (Postgres); the commands below are the ones it ran.
 
@@ -51,8 +51,8 @@ This drill is run end to end by `drill_lost_or_suspect_secret_key` in `crates/sr
    sr-cli rotate-secret-key
    ```
 
-   Expected: `re-encrypted N TOTP secret(s) under the current key` and `re-encrypted M interactions signing seed(s) under the current key`. If you forgot step 1 the command stops with `re-encrypting TOTP secrets (is the old key still listed in server.secret_key_previous?)` and exit code 1, and changes nothing (one transaction).
-3. Restart the server with the same configuration. Every TOTP secret and signing seed now opens under the new key alone.
+   Expected: one `re-encrypted ... under the current key` line each for TOTP secrets, interactions signing seeds, storage mount secrets, the Web Push key, bridge tokens and arcade signing seeds. If you forgot step 1 the command stops with `re-encrypting TOTP secrets (is the old key still listed in server.secret_key_previous?)` and exit code 1. The command can be stopped and run again. A value that no listed key opens is named after `not re-encrypted:`, the rest is still done and the exit code is 1: keep the old key listed until the command exits 0. A bridge token sealed with a key that is gone is replaced by setting the bridge up again.
+3. Restart the server with the same configuration. Every sealed value now opens under the new key alone.
 4. Remove the old key from `server.secret_key_previous` and restart again. From then on the old key opens nothing in the database. Running `sr-cli rotate-secret-key` again is harmless.
 5. Keep both keys with the backups made before the rotation: an older dump needs the key that was current when it was made.
 
