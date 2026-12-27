@@ -155,7 +155,11 @@ impl ModLog {
                 message_id,
                 data,
                 ..
-            } if on("message_edits") && !skip_channel(channel) => {
+            } if on("message_edits")
+                && !skip_channel(channel)
+                // A pin or unpin is published as an edit too; its text did not change.
+                && data.get("sr_pin_update").is_none() =>
+            {
                 let author = s(data, &["author", "id"]).unwrap_or("0");
                 if author == self_user.get().to_string() {
                     return Ok(None);
@@ -469,6 +473,20 @@ mod tests {
         .await;
         assert_eq!(last_embed(&h)["title"], "Member banned");
         assert!(h.actions.posts().iter().all(|(c, _)| *c == LOG));
+    }
+
+    #[tokio::test]
+    async fn a_pin_is_not_logged_as_an_edit() {
+        let h = harness(json!({})).await;
+        h.actions.put_channel(channel(10, true));
+        let mut pinned = edit(10);
+        if let DomainEvent::MessageEdited { data, .. } = &mut pinned {
+            data["sr_pin_update"] = json!(true);
+        }
+        fire(&h, pinned).await;
+        assert!(h.actions.posts().is_empty());
+        fire(&h, edit(10)).await;
+        assert_eq!(h.actions.posts().len(), 1);
     }
 
     #[tokio::test]

@@ -239,6 +239,8 @@ impl BridgeService {
         };
         if !map.direction.sends()
             || data.get("sr_bridge").is_some_and(|v| !v.is_null())
+            // A pin or unpin is published as an edit too; its text did not change.
+            || data.get("sr_pin_update").is_some()
             || !self.live(guild).await?
         {
             return Ok(());
