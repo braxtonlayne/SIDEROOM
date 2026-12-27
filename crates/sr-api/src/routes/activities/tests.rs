@@ -13,7 +13,10 @@ use axum::{
 };
 use bytes::Bytes;
 use http_body_util::BodyExt;
-use sr_activities::{ActivityService, ServeSpec, Serving, model::UrlMapping, service::object_key};
+use sr_activities::{
+    ActivityService, ChannelAccess, ChannelPerms, ServeSpec, Serving, model::UrlMapping,
+    service::object_key,
+};
 use sr_storage::{ObjectStorage, ObjectStoreStorage};
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
@@ -546,6 +549,27 @@ async fn the_preflight_admits_the_token_header_under_a_mapping_only() {
     }
 }
 
+/// Everybody sees every channel: minting and checking a proxy token asks (ARCADEMUSIC-11).
+struct EveryChannel;
+
+#[async_trait]
+impl ChannelAccess for EveryChannel {
+    async fn perms(&self, _user: i64, _channel: i64) -> Result<Option<ChannelPerms>, String> {
+        Ok(Some(ChannelPerms {
+            guild_id: 9,
+            voice: false,
+            text: true,
+            view: true,
+            connect: true,
+            use_activities: true,
+            manage: false,
+        }))
+    }
+    async fn viewers(&self, _channel: i64) -> Result<Vec<i64>, String> {
+        Ok(Vec::new())
+    }
+}
+
 /// D-399 over real tables: a game with a URL mapping POSTs through it with its instance's proxy token; a page
 /// without the token, with a stale one or with one of another application cannot.
 /// `SR_TEST_DATABASE_URL=... cargo test -p sr-api --lib routes::activities::tests -- --ignored --test-threads=1`
@@ -621,7 +645,9 @@ async fn a_game_with_a_url_mapping_posts_through_it_with_its_proxy_token() {
     let storage: Arc<dyn ObjectStorage> = Arc::new(ObjectStoreStorage::in_memory());
     let f = Arc::new(FakeFetcher::default());
     let d = Arc::new(ActivitiesDeps::new(
-        ActivityService::new(pool.clone(), Arc::new(|| 1)).with_storage(storage),
+        ActivityService::new(pool.clone(), Arc::new(|| 1))
+            .with_storage(storage)
+            .with_channels(Arc::new(EveryChannel)),
         true,
         "https://chat.example.org",
         Some(f.clone()),
