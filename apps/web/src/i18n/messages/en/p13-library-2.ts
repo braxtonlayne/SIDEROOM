@@ -60,11 +60,11 @@ export default {
   'library.reader.openComments': '{n, plural, one {# comment} other {# comments}}',
   // Bell and history
   'library.shell.bell.labelCount': 'Notifications, {n} new',
-  'library.pages.history.pause': 'Pause history',
+  'library.pages.history.pause': 'Pause sharing',
   'library.pages.history.pauseHint':
     'Pausing stops sharing what you read with friends and in the Friends and People you know rankings. Your own progress is still saved.',
   'library.pages.history.pausedNote':
-    'History is paused: what you read is not shared. Your own progress is still saved.',
+    'Sharing is paused. Your own progress is still saved.',
   'library.pages.history.pauseError': 'Could not change the setting.',
   'library.pages.history.today': 'Today',
   'library.pages.history.yesterday': 'Yesterday',

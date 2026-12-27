@@ -171,6 +171,11 @@ export async function loginApi(
     password: user.password,
   });
   expect(res.status, 'login result').toBe('ok');
+  // Seeded accounts have answered the one-time activity notice (D-1053), so it never sits over the pages a spec
+  // measures or photographs. Best effort: a spec about signing in must not fail on this.
+  await apiPatch(request, '/users/@me/settings', {
+    settings: { activity: { notice_seen: true } },
+  }).catch(() => undefined);
 }
 
 /** A new isolated browser context + page, logged in as `user` without touching the login form. */

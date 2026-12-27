@@ -25,6 +25,7 @@ import { useT, type MessageKey } from '../i18n';
 import { useBottomClearance } from '../lounge/composerClearance';
 import { getMe } from '../settings/user/api';
 import { useOpenUserSettings } from '../settings/user/nav';
+import { ActivityNotice } from '../settings/user/ActivityNotice';
 import { getFollows, getUpdates, keys } from './api';
 import { getNotificationCount, markNotificationsSeen } from './p13api';
 import { useLibrarySettings, useSetHideRestricted } from './prefs';
@@ -420,6 +421,7 @@ export function LibraryShell({ children }: { children?: ReactNode }) {
             <Bell />
             <AvatarMenu />
           </div>
+          <ActivityNotice />
           <main className="lib-content" id="lib-content">
             {children ?? <Outlet />}
           </main>

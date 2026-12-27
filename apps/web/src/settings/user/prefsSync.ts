@@ -10,6 +10,7 @@
  * is how a merge patch deletes a key.
  *
  * Offline or rejected writes stay in localStorage and are retried on the next change or the `online` event.
+ * A change made before the account copy was read goes over it alone: nothing else of this browser's copy does.
  */
 import { useEffect } from 'react';
 import { rest, useStore } from '../../store';
@@ -42,10 +43,74 @@ export function prefsPatch(before: unknown, next: UserPrefs): Record<string, unk
  * the account is not known yet): on a shared browser one account's waiting change never reaches another's.
  */
 export const UNSYNCED_KEY = 'sr.user.prefs.unsynced';
+/** Which choices wait, beside the mark: a JSON list of names (`theme`, or `keybinds/<id>` for one entry). */
+export const UNSYNCED_PATHS_KEY = 'sr.user.prefs.unsynced.paths';
+function storePaths(paths: ReadonlySet<string>): void {
+  try {
+    localStorage.setItem(UNSYNCED_PATHS_KEY, JSON.stringify([...paths]));
+  } catch {
+    /* private mode: the in-memory set still covers this page */
+  }
+}
+/** null: no readable list (the mark was written without one), so the whole browser copy waits. */
+function readPaths(): Set<string> | null {
+  try {
+    const list: unknown = JSON.parse(localStorage.getItem(UNSYNCED_PATHS_KEY) ?? 'null');
+    return Array.isArray(list)
+      ? new Set(list.filter((p): p is string => typeof p === 'string'))
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The names of what differs between two copies; the two record fields are compared entry by entry. */
+function changedPaths(before: UserPrefs, after: UserPrefs): string[] {
+  const out: string[] = [];
+  for (const key of Object.keys(after) as (keyof UserPrefs)[])
+    if (key !== 'sectionThemes' && key !== 'keybinds' && before[key] !== after[key]) out.push(key);
+  for (const field of RECORD_FIELDS) {
+    const a: Record<string, unknown> = before[field];
+    const b: Record<string, unknown> = after[field];
+    for (const id of new Set([...Object.keys(a), ...Object.keys(b)]))
+      if (a[id] !== b[id]) out.push(`${field}/${id}`);
+  }
+  return out;
+}
+
+/** The account copy with the waiting choices of this browser laid over it, and nothing else of this browser. */
+function overlay(
+  account: Record<string, unknown>,
+  local: UserPrefs,
+  paths: ReadonlySet<string>,
+): UserPrefs {
+  const out: Record<string, unknown> = { ...account };
+  const mine: Record<string, unknown> = { ...local };
+  for (const path of paths) {
+    const at = path.indexOf('/');
+    if (at < 0) {
+      out[path] = mine[path];
+      continue;
+    }
+    const field = path.slice(0, at);
+    const id = path.slice(at + 1);
+    const theirs = out[field];
+    const ours = mine[field];
+    const entries: Record<string, unknown> = isRecord(theirs) ? { ...theirs } : {};
+    // An entry removed here is undefined, which `sanitizePrefs` drops.
+    entries[id] = isRecord(ours) ? ours[id] : undefined;
+    out[field] = entries;
+  }
+  return sanitizePrefs(out);
+}
+
 function markUnsynced(on: boolean): void {
   try {
     if (on) localStorage.setItem(UNSYNCED_KEY, useStore.getState().currentUserId ?? '1');
-    else localStorage.removeItem(UNSYNCED_KEY);
+    else {
+      localStorage.removeItem(UNSYNCED_KEY);
+      localStorage.removeItem(UNSYNCED_PATHS_KEY);
+    }
   } catch {
     /* private mode: the in-memory flag still covers this page */
   }
@@ -58,6 +123,7 @@ function wasUnsynced(): boolean {
     const me = useStore.getState().currentUserId;
     if (mark === '1' || !me || mark === me) return true;
     localStorage.removeItem(UNSYNCED_KEY);
+    localStorage.removeItem(UNSYNCED_PATHS_KEY);
     return false;
   } catch {
     return false;
@@ -77,8 +143,26 @@ export function startPrefsSync(): () => void {
   let fetching = false;
   /** A save happened before the blob loaded (in this page or an earlier one): push it over what the server has. */
   let pendingLocal = wasUnsynced();
+  /** What changed here and the account has not taken. null: not known, so the whole copy goes. */
+  let waiting: Set<string> | null = pendingLocal ? readPaths() : new Set();
   /** A change was made in this page before the blob loaded (always this account's). */
   let changedHere = false;
+
+  const settled = () => {
+    markUnsynced(false);
+    waiting = new Set();
+  };
+
+  /** Puts a copy that came from the account into the browser without writing it back. */
+  const takeLocal = (next: UserPrefs) => {
+    if (prefsEqual(usePrefsStore.getState().prefs, next)) return;
+    adopting = true;
+    try {
+      usePrefsStore.getState().adopt(next);
+    } finally {
+      adopting = false;
+    }
+  };
 
   const flush = async (): Promise<void> => {
     if (stopped || !loaded) return;
@@ -91,7 +175,7 @@ export function startPrefsSync(): () => void {
       (isRecord(known) && prefsEqual(sanitizePrefs(known), local)) ||
       (known === undefined && prefsEqual(local, DEFAULT_PREFS))
     ) {
-      markUnsynced(false);
+      settled();
       return;
     }
     inflight = true;
@@ -99,7 +183,7 @@ export function startPrefsSync(): () => void {
     try {
       const saved = await rest.patchUserSettings({ [PREFS_KEY]: prefsPatch(known, local) });
       known = saved.settings[PREFS_KEY];
-      if (prefsEqual(usePrefsStore.getState().prefs, local)) markUnsynced(false);
+      if (prefsEqual(usePrefsStore.getState().prefs, local)) settled();
       ownWrite = true;
       try {
         if (!stopped) useStore.getState().applyDispatch('SR_USER_SETTINGS_UPDATE', saved);
@@ -126,19 +210,16 @@ export function startPrefsSync(): () => void {
     // account is known by now, it may not have been when the sync started).
     if (pendingLocal && (changedHere || wasUnsynced())) {
       pendingLocal = false;
+      // Only what was changed here goes over the account copy. The rest of this browser's copy may be older,
+      // or just the defaults on a new browser.
+      if (isRecord(raw) && waiting)
+        takeLocal(overlay(raw, usePrefsStore.getState().prefs, waiting));
       void flush();
       return;
     }
     if (isRecord(raw)) {
-      const next = sanitizePrefs(raw);
-      if (!prefsEqual(usePrefsStore.getState().prefs, next)) {
-        adopting = true;
-        try {
-          usePrefsStore.getState().adopt(next);
-        } finally {
-          adopting = false;
-        }
-      }
+      waiting = new Set();
+      takeLocal(sanitizePrefs(raw));
     } else {
       // The account has none yet: share this browser's choices once (a fresh account stays empty).
       void flush();
@@ -147,6 +228,10 @@ export function startPrefsSync(): () => void {
 
   const unPrefs = usePrefsStore.subscribe((s, prev) => {
     if (adopting || s.prefs === prev.prefs) return;
+    if (waiting) {
+      for (const path of changedPaths(prev.prefs, s.prefs)) waiting.add(path);
+      storePaths(waiting);
+    }
     if (!loaded) {
       pendingLocal = true;
       changedHere = true;

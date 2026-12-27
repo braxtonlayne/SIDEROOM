@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { resetStore, useStore } from '../../../store';
 import { http, HttpResponse, server } from '../../../test/server';
 import { DEFAULT_PREFS, usePrefsStore } from '../prefs';
-import { PREFS_KEY, startPrefsSync, UNSYNCED_KEY } from '../prefsSync';
+import { PREFS_KEY, startPrefsSync, UNSYNCED_KEY, UNSYNCED_PATHS_KEY } from '../prefsSync';
 import { ActivitySection } from '../sections/Activity';
 
 const changed = !DEFAULT_PREFS.dmToasts;
@@ -118,6 +118,37 @@ describe('preferences sync after a failed first read', () => {
   });
 });
 
+describe('a save made before the account copy was read', () => {
+  it('sends what was changed over the account copy, not the defaults of a new browser', async () => {
+    let up = false;
+    const account = {
+      ...DEFAULT_PREFS,
+      zoom: 125,
+      keybinds: { search: 'Mod+J' },
+    };
+    server.use(
+      http.get('*/api/v1/users/@me/settings', () =>
+        up ? HttpResponse.json({ version: 3, settings: { [PREFS_KEY]: account } }) : fail500(),
+      ),
+    );
+    const stop = startPrefsSync();
+    usePrefsStore.getState().save({ ...DEFAULT_PREFS, dmToasts: changed });
+    await new Promise((r) => setTimeout(r, 20));
+    up = true;
+    window.dispatchEvent(new Event('online'));
+    await waitFor(() => expect(patches).toHaveLength(1));
+    const sent = (patches[0] as Record<string, unknown>)[PREFS_KEY];
+    expect(sent).toMatchObject({
+      dmToasts: changed,
+      zoom: 125,
+      keybinds: { search: 'Mod+J' },
+    });
+    expect(usePrefsStore.getState().prefs).toMatchObject({ dmToasts: changed, zoom: 125 });
+    await waitFor(() => expect(localStorage.getItem(UNSYNCED_PATHS_KEY)).toBeNull());
+    stop();
+  });
+});
+
 describe('Activity Privacy switches', () => {
   it('stay locked with an error and Try again while the account copy cannot be read', async () => {
     let fails = true;
@@ -128,7 +159,7 @@ describe('Activity Privacy switches', () => {
           : HttpResponse.json({ version: 2, settings: { activity: { share_cinema: false } } }),
       ),
     );
-    render(<ActivitySection prefs={DEFAULT_PREFS} setPrefs={() => undefined} />);
+    render(<ActivitySection />);
     const notice = (await screen.findByText(/sharing choices could not be loaded/)).closest(
       '[role="alert"]',
     ) as HTMLElement;

@@ -23,6 +23,7 @@ import { StudyAreas } from '../study/StudyAreas';
 import { useCurrentLinkInView } from '../study/useCurrentLinkInView';
 import { getMe } from '../settings/user/api';
 import { useOpenUserSettings } from '../settings/user/nav';
+import { ActivityNotice } from '../settings/user/ActivityNotice';
 import { keys } from './api';
 import { SearchOverlay } from './Search';
 
@@ -70,7 +71,12 @@ interface NavItem {
 }
 
 export const NAV: NavItem[] = [
-  { href: '/cinema', label: 'cinema.shell.navDiscover', exact: true },
+  {
+    href: '/cinema',
+    label: 'cinema.shell.navDiscover',
+    exact: true,
+    flag: 'storefrontCategories',
+  },
   { href: '/cinema/movies', label: 'cinema.shell.navMovies', flag: 'storefrontCategories' },
   { href: '/cinema/series', label: 'cinema.shell.navSeries', flag: 'storefrontCategories' },
   {
@@ -230,15 +236,18 @@ export function CinemaHeader({ onSearch, onMenu }: { onSearch: () => void; onMen
 
 export function CinemaFooter() {
   const t = useT();
+  const uploadsOn = useStudyFlag('ingestQueues');
   return (
     <footer className="cin-footer">
       <span className="cin-footer-brand">
         {t('cinema.shell.footerBrandName')} <em>{t('cinema.shell.footerBrandSuffix')}</em>
       </span>
       <span className="cin-footer-tag">{t('cinema.shell.tagline')}</span>
-      <a href="/support/leaderboards?tab=movies" className="cin-footer-link">
-        {t('cinema.shell.contributorBoards')}
-      </a>
+      {uploadsOn && (
+        <a href="/support/leaderboards?tab=movies" className="cin-footer-link">
+          {t('cinema.shell.contributorBoards')}
+        </a>
+      )}
       <a href="/house-notes" className="cin-footer-link">
         {t('cinema.shell.aboutLibrary')}
       </a>
@@ -276,6 +285,7 @@ export function CinemaShell({ children }: { children?: ReactNode }) {
         onSearch={() => setSearch(true)}
         onMenu={mobile ? () => setDrawer(true) : undefined}
       />
+      <ActivityNotice />
       <main className="cin-main" id="cin-main">
         {children ?? <Outlet />}
       </main>

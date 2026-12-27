@@ -93,6 +93,7 @@ export interface UserPrefs {
   desktopNotifications: boolean;
   soundMessage: boolean;
   soundMention: boolean;
+  /** Kept and never read: the Settings switch writes the voice setting `soundRing`, which the ringer reads. */
   soundCall: boolean;
   unreadBadge: boolean;
   titleBlink: boolean;
@@ -109,6 +110,7 @@ export interface UserPrefs {
   shareReading: boolean;
   hideAgeRestrictedActivity: boolean;
   pauseHistory: boolean;
+  /** This and the next are kept and never read: the Status card was removed (D-1083). */
   activityAsStatus: boolean;
   shareDetectedActivities: boolean;
   /** The first-run welcome was shown and closed (ENT-UI-022). */

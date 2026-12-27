@@ -2,7 +2,8 @@
 //! series (LIB-SER-005). A simple, explainable model, no ML service (spec section 4): tag and genre
 //! overlap (Jaccard, weight 3) plus co-reading among the people you know (one point per co-reader,
 //! capped at 10, so a big cohort cannot bury a tag match). Co-readers count only when they share
-//! their reading (D-190).
+//! their reading (D-190) with the caller: a friend unless the audience is `off`, a server mate only
+//! with `everyone` (D-229).
 
 use sqlx::Row;
 
@@ -15,10 +16,14 @@ use crate::service::LibrarySocial;
 const KNOWN: &str = "scope_users AS ( \
        SELECT target_id AS uid FROM relationships \
         WHERE user_id = $1 AND type = 1 AND activity_shares(target_id, 'library') \
+          AND NOT EXISTS (SELECT 1 FROM user_settings us WHERE us.user_id = relationships.target_id \
+                           AND us.settings #>> '{library,share_reading}' = 'off') \
        UNION \
        SELECT gm2.user_id FROM guild_members gm1 \
          JOIN guild_members gm2 ON gm2.guild_id = gm1.guild_id AND gm2.user_id <> $1 \
         WHERE gm1.user_id = $1 AND activity_shares(gm2.user_id, 'library') \
+          AND EXISTS (SELECT 1 FROM user_settings us WHERE us.user_id = gm2.user_id \
+                       AND us.settings #>> '{library,share_reading}' = 'everyone') \
      )";
 
 fn related_sql() -> String {

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, useRouter, useRouterState } from '@tanstack/react-router';
 import { useEffect, useState, type MouseEvent } from 'react';
 import { AgeGateProvider } from '../lib/ageGate';
+import { ActivityNotice } from '../settings/user/ActivityNotice';
 import { useAppliedTheme } from '../settings/user/useAppliedTheme';
 import { startProgressSync } from './progressEvents';
 import { LibraryShell, useRequireSession } from './Shell';
@@ -13,7 +14,14 @@ function Frame() {
   const reading = useRouterState({ select: (s) => s.location.pathname.startsWith('/library/r/') });
   const unauthorized = useRequireSession();
   if (unauthorized) return null;
-  return reading ? <Outlet /> : <LibraryShell />;
+  return reading ? (
+    <>
+      <Outlet />
+      <ActivityNotice floating />
+    </>
+  ) : (
+    <LibraryShell />
+  );
 }
 
 export function LibraryRoot() {

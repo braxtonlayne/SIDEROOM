@@ -308,6 +308,14 @@ describe('Because you read (LIB-SOC-005)', () => {
   });
 });
 
+describe('the activity notice in the reader (D-1053)', () => {
+  it('shows over the reader, which has no Library page around it', async () => {
+    useLibraryApi();
+    renderAt('/library/r/c1');
+    expect(await screen.findByRole('button', { name: 'Keep sharing' })).toBeInTheDocument();
+  });
+});
+
 describe('history pause (LIB-SOC-009)', () => {
   it('toggles activity.paused and groups the timeline by day', async () => {
     useLibraryApi();
@@ -335,7 +343,7 @@ describe('history pause (LIB-SOC-009)', () => {
     const user = userEvent.setup();
     renderAt('/library/history');
     expect(await screen.findByRole('region', { name: 'Today' })).toBeInTheDocument();
-    await user.click(await screen.findByRole('switch', { name: 'Pause history' }));
+    await user.click(await screen.findByRole('switch', { name: 'Pause sharing' }));
     await waitFor(() => expect(patch).toEqual({ settings: { activity: { paused: true } } }));
   });
 });
