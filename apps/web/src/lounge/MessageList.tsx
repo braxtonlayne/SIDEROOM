@@ -38,7 +38,7 @@ import { ConfirmAction } from './shell/ConfirmAction';
 import { DeleteMessageDialog, ForwardDialog, PinMessageDialog } from './msg/MessageDialogs';
 import { ReactorsModal } from './msg/Reactors';
 import { useStore } from '../store';
-import { readingAt } from '../store/reading';
+import { jumpingTo, readingAt } from '../store/reading';
 import { cmpId } from '../store/reducer';
 import { buildRows, estimateRow } from './messageRows';
 import { openProfilePopout } from './profile/popoutStore';
@@ -74,6 +74,8 @@ const SETTLE_MS = 2500;
 /** Scroll offset of channels the viewer left while reading history (restored when they come back). */
 const savedScroll = new Map<string, number>();
 const NEAR_TOP = 240;
+/** How long after a jump to a linked message the list looks where it ended up. */
+const LINK_CHECK_MS = 120;
 
 export interface MessageListProps {
   channelId: Snowflake;
@@ -105,6 +107,12 @@ export function MessageList({
   inThread,
 }: MessageListProps) {
   const t = useT();
+  const { messageId: targetId } = useLoungeRoute();
+  // A page asked for on behalf of a link the address no longer names must not pull a later reload there.
+  // Declared before useMessages: its load effect reads this.
+  useEffect(() => {
+    if (jumpingTo.get(channelId) !== targetId) jumpingTo.delete(channelId);
+  }, [channelId, targetId]);
   const { messages, hasMore, loadingOlder, atLatest, error } = useMessages(channelId);
   // A failed first load is not an empty channel (SEC-AUD-036): no "start of #channel", an error and Retry.
   const loadFailed = !!error && messages.length === 0;
@@ -134,7 +142,6 @@ export function MessageList({
     () => members.find((mem) => mem.user.id === me.id)?.roleIds ?? [],
     [members, me.id],
   );
-  const { messageId: targetId } = useLoungeRoute();
 
   const canThread =
     !!guildId && !inThread && (chanPerms ? chanPerms.createThreads !== false : true);
@@ -278,8 +285,9 @@ export function MessageList({
       v.scrollToOffset(saved);
       return;
     }
-    atBottomRef.current = true;
-    setAtBottom(true);
+    // A linked message may be anywhere: nothing counts as seen until the view has been measured.
+    atBottomRef.current = !targetId;
+    setAtBottom(!targetId);
     settleUntil.current = performance.now() + SETTLE_MS;
     scrollToEnd();
   }, [channelId, scrollToEnd, v, targetId]);
@@ -368,9 +376,15 @@ export function MessageList({
   // previously first message is gone (the window was fetched again), the message the reader was on is
   // put back where it was.
   const firstId = messages[0]?.id;
-  const prevFirst = useRef<{ channel: Snowflake; id: string | undefined }>({
+  const lastSentId = lastSent?.id;
+  const prevFirst = useRef<{
+    channel: Snowflake;
+    id: string | undefined;
+    last: string | undefined;
+  }>({
     channel: channelId,
     id: firstId,
+    last: lastSentId,
   });
   const prevHeight = useRef(0);
   const anchor = useRef<{ id: Snowflake; delta: number } | null>(null);
@@ -380,7 +394,9 @@ export function MessageList({
     if (p.channel === channelId && p.id && firstId && p.id !== firstId && el) {
       const growth = el.scrollHeight - prevHeight.current;
       const at = anchor.current;
-      if (!byId.has(p.id)) {
+      // With both ends of what was loaded still there, the change was only put in front. Otherwise the
+      // window was fetched again, and its height says nothing about the reader's place.
+      if (!byId.has(p.id) || (p.last !== undefined && !byId.has(p.last))) {
         if (at && !atBottomRef.current) {
           const idx = rows.findIndex((r) => r.kind === 'message' && r.message.id === at.id);
           const offset = idx < 0 ? undefined : v.getOffsetForIndex(idx, 'start');
@@ -393,9 +409,21 @@ export function MessageList({
         if (idx > 0) v.scrollToIndex(idx, { align: 'start' });
       }
     }
-    prevFirst.current = { channel: channelId, id: firstId };
+    prevFirst.current = { channel: channelId, id: firstId, last: lastSentId };
     prevHeight.current = el?.scrollHeight ?? 0;
-  }, [firstId, channelId, rows, byId, v]);
+  }, [firstId, lastSentId, channelId, rows, byId, v]);
+
+  const loadedCount = messages.length;
+  const hasTarget = !!targetId && byId.has(targetId);
+  const revealed = useRef<string | null>(null);
+  /** The linked message is not loaded yet and its page has not been asked for and answered. */
+  const linkPending = useCallback(
+    () =>
+      !!targetId &&
+      !hasTarget &&
+      (revealed.current !== `${channelId}:${targetId}` || loadingOlder),
+    [channelId, targetId, hasTarget, loadingOlder],
+  );
 
   // Read state (Q128): the newest message is on screen when the viewer is at the bottom of the live window,
   // with the tab in front and, on a phone, the chat pane shown. Store-side, acks are throttled to one per
@@ -405,10 +433,27 @@ export function MessageList({
   const paneShown = useContext(ChatPaneShown);
   const ackId = lastSent && (atLatest ?? true) ? lastSent.id : undefined;
   useEffect(() => {
-    if (!atBottom || !ackId || !pageVisible || !paneShown) return;
+    // The ref too: on the first commit the state has not caught up with a link or a saved place.
+    if (!atBottom || !atBottomRef.current || !ackId || !pageVisible || !paneShown) return;
+    // The newest page under a linked message still being fetched is not being read.
+    if (linkPending()) return;
     if (mock) actions.markRead(channelId);
     else useStore.getState().ackChannel(channelId);
-  }, [actions, atBottom, ackId, channelId, pageVisible, paneShown, mock]);
+  }, [actions, atBottom, ackId, channelId, pageVisible, paneShown, mock, linkPending]);
+
+  // Where a link ended up is known only once it has been scrolled to, and a channel too short to scroll
+  // sends no scroll event.
+  useEffect(() => {
+    if (!targetId || loadedCount === 0 || loadingOlder || linkPending()) return;
+    const timer = setTimeout(() => {
+      const el = scroller.current;
+      if (!el) return;
+      const near = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM;
+      atBottomRef.current = near;
+      setAtBottom(near);
+    }, LINK_CHECK_MS);
+    return () => clearTimeout(timer);
+  }, [targetId, loadedCount, loadingOlder, totalSize, linkPending]);
 
   const onScroll = useCallback(() => {
     const el = scroller.current;
@@ -443,11 +488,19 @@ export function MessageList({
   }, [actions, channelId, hasMore, loadingOlder, messages.length]);
 
   const flash = useCallback((id: Snowflake) => {
-    setTimeout(() => {
-      const el = scroller.current?.querySelector(`[data-message-id="${id}"]`);
-      el?.setAttribute('data-flash', '');
-      setTimeout(() => el?.removeAttribute('data-flash'), 2000);
-    }, 120);
+    // A slow render may not have drawn the row yet: look a few more times.
+    const attempt = (left: number) => {
+      setTimeout(() => {
+        const el = scroller.current?.querySelector(`[data-message-id="${id}"]`);
+        if (!el) {
+          if (left > 0) attempt(left - 1);
+          return;
+        }
+        el.setAttribute('data-flash', '');
+        setTimeout(() => el.removeAttribute('data-flash'), 2000);
+      }, 120);
+    };
+    attempt(10);
   }, []);
 
   // A reply preview or pin notice pointing outside the loaded window: load around it, then scroll.
@@ -479,11 +532,14 @@ export function MessageList({
   // and flash it. The scroll is held while the list settles, not done once: rows are measured and
   // pictures load afterwards, and an effect re-run (React's development double mount) resets the list to
   // the top of the channel.
-  const loadedCount = messages.length;
-  const hasTarget = !!targetId && byId.has(targetId);
-  const revealed = useRef<string | null>(null);
   useEffect(() => {
-    if (!targetId || hasTarget || loadedCount === 0 || loadingOlder) return;
+    if (!targetId) {
+      revealed.current = null; // followed again, the link is fetched again
+      return;
+    }
+    // Once the message has been here, a window fetched again around another place is not pulled back.
+    if (hasTarget) revealed.current = `${channelId}:${targetId}`;
+    if (hasTarget || loadedCount === 0 || loadingOlder) return;
     if (revealed.current === `${channelId}:${targetId}`) return; // once; a deleted message stays absent
     revealed.current = `${channelId}:${targetId}`;
     actions.revealMessage?.(channelId, targetId);
@@ -502,6 +558,15 @@ export function MessageList({
     flashed.current = key;
     flash(targetId);
   }, [channelId, targetId, hasTarget, rows, totalSize, v, flash]);
+
+  /** The viewer is going back to the newest messages: nothing may hold them where they were. */
+  const followPresent = useCallback(() => {
+    anchor.current = null;
+    atBottomRef.current = true;
+    setAtBottom(true);
+    jumpHold.current = null;
+    flashed.current = null;
+  }, []);
 
   const onMention = useCallback(
     (t: { kind: 'user' | 'role' | 'channel'; id: Snowflake }) => {
@@ -555,7 +620,18 @@ export function MessageList({
   // SEC-AUD-147 (D-638): End Poll asks first.
   const [endingPoll, setEndingPoll] = useState<Message | null>(null);
   const onEndPoll = useCallback((m: Message) => setEndingPoll(m), []);
-  const onRetry = useCallback((m: Message) => actions.retryMessage?.(m.channelId, m.id), [actions]);
+  const onRetry = useCallback(
+    (m: Message) => {
+      // Retried from the history, the list goes to the present, away from a linked message too.
+      if (atLatest === false) {
+        stopSettling();
+        followPresent();
+        if (targetId && !inThread) goto(guildId ?? '@me', channelId);
+      }
+      actions.retryMessage?.(m.channelId, m.id);
+    },
+    [actions, atLatest, stopSettling, followPresent, targetId, inThread, goto, guildId, channelId],
+  );
   const onDiscard = useCallback(
     (m: Message) => actions.discardMessage?.(m.channelId, m.id),
     [actions],
@@ -824,9 +900,9 @@ export function MessageList({
           type="button"
           className="lng-jump"
           onClick={() => {
+            stopSettling();
             if (atLatest === false && actions.jumpToPresent) {
-              jumpHold.current = null;
-              flashed.current = null;
+              followPresent();
               actions.jumpToPresent(channelId);
               goto(guildId ?? '@me', channelId);
             } else scrollToEnd();

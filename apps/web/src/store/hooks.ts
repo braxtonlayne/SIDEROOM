@@ -117,9 +117,10 @@ export function useMessages(channelId: string | undefined): MessagesApi {
   const hasWindow = window !== undefined;
   const stale = window?.stale === true;
   const unloaded = window?.unloaded === true;
+  const epoch = window?.epoch;
   useEffect(() => {
     if (channelId && (!hasWindow || stale || unloaded)) void loadInitialMessages(channelId);
-  }, [channelId, hasWindow, stale, unloaded, loadInitialMessages]);
+  }, [channelId, hasWindow, stale, unloaded, epoch, loadInitialMessages]);
 
   const messages = useMemo(() => {
     if (!window) return [];

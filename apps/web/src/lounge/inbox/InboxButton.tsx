@@ -8,6 +8,7 @@ import { HOME } from '../channels';
 import { useLoungeGoto, useLoungeGotoMessage, useLoungeRoute } from '../nav';
 import { MessageLine } from '../msg/lineText';
 import { useHiddenAuthors } from '../shell/hiddenAuthors';
+import { useNotifSettings } from '../shell/notifSettings';
 import { ForYou } from './ForYou';
 import { unreadRows } from './unreads';
 
@@ -110,7 +111,8 @@ function Unreads({ onGo }: { onGo: () => void }) {
   const channels = useStore((s) => s.channels);
   const readStates = useStore((s) => s.readStates);
   const ack = useStore((s) => s.markChannelsRead);
-  const rows = unreadRows(channels, readStates);
+  const mutes = useNotifSettings((s) => s.byGuild);
+  const rows = unreadRows(channels, readStates, mutes);
   if (rows.length === 0) return <p className="lng-muted">{t('lounge.inbox.noUnreads')}</p>;
   return (
     <div className="lng-inbox-body">

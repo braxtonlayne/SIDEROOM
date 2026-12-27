@@ -440,11 +440,14 @@ function staleWindows(
   const messages: Record<string, Message> = only ? s.messages : {};
   for (const [cid, w] of Object.entries(s.windows)) {
     if (only && !only.has(cid)) continue;
-    if (!w.ids.length && !w.pending.length) continue;
+    // A request in flight was asked before the reconnect: a new epoch drops its answer, so loading
+    // ends here and the lists (which watch the epoch) ask again.
+    if (!w.ids.length && !w.pending.length && !(only && w.loading)) continue;
+    const epoch = (w.epoch ?? 0) + 1;
     windows[cid] = w.ids.length
-      ? { ...w, loading: false, error: null, stale: true, buffer: undefined }
+      ? { ...w, loading: false, error: null, stale: true, buffer: undefined, epoch }
       : // Nothing but unsent messages: the history is still to be read.
-        { ...emptyWindow(), pending: w.pending, unloaded: true };
+        { ...emptyWindow(), pending: w.pending, unloaded: true, epoch };
     if (!only) {
       for (const id of [...w.ids, ...w.pending]) {
         const m = s.messages[id];

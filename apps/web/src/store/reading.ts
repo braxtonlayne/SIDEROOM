@@ -5,3 +5,9 @@
  * scrolling and nothing renders from it.
  */
 export const readingAt = new Map<string, string>();
+
+/**
+ * The linked message whose page is being fetched in each channel. A reconnect can replace that
+ * fetch, and the next one still has to go to the message.
+ */
+export const jumpingTo = new Map<string, string>();

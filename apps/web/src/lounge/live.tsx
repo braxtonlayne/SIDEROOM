@@ -383,9 +383,10 @@ export function useLiveMessages(channelId: string | undefined, active: boolean):
   const hasWindow = win !== undefined;
   const stale = win?.stale === true;
   const unloaded = win?.unloaded === true;
+  const epoch = win?.epoch;
   useEffect(() => {
     if (active && channelId) void useStore.getState().loadInitialMessages(channelId);
-  }, [active, channelId, hasWindow, stale, unloaded]);
+  }, [active, channelId, hasWindow, stale, unloaded, epoch]);
   // A tab left open for a day holds file URLs that have run out: coming back to it reads them again.
   useEffect(() => {
     if (!active || !channelId) return;
