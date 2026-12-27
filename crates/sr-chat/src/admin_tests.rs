@@ -2,8 +2,8 @@
 
 use crate::admin_repo::MemberFilter;
 use crate::admin_rules::{ChannelMove, GuildPatch, MemberPatch};
-use crate::channel_rules::ChannelPatch;
-use crate::domain::Member;
+use crate::channel_rules::{ChannelPatch, NewChannel};
+use crate::domain::{ChannelType, Member};
 use crate::error::ChatError;
 use crate::limits::ChatLimits;
 use crate::memory::MemoryRepo;
@@ -997,4 +997,211 @@ async fn the_system_user_cannot_be_kicked_banned_or_given_roles() {
         f.svc.assign_role(OWNER, f.guild, system, role, true).await,
         Err(ChatError::MissingPermissions)
     ));
+}
+
+// ------------------------------------------- new and copied channels (D-1105, D-1108), bulk moves (D-1057)
+
+fn hide_from(target: sr_core::Snowflake, kind: OverwriteKind) -> Overwrite {
+    Overwrite {
+        id: target,
+        kind,
+        allow: Permissions::empty(),
+        deny: Permissions::VIEW_CHANNEL,
+    }
+}
+
+async fn channel_count(f: &Fx) -> usize {
+    f.svc.list_channels(OWNER, f.guild).await.unwrap().len()
+}
+
+#[tokio::test]
+async fn a_channel_created_in_a_private_category_is_private() {
+    let f = fx().await;
+    let everyone = hide_from(f.guild.snowflake(), OverwriteKind::Role);
+    f.svc
+        .set_overwrite(OWNER, f.text_cat, everyone)
+        .await
+        .unwrap();
+    // Manage Channels alone is enough: the result is no more open than the category.
+    let managers = role_with(&f, Permissions::MANAGE_CHANNELS).await;
+    f.svc
+        .assign_role(OWNER, f.guild, BOB, managers, true)
+        .await
+        .unwrap();
+    let mut input = NewChannel::new(ChannelType::Text, "plans");
+    input.parent_id = Some(f.text_cat);
+    let made = f.svc.create_channel(BOB, f.guild, input).await.unwrap();
+    let view = f.svc.get_channel_view(OWNER, made.id).await.unwrap();
+    assert_eq!(view.overwrites, vec![everyone]);
+    assert!(matches!(
+        f.svc.get_channel_view(CAROL, made.id).await,
+        Err(ChatError::MissingAccess)
+    ));
+}
+
+#[tokio::test]
+async fn named_overwrites_without_manage_roles_create_nothing() {
+    let f = fx().await;
+    let managers = role_with(&f, Permissions::MANAGE_CHANNELS).await;
+    f.svc
+        .assign_role(OWNER, f.guild, BOB, managers, true)
+        .await
+        .unwrap();
+    let before = channel_count(&f).await;
+    let everyone = hide_from(f.guild.snowflake(), OverwriteKind::Role);
+    assert!(matches!(
+        f.svc
+            .create_channel_with(
+                BOB,
+                f.guild,
+                NewChannel::new(ChannelType::Text, "secret"),
+                vec![everyone],
+            )
+            .await,
+        Err(ChatError::MissingPermissions)
+    ));
+    assert_eq!(channel_count(&f).await, before);
+}
+
+#[tokio::test]
+async fn a_copy_keeps_the_sources_overwrites_and_settings_or_is_refused() {
+    let f = fx().await;
+    let managers = role_with(&f, Permissions::MANAGE_CHANNELS).await;
+    f.svc
+        .assign_role(OWNER, f.guild, BOB, managers, true)
+        .await
+        .unwrap();
+    f.svc
+        .set_overwrite(
+            OWNER,
+            f.general,
+            hide_from(f.guild.snowflake(), OverwriteKind::Role),
+        )
+        .await
+        .unwrap();
+    f.svc
+        .edit_channel(
+            OWNER,
+            f.general,
+            ChannelPatch {
+                nsfw: Some(true),
+                rate_limit_per_user: Some(30),
+                ..Default::default()
+            },
+            ChannelMove::default(),
+        )
+        .await
+        .unwrap();
+    let copy = || {
+        let mut input = NewChannel::new(ChannelType::Text, "general");
+        input.copy_from = Some(f.general);
+        input
+    };
+    let before = channel_count(&f).await;
+
+    // Bob cannot see the source.
+    assert!(matches!(
+        f.svc.create_channel(BOB, f.guild, copy()).await,
+        Err(ChatError::MissingAccess)
+    ));
+    // He sees it but lacks Manage Roles, and the source has its own permissions.
+    f.svc
+        .set_overwrite(
+            OWNER,
+            f.general,
+            Overwrite {
+                id: BOB.snowflake(),
+                kind: OverwriteKind::Member,
+                allow: Permissions::VIEW_CHANNEL,
+                deny: Permissions::empty(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        f.svc.create_channel(BOB, f.guild, copy()).await,
+        Err(ChatError::MissingPermissions)
+    ));
+    assert_eq!(channel_count(&f).await, before);
+
+    let roles = role_with(&f, Permissions::MANAGE_ROLES).await;
+    f.svc
+        .assign_role(OWNER, f.guild, BOB, roles, true)
+        .await
+        .unwrap();
+    let made = f.svc.create_channel(BOB, f.guild, copy()).await.unwrap();
+    assert!(made.nsfw);
+    assert_eq!(made.rate_limit_per_user, 30);
+    let source = f.svc.get_channel_view(OWNER, f.general).await.unwrap();
+    let view = f.svc.get_channel_view(OWNER, made.id).await.unwrap();
+    assert_eq!(view.overwrites, source.overwrites);
+    assert!(matches!(
+        f.svc.get_channel_view(CAROL, made.id).await,
+        Err(ChatError::MissingAccess)
+    ));
+}
+
+#[tokio::test]
+async fn a_bulk_move_needs_the_permission_in_every_channel_it_changes() {
+    let f = fx().await;
+    let managers = role_with(&f, Permissions::MANAGE_CHANNELS).await;
+    f.svc
+        .assign_role(OWNER, f.guild, BOB, managers, true)
+        .await
+        .unwrap();
+    let hidden = hide_from(BOB.snowflake(), OverwriteKind::Member);
+    f.svc.set_overwrite(OWNER, f.general, hidden).await.unwrap();
+    let at = |position| ChannelMove {
+        position: Some(position),
+        ..Default::default()
+    };
+    let cat_before = f.svc.get_channel_view(OWNER, f.text_cat).await.unwrap();
+
+    // One refused entry refuses the whole request.
+    assert!(matches!(
+        f.svc
+            .reorder_channels(BOB, f.guild, vec![(f.text_cat, at(9)), (f.general, at(9))])
+            .await,
+        Err(ChatError::MissingPermissions)
+    ));
+    assert_eq!(
+        f.svc.get_channel_view(OWNER, f.text_cat).await.unwrap(),
+        cat_before
+    );
+    // Syncing alone is a change too.
+    let lock = ChannelMove {
+        lock_permissions: true,
+        ..Default::default()
+    };
+    assert!(matches!(
+        f.svc
+            .reorder_channels(BOB, f.guild, vec![(f.general, lock)])
+            .await,
+        Err(ChatError::MissingPermissions)
+    ));
+
+    // An entry that changes nothing is ignored.
+    let general = f.svc.get_channel_view(OWNER, f.general).await.unwrap();
+    let moved = f
+        .svc
+        .reorder_channels(
+            BOB,
+            f.guild,
+            vec![
+                (f.text_cat, at(9)),
+                (f.general, at(general.channel.position)),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].channel.id, f.text_cat);
+    assert_eq!(
+        f.svc
+            .get_channel_view(OWNER, f.general)
+            .await
+            .unwrap()
+            .overwrites,
+        vec![hidden]
+    );
 }
