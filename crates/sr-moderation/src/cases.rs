@@ -15,6 +15,7 @@ use crate::model::{
     ReporterView, Routing, TargetKind, Who,
 };
 use crate::rules::{self, CaseHead};
+use crate::self_cases;
 use crate::service::{GuildAuditKind, Moderation, log_staff, push_event, require_staff};
 
 /// The columns of a case row (aliased `c`) that [`summary_from`] and [`head_from`] read.
@@ -78,7 +79,9 @@ pub(crate) struct Loaded {
     pub(crate) subject_account_id: Option<i64>,
     linked_case_id: Option<i64>,
     outcome: String,
-    access: Access,
+    pub(crate) access: Access,
+    /// The case is about the viewer, who is the sole platform staff member (D-1063): read only.
+    pub(crate) own: bool,
 }
 
 pub(crate) async fn load(
@@ -98,25 +101,63 @@ pub(crate) async fn load(
         .await?
         .ok_or(ModError::NotFound("case"))?;
     let summary = summary_from(&row)?;
-    let access = rules::access(&head_of(&summary), who);
+    let mut access = rules::access(&head_of(&summary), who);
     if access == Access::None {
         // Not told apart from a case that does not exist.
         return Err(ModError::NotFound("case"));
     }
+    // D-1063: nobody opens or acts on a case about themselves.
+    let subject_person_id = row.try_get("subject_person_id")?;
+    let subject_account_id = row.try_get("subject_account_id")?;
+    let own = self_cases::is_about(conn, who.user_id(), subject_person_id, subject_account_id).await?;
+    if own {
+        if !self_cases::sole_case_staff(conn, who).await? {
+            return Err(ModError::NotFound("case"));
+        }
+        access = Access::Read;
+    }
     if access < need {
         return Err(match (who, need) {
-            (Who::Staff(_), Access::Manage) => ModError::MissingPermission("MANAGE_CASES"),
+            (Who::Staff(_), Access::Manage) if !own => ModError::MissingPermission("MANAGE_CASES"),
             _ => ModError::Forbidden,
         });
     }
     Ok(Loaded {
-        subject_person_id: row.try_get("subject_person_id")?,
-        subject_account_id: row.try_get("subject_account_id")?,
+        subject_person_id,
+        subject_account_id,
         linked_case_id: row.try_get("linked_case_id")?,
         outcome: row.try_get("outcome")?,
         summary,
         access,
+        own,
     })
+}
+
+/// The reported content alone: the reported message without the ones around it (in a DM those name the
+/// reporter), and the target summary.
+fn reported_content_only(evidence: Vec<CaseEvidence>) -> Vec<CaseEvidence> {
+    evidence
+        .into_iter()
+        .filter_map(|mut e| {
+            match e.kind.as_str() {
+                "message_snapshot" => {
+                    if let Some(m) = e.payload.get_mut("messages").and_then(Value::as_array_mut) {
+                        m.retain(|x| x.get("target").and_then(Value::as_bool) == Some(true));
+                    }
+                }
+                "target_summary" => {
+                    // A guestbook note's page owner may be who reported it.
+                    if let Some(o) = e.payload.as_object_mut() {
+                        o.remove("profile_id");
+                        o.remove("profile_username");
+                    }
+                }
+                _ => return None,
+            }
+            e.report_id = None;
+            Some(e)
+        })
+        .collect()
 }
 
 /// The move a state change asks for.
@@ -143,8 +184,8 @@ pub const RECORDABLE_ACTIONS: &[&str] = &[
 ];
 
 impl Moderation {
-    /// The summary of a case the caller can see (after an action changed it).
-    pub(crate) async fn case_summary_for(&self, who: &Who<'_>, id: i64) -> ModResult<CaseSummary> {
+    /// The summary of a case the caller can see; 404 for one they cannot, including one about them.
+    pub async fn case_summary_for(&self, who: &Who<'_>, id: i64) -> ModResult<CaseSummary> {
         let mut conn = self.pool.acquire().await?;
         Ok(load(&mut conn, who, id, Access::Read, false).await?.summary)
     }
@@ -217,6 +258,12 @@ impl Moderation {
                 }
             }
         }
+        // D-1063: a case about the viewer is not in their list (the sole platform staff member excepted).
+        let not_own = {
+            let mut conn = self.pool.acquire().await?;
+            self_cases::list_filter(&mut conn, who).await?
+        };
+        q.push(" AND ").push(not_own);
         if let Some(s) = f.state {
             q.push(" AND c.state = ").push_bind(s.as_str());
         }
@@ -275,9 +322,24 @@ impl Moderation {
     /// Reading a reporter's name as platform staff and opening a DM snapshot are written to the access log
     /// before anything is returned (D-125, D-209, D-214).
     pub async fn get_case(&self, who: &Who<'_>, id: i64) -> ModResult<CaseDetail> {
+        self.get_case_view(who, id, false).await
+    }
+
+    /// [`Self::get_case`] for a caller that may be kept from the content. `channel_hidden` is the route's word
+    /// that a server moderator cannot view the reported channel and read its history (D-1065): no snapshot, no
+    /// text anybody wrote and no reporter. It changes nothing for platform staff.
+    pub async fn get_case_view(
+        &self,
+        who: &Who<'_>,
+        id: i64,
+        channel_hidden: bool,
+    ) -> ModResult<CaseDetail> {
         let limits = self.limits().await?;
         let mut tx = self.pool.begin().await?;
         let loaded = load(&mut tx, who, id, Access::Read, false).await?;
+        let own = loaded.own;
+        let hidden = channel_hidden && matches!(who, Who::GuildMod { .. });
+        let no_words = own || hidden;
 
         let report_rows = sqlx::query(
             "SELECT r.id, r.category, r.note, r.state, r.moderators_may_see, r.reporter_id, \
@@ -293,16 +355,20 @@ impl Moderation {
         let mut reporter_shown = false;
         for r in &report_rows {
             let may: bool = r.try_get("moderators_may_see")?;
-            let visible = rules::reporter_visible(who, may);
+            let visible = !no_words && rules::reporter_visible(who, may);
             reporter_shown |= visible && matches!(who, Who::Staff(_));
             reports.push(CaseReport {
                 id: r.try_get("id")?,
                 category: ReportCategory::parse(&r.try_get::<String, _>("category")?)
                     .unwrap_or(ReportCategory::Other),
-                note: r.try_get("note")?,
+                note: if no_words {
+                    String::new()
+                } else {
+                    r.try_get("note")?
+                },
                 state: crate::model::ReportState::parse(&r.try_get::<String, _>("state")?)
                     .unwrap_or(crate::model::ReportState::Received),
-                moderators_may_see_name: may,
+                moderators_may_see_name: may && !no_words,
                 reporter: if visible {
                     Some(ReporterView {
                         account_id: r.try_get("reporter_id")?,
@@ -329,7 +395,7 @@ impl Moderation {
         let mut private_opened = false;
         for r in &evidence_rows {
             let private: bool = r.try_get("private")?;
-            if private && !matches!(who, Who::Staff(_)) {
+            if hidden || (private && !matches!(who, Who::Staff(_))) {
                 continue;
             }
             private_opened |= private;
@@ -408,7 +474,7 @@ impl Moderation {
         let holds = holds_of_case(&mut tx, id, limits.hold_review_days).await?;
         let appeal = appeal_of_case(&mut tx, id).await?;
         tx.commit().await?;
-        Ok(CaseDetail {
+        let mut detail = CaseDetail {
             case: loaded.summary,
             subject_person_id: loaded.subject_person_id,
             subject_account_id: loaded.subject_account_id,
@@ -421,7 +487,28 @@ impl Moderation {
             holds,
             appeal,
             access: loaded.access.as_str().to_owned(),
-        })
+            about_viewer: own,
+            channel_hidden: hidden,
+        };
+        if no_words {
+            detail.notes.clear();
+            detail.outcome.clear();
+        }
+        if hidden {
+            for e in &mut detail.events {
+                e.detail = json!({});
+            }
+        }
+        if own {
+            // The sole platform staff member (D-1063): the category and the reported content, nothing that could
+            // say who reported.
+            detail.evidence = reported_content_only(std::mem::take(&mut detail.evidence));
+            detail.events.clear();
+            detail.holds.clear();
+            detail.appeal = None;
+            detail.linked_case_id = None;
+        }
+        Ok(detail)
     }
 
     // ---- opening ----------------------------------------------------------------------------------------------
@@ -910,7 +997,7 @@ impl Moderation {
         .await?;
         tx.commit().await?;
         let dm = format!(
-            "A moderator sent you a warning ({}):\n\n{}\n\nIf you think this is a mistake, reply to the staff or appeal from your account.",
+            "A moderator sent you a warning ({}):\n\n{}\n\nIf you think this is a mistake, write to the staff at the contact shown on the Help page.",
             cur.summary.category.as_str().replace('_', " "),
             text
         );

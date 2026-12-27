@@ -9,11 +9,11 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::Row;
 use sr_admin::{AccessKind, Caller};
 use sr_core::PlatformPermissions as P;
 use utoipa::ToSchema;
 
+use crate::cases::load;
 use crate::error::{ModError, ModResult, conflict, invalid};
 use crate::model::{Access, CaseState, CaseSummary, TargetKind, Who};
 use crate::rules;
@@ -326,46 +326,32 @@ async fn now_ms(pool: &sqlx::PgPool) -> ModResult<i64> {
 }
 
 /// What `perform_action` needs to know about a case.
-pub(crate) struct ActionCase {
-    pub access: Access,
-    pub state: CaseState,
-    pub guild_id: Option<i64>,
-    pub target_kind: TargetKind,
-    pub target_id: Option<i64>,
-    pub target_channel: Option<i64>,
-    pub subject_account: Option<i64>,
+struct ActionCase {
+    access: Access,
+    state: CaseState,
+    guild_id: Option<i64>,
+    target_kind: TargetKind,
+    target_id: Option<i64>,
+    target_channel: Option<i64>,
+    subject_account: Option<i64>,
 }
 
 impl Moderation {
+    /// Loaded like every other case route, so a case about the caller answers as `load` says (D-1063).
     async fn get_case_for_action(&self, who: &Who<'_>, id: i64) -> ModResult<ActionCase> {
-        let row = sqlx::query(
-            "SELECT state, routing, guild_id, target_kind, target_id, target_channel_id, subject_account_id \
-             FROM moderation_cases WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(ModError::NotFound("case"))?;
-        let target_kind = TargetKind::parse(&row.try_get::<String, _>("target_kind")?)
-            .unwrap_or(TargetKind::Other);
-        let head = rules::CaseHead {
-            routing: crate::model::Routing::parse(&row.try_get::<String, _>("routing")?)
-                .unwrap_or(crate::model::Routing::Platform),
-            guild_id: row.try_get("guild_id")?,
-            target_kind,
-        };
-        let access = rules::access(&head, who);
-        if access == Access::None {
-            return Err(ModError::NotFound("case"));
+        let mut conn = self.pool.acquire().await?;
+        let c = load(&mut conn, who, id, Access::Read, false).await?;
+        if c.own {
+            return Err(ModError::Forbidden);
         }
         Ok(ActionCase {
-            access,
-            state: CaseState::parse(&row.try_get::<String, _>("state")?).unwrap_or(CaseState::Open),
-            guild_id: head.guild_id,
-            target_kind,
-            target_id: row.try_get("target_id")?,
-            target_channel: row.try_get("target_channel_id")?,
-            subject_account: row.try_get("subject_account_id")?,
+            access: c.access,
+            state: c.summary.state,
+            guild_id: c.summary.guild_id,
+            target_kind: c.summary.target_kind,
+            target_id: c.summary.target_id,
+            target_channel: c.summary.target_channel_id,
+            subject_account: c.subject_account_id,
         })
     }
 }
