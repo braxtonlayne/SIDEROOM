@@ -62,6 +62,13 @@ impl OutputStorage for S3OutputStorage {
             .await
             .map_err(|e| e.to_string())
     }
+
+    async fn abort_multipart(&self, key: &str, upload_id: &str) -> Result<(), String> {
+        self.s3
+            .abort(key, upload_id)
+            .await
+            .map_err(|e| e.to_string())
+    }
 }
 
 /// One presigned `PUT` per output, over any [`ObjectStorage`] that can presign uploads.

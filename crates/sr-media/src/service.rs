@@ -5,7 +5,8 @@
 //! Flow of an original: [`MediaService::begin_upload`] reserves an asset and hands out presigned
 //! multipart `PUT` URLs, the browser sends the file straight to storage,
 //! [`MediaService::complete_upload`] checks the object and queues the `cinema.probe` job, and
-//! [`MediaService::run_probe`] (the job handler) streams the original to a spool file, runs
+//! [`MediaService::run_probe`] (the job handler) has a transcode worker probe the original with a `probe` job
+//! (D-1074). Only when `SR_FFPROBE` is set does the server stream the original to a spool file, run
 //! `ffprobe` through the [`CommandRunner`], plans the review proxy and the ladder and enqueues
 //! them for the workers. Everything fails with words an operator can act on, including a server
 //! without `ffprobe`.
@@ -20,7 +21,8 @@ use crate::retention::{self, RetentionPolicy};
 use crate::retranscode::{JobPriority, RetranscodePlan, RetranscodeRequest, RetranscodeScope};
 use crate::runner::CommandRunner;
 use crate::worker_api::{
-    JobSpec, MAX_PARTS, NewJob, OutputStorage, PartDone, PartUrl, TokenScope, token_hash,
+    JobKind, JobSpec, JobState, MAX_PARTS, NewJob, OutputStorage, PartDone, PartUrl, TokenScope,
+    token_hash,
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -44,11 +46,15 @@ pub const UPLOAD_PART_SIZE: u64 = 128 * 1024 * 1024;
 pub const UPLOAD_URL_TTL_SECS: u64 = 6 * 3600;
 /// An upload slot that was never completed expires after this long.
 pub const SLOT_EXPIRY_MS: i64 = 24 * 60 * 60 * 1000;
+/// A probe for a worker goes ahead of encodes: the upload is waiting on it.
+pub const PROBE_PRIORITY: u8 = 10;
 /// Priorities of the jobs a probe enqueues (the review proxy goes first).
 pub const PROXY_PRIORITY: u8 = 9;
 pub const LADDER_PRIORITY: u8 = 5;
 /// A member's conversion in their own bucket waits behind the instance's own jobs (BYOS-CNV-003).
 pub const MOUNT_PRIORITY: u8 = 4;
+/// Assets the retention sweep reads at a time.
+pub const RETENTION_PAGE: u32 = 5000;
 
 pub const KIND_PROBE_JOB: &str = "cinema.probe";
 
@@ -57,8 +63,8 @@ pub const KIND_PROBE_JOB: &str = "cinema.probe";
 pub struct MediaSettings {
     /// Largest original accepted (`cinema.upload.max_gb`).
     pub max_upload_bytes: u64,
-    /// The `ffprobe` executable (`cinema.ffprobe_path`).
-    pub ffprobe: String,
+    /// The `ffprobe` this server runs itself (`SR_FFPROBE`). `None`: a transcode worker probes (D-1074).
+    pub ffprobe: Option<String>,
     /// Where originals are spooled for probing. Needs room for the largest original.
     pub spool_dir: PathBuf,
     pub retention: RetentionPolicy,
@@ -69,7 +75,7 @@ impl Default for MediaSettings {
     fn default() -> Self {
         Self {
             max_upload_bytes: 60 * 1024 * 1024 * 1024,
-            ffprobe: "ffprobe".to_owned(),
+            ffprobe: Some("ffprobe".to_owned()),
             spool_dir: std::env::temp_dir().join("sideroom-probe"),
             retention: RetentionPolicy::default(),
             transcode: TranscodeSettings::default(),
@@ -163,6 +169,9 @@ pub struct AssetStatus {
     /// The probe, summarised for the editor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub probe: Option<ProbeSummary>,
+    /// Present only while a `probe` job waits for a worker: whether a worker that can take it is connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_worker_connected: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -355,6 +364,8 @@ impl MediaService {
                 .init_multipart(&key, content_type)
                 .await
                 .map_err(storage_err)?;
+            // Kept so the sweep can abort an upload that is never completed.
+            self.repo.set_multipart_upload(id, Some(&upload_id)).await?;
             let mut parts = Vec::new();
             for n in 1..=n_parts {
                 let part_number = u32::try_from(n).map_err(|_| storage_err("part number"))?;
@@ -458,6 +469,10 @@ impl MediaService {
             .mark_uploaded(id, i64::try_from(head.size).unwrap_or(i64::MAX))
             .await?
             .ok_or_else(|| MediaError::Conflict("the asset changed state".into()))?;
+        // The upload is complete: there is nothing left to abort.
+        if let Err(e) = self.repo.set_multipart_upload(id, None).await {
+            tracing::warn!(error = %e, asset = id, "could not clear the finished upload id");
+        }
         if let Err(e) = self.queue.enqueue_probe(id).await {
             // The asset stays `uploaded`; the re-probe action queues it again.
             tracing::error!(error = %e, asset = id, "could not queue the probe job");
@@ -488,6 +503,10 @@ impl MediaService {
             )
             .await?
             .ok_or_else(|| MediaError::Conflict("this asset cannot be probed again".into()))?;
+        // Forget the stored result, or the job would plan from it again instead of probing.
+        self.repo
+            .record_probe(id, &serde_json::Value::Null, 0)
+            .await?;
         self.queue
             .enqueue_probe(id)
             .await
@@ -519,7 +538,34 @@ impl MediaService {
             .await?
             .and_then(|v| serde_json::from_value::<ProbeResult>(v).ok())
             .map(|p| summarise(&p));
-        Ok(AssetStatus { asset, jobs, probe })
+        let waiting = jobs
+            .iter()
+            .any(|j| j.kind == JobKind::Probe && j.state == JobState::Queued);
+        let probe_worker_connected = if waiting {
+            Some(self.probe_worker_connected().await?)
+        } else {
+            None
+        };
+        Ok(AssetStatus {
+            asset,
+            jobs,
+            probe,
+            probe_worker_connected,
+        })
+    }
+
+    /// Whether a connected worker of the operator's can take a probe job (a member's own worker cannot).
+    async fn probe_worker_connected(&self) -> MediaResult<bool> {
+        let instance = TokenScope::Instance.to_column();
+        let tokens = self.repo.list_tokens().await?;
+        Ok(self.workers().await?.iter().any(|w| {
+            w.online
+                && !w.drain
+                && w.capabilities.probe
+                && tokens
+                    .iter()
+                    .any(|t| t.id == w.token_id && t.scope == instance)
+        }))
     }
 
     pub async fn list_assets(&self, q: AssetQuery) -> MediaResult<Vec<Asset>> {
@@ -548,8 +594,9 @@ impl MediaService {
 
     // ---- probe and planning ----
 
-    /// The `cinema.probe` job: spool the original, run ffprobe, store the result and enqueue
-    /// the proxy (and the ladder for `auto_ladder` assets). `Err` asks the job runner to retry;
+    /// The `cinema.probe` job: get the original probed, store the result and enqueue the proxy (and the
+    /// ladder for `auto_ladder` assets). Without `SR_FFPROBE` the probe is a worker job: this queues it and
+    /// returns, and runs again once the worker's answer is stored. `Err` asks the job runner to retry;
     /// problems with the file or the tools are written to the asset instead and end the job.
     pub async fn run_probe(&self, id: i64, final_attempt: bool) -> MediaResult<()> {
         let Some(asset) = self.repo.get_asset(id).await? else {
@@ -561,15 +608,11 @@ impl MediaService {
         if asset.original_deleted {
             return Ok(());
         }
-        self.repo
-            .transition_asset(
-                id,
-                &[AssetState::Uploaded, AssetState::Probing],
-                AssetState::Probing,
-                None,
-            )
-            .await?;
         let settings = self.settings.snapshot().await;
+        let Some(ffprobe) = settings.ffprobe.clone() else {
+            return self.probe_on_worker(&asset, &settings).await;
+        };
+        self.start_probing(id).await?;
         let spool = match self.spool(&asset, &settings).await {
             Ok(p) => p,
             Err(e) => {
@@ -582,20 +625,63 @@ impl MediaService {
             }
         };
         let runner = Arc::clone(&self.runner);
-        let ffprobe = settings.ffprobe.clone();
+        let program = ffprobe.clone();
         let path = spool.to_string_lossy().replace('\\', "/");
-        let result = tokio::task::spawn_blocking(move || probe_file(&*runner, &ffprobe, &path))
+        let result = tokio::task::spawn_blocking(move || probe_file(&*runner, &program, &path))
             .await
             .map_err(|e| MediaError::Backend(e.to_string()))?;
         let _ = tokio::fs::remove_file(&spool).await;
         let probe = match result {
             Ok(p) => p,
             Err(e) => {
-                self.fail(id, &probe_failure(&e, &settings.ffprobe)).await;
+                self.fail(id, &probe_failure(&e, &ffprobe)).await;
                 return Ok(());
             }
         };
         self.after_probe(id, &asset, &probe, &settings).await
+    }
+
+    async fn start_probing(&self, id: i64) -> MediaResult<()> {
+        self.repo
+            .transition_asset(
+                id,
+                &[AssetState::Uploaded, AssetState::Probing],
+                AssetState::Probing,
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// D-1074: plan from the worker's stored answer, or queue the `probe` job it has to answer. The job waits
+    /// for as long as no worker is connected; nothing here marks the upload failed.
+    async fn probe_on_worker(&self, asset: &Asset, settings: &MediaSettings) -> MediaResult<()> {
+        let stored = self
+            .repo
+            .asset_probe(asset.id)
+            .await?
+            .and_then(|v| serde_json::from_value::<ProbeResult>(v).ok());
+        if let Some(probe) = stored {
+            self.start_probing(asset.id).await?;
+            return self.after_probe(asset.id, asset, &probe, settings).await;
+        }
+        let jobs = self
+            .repo
+            .list_jobs(&JobQuery {
+                asset_id: Some(asset.id),
+                kind: Some(JobKind::Probe),
+                limit: 20,
+                ..JobQuery::default()
+            })
+            .await?;
+        let pending = jobs
+            .iter()
+            .any(|j| matches!(j.state, JobState::Queued | JobState::Running));
+        if !pending {
+            self.enqueue_spec(asset, JobSpec::Probe, PROBE_PRIORITY)
+                .await?;
+        }
+        Ok(())
     }
 
     async fn after_probe(
@@ -1022,9 +1108,53 @@ impl MediaService {
         let settings = self.settings.snapshot().await;
         let now = self.now();
         let mut report = SweepReport::default();
-        let facts = self.repo.retention_facts(5000).await?;
-        let plan = retention::plan_cleanup(&settings.retention, &facts, now);
-        report.cold_skipped = u32::try_from(plan.move_to_cold.len()).unwrap_or(u32::MAX);
+        // Every asset, a page at a time: the oldest ones are mostly kept and never leave the first page.
+        let mut after = 0u64;
+        loop {
+            let facts = self
+                .repo
+                .retention_facts_after(after, RETENTION_PAGE)
+                .await?;
+            let Some(last) = facts.last().map(|f| f.asset_id) else {
+                break;
+            };
+            if last <= after {
+                break;
+            }
+            after = last;
+            let plan = retention::plan_cleanup(&settings.retention, &facts, now);
+            self.apply_cleanup(&plan, &mut report).await?;
+        }
+        let cutoff = self.now_ms() - SLOT_EXPIRY_MS;
+        report.slots_expired =
+            u32::try_from(self.repo.expire_slots(cutoff, 200).await?.len()).unwrap_or(u32::MAX);
+        self.abort_abandoned_uploads().await?;
+        report.prefixes_collected = self.collect_garbage().await?;
+        Ok(report)
+    }
+
+    /// Free the parts of uploads that will never be completed. A failed abort is tried again next sweep.
+    async fn abort_abandoned_uploads(&self) -> MediaResult<()> {
+        for (id, key, upload_id) in self.repo.abandoned_uploads(200).await? {
+            match self.outputs.abort_multipart(&key, &upload_id).await {
+                Ok(()) => self.repo.set_multipart_upload(id, None).await?,
+                Err(e) => {
+                    tracing::warn!(error = %e, asset = id, "could not abort an abandoned upload");
+                    // Touched again, so it goes to the back of the line.
+                    self.repo.set_multipart_upload(id, Some(&upload_id)).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn apply_cleanup(
+        &self,
+        plan: &retention::CleanupPlan,
+        report: &mut SweepReport,
+    ) -> MediaResult<()> {
+        let moves = u32::try_from(plan.move_to_cold.len()).unwrap_or(u32::MAX);
+        report.cold_skipped = report.cold_skipped.saturating_add(moves);
         for (raw, _reason) in &plan.delete_originals {
             let Ok(id) = i64::try_from(*raw) else {
                 continue;
@@ -1066,11 +1196,7 @@ impl MediaService {
             self.repo.mark_proxy_deleted(id).await?;
             report.proxies_deleted += 1;
         }
-        let cutoff = self.now_ms() - SLOT_EXPIRY_MS;
-        report.slots_expired =
-            u32::try_from(self.repo.expire_slots(cutoff, 200).await?.len()).unwrap_or(u32::MAX);
-        report.prefixes_collected = self.collect_garbage().await?;
-        Ok(report)
+        Ok(())
     }
 
     /// Delete the objects under prefixes queued for collection (after a grace period) unless an
@@ -1111,8 +1237,8 @@ impl MediaService {
 fn probe_failure(e: &ProbeError, ffprobe: &str) -> String {
     match e {
         ProbeError::Run(m) => format!(
-            "ffprobe could not be started ({m}). Install FFmpeg on the server or set \
-             cinema.ffprobe_path (currently {ffprobe:?}), then use Probe again."
+            "ffprobe could not be started ({m}). Set SR_FFPROBE (currently {ffprobe:?}) to a working \
+             ffprobe, or remove it so a transcode worker probes, then use Probe again."
         ),
         ProbeError::TimedOut => "ffprobe timed out reading the file".to_owned(),
         ProbeError::Unreadable(m) => format!("ffprobe could not read the file: {m}"),
@@ -1159,7 +1285,8 @@ mod tests {
     #[test]
     fn probe_failures_name_the_remedy() {
         let m = probe_failure(&ProbeError::Run("no such file".into()), "ffprobe");
-        assert!(m.contains("Install FFmpeg") && m.contains("cinema.ffprobe_path"));
+        assert!(m.contains("SR_FFPROBE") && m.contains("transcode worker"));
+        assert!(!m.contains("cinema.ffprobe_path"));
         assert!(probe_failure(&ProbeError::TimedOut, "ffprobe").contains("timed out"));
     }
 }

@@ -38,19 +38,25 @@ pub const MAX_UPLOAD_GB_SETTING: &str = "cinema.upload.max_gb";
 const DEFAULT_MAX_GB: u64 = 60;
 
 /// Operator settings: the upload limit from `platform_settings`; the `ffprobe` executable
-/// (`SR_FFPROBE`, default `ffprobe`) and the spool directory (`SR_MEDIA_SPOOL`, default the OS temp
-/// directory) from the environment, because they describe this machine.
+/// (`SR_FFPROBE`; unset means a transcode worker probes, D-1074) and the spool directory
+/// (`SR_MEDIA_SPOOL`, default the OS temp directory) from the environment, because they describe
+/// this machine.
 pub struct PgMediaSettings {
     pool: PgPool,
-    ffprobe: String,
+    ffprobe: Option<String>,
     spool: PathBuf,
+}
+
+/// The server probes in-process only when `SR_FFPROBE` names a program.
+fn explicit_ffprobe(value: Option<String>) -> Option<String> {
+    value.filter(|v| !v.trim().is_empty())
 }
 
 impl PgMediaSettings {
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
-            ffprobe: std::env::var("SR_FFPROBE").unwrap_or_else(|_| "ffprobe".to_owned()),
+            ffprobe: explicit_ffprobe(std::env::var("SR_FFPROBE").ok()),
             spool: std::env::var("SR_MEDIA_SPOOL")
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| std::env::temp_dir().join("sideroom-probe")),
@@ -256,6 +262,16 @@ impl sr_media::playback::PlaybackSource for PgPlaybackSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_server_probes_only_when_ffprobe_is_named() {
+        assert_eq!(explicit_ffprobe(None), None);
+        assert_eq!(explicit_ffprobe(Some("  ".to_owned())), None);
+        assert_eq!(
+            explicit_ffprobe(Some("/opt/ff/ffprobe".to_owned())).as_deref(),
+            Some("/opt/ff/ffprobe")
+        );
+    }
 
     #[test]
     fn the_storage_prefix_is_the_cdn_base_without_the_cdn_root() {
