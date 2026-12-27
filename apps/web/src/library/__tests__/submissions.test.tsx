@@ -293,6 +293,41 @@ describe('Library submission page', () => {
     expect(screen.queryByRole('button', { name: 'Submit for review' })).toBeNull();
   });
 
+  it('gives the slot up and leaves the picker usable when the file does not arrive (LC-4)', async () => {
+    const log = useSubmissionsApi({ chapters: [draftChapter(1)] });
+    let slot = false;
+    server.use(
+      http.post('*/api/v1/submissions/:id/library/chapters/:c/uploads', () => {
+        slot = true;
+        return HttpResponse.json(
+          {
+            upload: upload({ status: 'awaiting_upload' }),
+            upload_url: 'http://storage.test/put/u1',
+            upload_method: 'PUT',
+            expires_in_secs: 600,
+            max_bytes: 1000,
+          },
+          { status: 201 },
+        );
+      }),
+      http.put('http://storage.test/put/u1', () => new HttpResponse(null, { status: 500 })),
+      // The server still lists the slot as awaiting, as it would had the abort not reached it.
+      http.get('*/api/v1/submissions/:id/library/chapters/:c/uploads', () =>
+        HttpResponse.json({ uploads: slot ? [upload({ status: 'awaiting_upload' })] : [] }),
+      ),
+      http.delete('*/api/v1/submissions/:id/library/uploads/:u', () => {
+        log.posts.push({ path: 'abort', body: undefined });
+        return HttpResponse.json(upload({ status: 'expired' }));
+      }),
+    );
+    const user = userEvent.setup();
+    renderAt('/library/submissions/1');
+    const input = await screen.findByLabelText('Choose a file for chapter 1');
+    await user.upload(input, new File(['PK'], 'ch1.cbz', { type: 'application/zip' }));
+    await waitFor(() => expect(log.posts.some((p) => p.path === 'abort')).toBe(true));
+    await waitFor(() => expect(input).toBeEnabled());
+  });
+
   it('sends the first page of an uploaded PDF as the series cover (G-78)', async () => {
     const fake: PdfjsLike = {
       getDocument: () => ({

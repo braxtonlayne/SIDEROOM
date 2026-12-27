@@ -17,9 +17,16 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useT, type MessageKey } from '../i18n';
 import * as rv from '../review/api';
+import { abortUpload } from '../review/apiP13';
 import { NamingGuide } from '../review/NamingGuide';
 import { DuplicateWarning, SeriesMetaEditor } from '../review/SeriesMetaEditor';
-import { FolderImport, RESUMABLE_FROM, UploadDock, getUploadManager } from '../review/UploadDock';
+import {
+  FolderImport,
+  RESUMABLE_FROM,
+  UploadDock,
+  getUploadManager,
+  useUploads,
+} from '../review/UploadDock';
 import { errorMessages } from '../review/api';
 import {
   ItemChip,
@@ -919,7 +926,14 @@ function UploadCell({
         filename: file.name,
         size_bytes: file.size,
       });
-      await rv.putFile(slot, file);
+      try {
+        await rv.putFile(slot, file);
+      } catch (e) {
+        // Give the slot up, or the chapter would show an upload in progress until it expires (LC-4).
+        await abortUpload(submissionId, slot.upload.id).catch(() => undefined);
+        await uploads.refetch();
+        throw e;
+      }
       await rv.completeUpload(submissionId, slot.upload.id);
       // A PDF has no page images, so its first page, drawn in the browser, becomes the series cover. Best
       // effort: a missing pdf.js or a refused image never fails the upload itself.
@@ -939,8 +953,20 @@ function UploadCell({
     }
   };
 
+  const { tasks } = useUploads();
+  const held = tasks.some(
+    (x) =>
+      x.submissionId === submissionId &&
+      x.chapterId === chapter.id &&
+      (x.state === 'queued' || x.state === 'running'),
+  );
+  // A slot the server still awaits counts only while this page is sending it: after a failed or abandoned
+  // upload a new file may be chosen at once, and it takes the old slot's place (LC-4).
   const busy =
-    sending || (!!latest && ['awaiting_upload', 'queued', 'running'].includes(latest.status));
+    sending ||
+    (!!latest &&
+      (['queued', 'running'].includes(latest.status) ||
+        (latest.status === 'awaiting_upload' && held)));
   return (
     <div className="rv-stack" style={{ gap: 4 }}>
       <span>
