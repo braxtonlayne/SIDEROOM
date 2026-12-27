@@ -1,12 +1,14 @@
 import { Button, DropdownMenu, Icon, type MenuEntry } from '@sideroom/ui';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { apiFetch } from '../../api/client';
 import { useT } from '../../i18n';
-import { Composer } from '../Composer';
-import { useCurrentUser, useGuild, type Message } from '../data';
+import { Composer, type ComposerHandle } from '../Composer';
+import { useChannels, useCurrentUser, useGuild, useMessages, type Message } from '../data';
 import { isMuted, MUTE_DURATIONS, useNotifSettings } from '../shell/notifSettings';
 import { ThreadMembers } from './ThreadMembers';
 import { ThreadSettingsDialog } from './ThreadSettingsDialog';
+import { ThreadTagsDialog } from './ThreadTagsDialog';
+import { threadCaps } from './threadCaps';
 import { MessageList } from '../MessageList';
 import { useLoungeGoto, useLoungeGotoThread } from '../nav';
 import { useMyTimeout } from '../timeout';
@@ -38,6 +40,11 @@ export function ThreadPane({
   const [missing, setMissing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [tagsOpen, setTagsOpen] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const composer = useRef<ComposerHandle | null>(null);
+  const { messages } = useMessages(threadId);
+  const parent = useChannels(guildId).find((c) => c.id === parentId);
   const me = useCurrentUser();
   const notif = useNotifSettings((s) => s.byGuild[guildId]);
   const muted = isMuted(notif?.channels[threadId]);
@@ -79,11 +86,46 @@ export function ThreadPane({
     }
   };
 
-  const canManage =
-    !!thread &&
-    (thread.ownerId === me.id ||
-      !!guild?.permissions.manageChannels ||
-      !!guild?.permissions.manageMessages);
+  const perms = parent?.permissions;
+  const manageThreads = perms?.manageThreads ?? guild?.permissions.manageThreads ?? false;
+  const forumPost = parent?.type === 'forum' || parent?.type === 'media';
+  const caps = thread
+    ? threadCaps({
+        thread,
+        viewerId: me.id,
+        manageThreads,
+        sendInThreads: !timedOutUntil && (perms?.sendInThreads ?? true),
+        forumPost,
+      })
+    : null;
+  const change = (patch: Parameters<ReturnType<typeof useThreads.getState>['update']>[1]) =>
+    void useThreads.getState().update(threadId, patch).catch(failWith('lounge.actionError.thread'));
+  const manageEntries: MenuEntry[] = [];
+  if (caps?.edit)
+    manageEntries.push({
+      label: forumPost ? t('lounge.threadPane.closePost') : t('lounge.threadPane.closeThread'),
+      onSelect: () => change({ archived: true }),
+    });
+  if (caps?.reopen)
+    manageEntries.push({
+      label: forumPost ? t('lounge.threadPane.reopenPost') : t('lounge.threadPane.reopenThread'),
+      onSelect: () => change({ archived: false }),
+    });
+  if (caps?.tags)
+    manageEntries.push({
+      label: t('lounge.threadPane.editTags'),
+      onSelect: () => setTagsOpen(true),
+    });
+  if (caps?.pin && thread)
+    manageEntries.push({
+      label: thread.pinned ? t('lounge.threadPane.unpinPost') : t('lounge.threadPane.pinPost'),
+      onSelect: () => change({ flags: thread.pinned ? 0 : 2 }),
+    });
+  if (caps?.edit || caps?.remove)
+    manageEntries.push({
+      label: t('lounge.threadPane.settings'),
+      onSelect: () => setSettingsOpen(true),
+    });
   const quiet = (p: Promise<void>) => void p.catch(failWith('lounge.actionError.notify'));
   const menu: MenuEntry[] = [
     ...(thread
@@ -116,23 +158,50 @@ export function ThreadPane({
       onSelect: () =>
         fullView ? gotoThread(guildId, parentId, threadId) : goto(guildId, threadId),
     },
-    ...(canManage
-      ? [
-          { type: 'separator' } satisfies MenuEntry,
-          {
-            label: t('lounge.threadPane.settings'),
-            onSelect: () => setSettingsOpen(true),
-          } satisfies MenuEntry,
-        ]
+    ...(manageEntries.length > 0
+      ? [{ type: 'separator' } satisfies MenuEntry, ...manageEntries]
       : []),
   ];
   const name = thread?.name ?? t('lounge.threadPane.defaultName');
   const canSend = !thread?.locked;
+
+  const editLast = () => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m && m.author.id === me.id && !m.pending) {
+        setReplyTo(null);
+        setEditing(m);
+        return;
+      }
+    }
+  };
+
+  // Files dropped on the pane go to this thread's composer, as on the channel beside it (WEBMSG-16).
+  const takesFiles = (e: DragEvent) =>
+    canSend && !timedOutUntil && Array.from(e.dataTransfer?.types ?? []).includes('Files');
+  const drag = {
+    onDragOver: (e: DragEvent) => {
+      if (takesFiles(e)) {
+        e.preventDefault();
+        setDragging(true);
+      }
+    },
+    onDragLeave: (e: DragEvent) => {
+      if (e.currentTarget === e.target) setDragging(false);
+    },
+    onDrop: (e: DragEvent) => {
+      if (!takesFiles(e)) return;
+      e.preventDefault();
+      setDragging(false);
+      composer.current?.addFiles(Array.from(e.dataTransfer?.files ?? []));
+    },
+  };
   return (
     <aside
       className="lng-thread-pane"
       data-expanded={fullView || undefined}
       aria-label={t('lounge.threadPane.label', { name })}
+      {...drag}
     >
       <header className="lng-thread-head">
         <Icon name="list" size={20} />
@@ -203,27 +272,50 @@ export function ThreadPane({
             onCancelEdit={() => setEditing(null)}
           />
           <Composer
+            key={threadId}
+            ref={composer}
             channelId={threadId}
             guildId={guildId}
             target={name}
             canSend={canSend}
             timedOutUntil={timedOutUntil}
-            bypassSlowmode={!!guild?.permissions.manageMessages}
+            slowmodeSeconds={thread?.slowmode}
+            bypassSlowmode={
+              perms
+                ? perms.manageMessages || perms.manageChannels || !!perms.bypassSlowmode
+                : !!(guild?.permissions.manageMessages || guild?.permissions.manageChannels)
+            }
             replyTo={replyTo}
             onCancelReply={() => setReplyTo(null)}
-            onEditLast={() => undefined}
+            onEditLast={editLast}
           />
         </>
       )}
-      {settingsOpen && thread && (
+      {settingsOpen && thread && caps && (
         <ThreadSettingsDialog
           thread={thread}
+          canEdit={caps.edit}
+          canModerate={manageThreads}
+          canDelete={caps.remove}
           onClose={() => setSettingsOpen(false)}
           onDeleted={() => {
             setSettingsOpen(false);
             close();
           }}
         />
+      )}
+      {tagsOpen && thread && (
+        <ThreadTagsDialog
+          thread={thread}
+          canModerate={manageThreads}
+          onClose={() => setTagsOpen(false)}
+        />
+      )}
+      {dragging && (
+        <div className="lng-drop" aria-hidden="true">
+          <Icon name="upload" size={24} />
+          <strong>{t('lounge.channelView.uploadTo', { target: name })}</strong>
+        </div>
       )}
     </aside>
   );

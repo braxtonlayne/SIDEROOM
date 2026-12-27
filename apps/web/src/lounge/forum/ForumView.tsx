@@ -10,6 +10,7 @@ import { useLoungeGotoThread } from '../nav';
 import { threadsOf, useThreads, type ThreadInfo } from '../threads/threadStore';
 import { threadCountLabel } from '../threads/threadCount';
 import { NewPostDialog } from './NewPostDialog';
+import { useStarters, type Starter } from './starters';
 import {
   defaultLayout,
   toForumTag,
@@ -27,44 +28,37 @@ interface ForumChannelInfo {
   flags?: number | null;
 }
 
-interface Starter {
-  text: string;
-  thumb: string | null;
-  /** Reactions on the opening message, all emoji together (LNG-FRM-003). */
-  reactions: number;
-}
-
-const starters = new Map<string, Starter | null>();
-
 /** The first message of a post, fetched once per post (preview text and media thumbnail). */
 function useStarter(threadId: string): Starter | null | undefined {
-  const [v, setV] = useState<Starter | null | undefined>(starters.get(threadId));
+  const cached = useStarters((s) => s.byThread[threadId]);
+  const stale = useStarters((s) => s.stale[threadId] ?? 0);
+  const generation = useStarters((s) => s.generation);
+  const missing = cached === undefined;
   useEffect(() => {
-    if (starters.has(threadId)) return;
+    if (!missing) return;
     let live = true;
     apiFetch<S.Message[]>(`/channels/${threadId}/messages?after=0&limit=1`, { retries: 0 })
       .then((list) => {
+        if (!live) return;
         const m = list[0];
         const img = m?.attachments?.find((a) => (a.content_type ?? '').startsWith('image/'));
-        const s = m
+        const starter = m
           ? {
+              id: m.id,
               text: m.content,
               thumb: img?.url ?? null,
               reactions: (m.reactions ?? []).reduce((n, r) => n + r.count, 0),
             }
           : null;
-        starters.set(threadId, s);
-        if (live) setV(s);
+        useStarters.setState((s) => ({ byThread: { ...s.byThread, [threadId]: starter } }));
       })
-      .catch(() => {
-        starters.set(threadId, null);
-        if (live) setV(null);
-      });
+      // Not kept: the card stays without a preview and the next visit tries again.
+      .catch(() => undefined);
     return () => {
       live = false;
     };
-  }, [threadId]);
-  return v;
+  }, [threadId, missing, stale, generation]);
+  return cached;
 }
 
 function PostCard({

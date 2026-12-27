@@ -237,10 +237,10 @@ describe('Lounge channel header and threads', () => {
     await userEvent.click(within(dialog).getByRole('switch', { name: /Lock thread/ }));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() =>
-      expect(calls.find((c) => c.key === 'PATCH /channels/t1')?.body).toMatchObject({
+      // Only what was changed is sent: the archive duration was left alone.
+      expect(calls.find((c) => c.key === 'PATCH /channels/t1')?.body).toEqual({
         name: 'Trip',
         locked: true,
-        auto_archive_duration: 1440,
       }),
     );
   });

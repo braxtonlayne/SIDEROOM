@@ -8,6 +8,7 @@
 import { create } from 'zustand';
 import { apiFetch } from '../../api/client';
 import { withReauth } from '../../admin/reauth';
+import { clearStarters, dropStalePreview } from '../forum/starters';
 import { onDispatch } from '../../store/events';
 
 export interface ThreadInfo {
@@ -78,7 +79,9 @@ export function toThread(w: WireThread, prev?: ThreadInfo): ThreadInfo | null {
     isPrivate: w.type === undefined ? (prev?.isPrivate ?? false) : w.type === 12,
     slowmode: w.rate_limit_per_user ?? prev?.slowmode ?? 0,
     autoArchive: meta?.auto_archive_duration ?? prev?.autoArchive ?? 1440,
-    appliedTags: w.applied_tags ?? prev?.appliedTags ?? [],
+    // A full channel object leaves `applied_tags` out when the last tag is removed.
+    appliedTags:
+      w.applied_tags ?? (meta && typeof w.flags === 'number' ? [] : (prev?.appliedTags ?? [])),
     pinned:
       w.flags === undefined || w.flags === null ? (prev?.pinned ?? false) : (w.flags & 2) !== 0,
   };
@@ -119,6 +122,9 @@ export interface ThreadsState {
       auto_archive_duration?: number;
       locked?: boolean;
       archived?: boolean;
+      applied_tags?: string[];
+      /** Only the pinned bit (2) is read. */
+      flags?: number;
     },
   ): Promise<void>;
   /** Delete the thread (`DELETE /channels/{thread}`). */
@@ -218,7 +224,10 @@ export const useThreads = create<ThreadsState>()((set, get) => ({
       return t ? { byId: { ...s.byId, [threadId]: { ...t, joined: false } } } : s;
     });
   },
-  reset: () => set({ byId: {}, loadedGuilds: {} }),
+  reset: () => {
+    set({ byId: {}, loadedGuilds: {} });
+    clearStarters();
+  },
 }));
 
 /** Threads of one parent channel: active ones first (newest activity first), then archived. */
@@ -312,6 +321,8 @@ export function applyThreadDispatch(event: string, data: unknown): void {
       return;
     case 'SR_RESYNC': {
       if (d.scope !== 'guild') return;
+      // Edits and removals may have been missed in the gap.
+      clearStarters();
       const gid = String(d.guild_id);
       const keep = named.get(gid);
       named.delete(gid);
@@ -336,9 +347,13 @@ export function applyThreadDispatch(event: string, data: unknown): void {
     case 'THREAD_DELETE':
       if (typeof d.id === 'string') st.remove(d.id);
       return;
+    case 'MESSAGE_UPDATE':
+      if (st.byId[String(d.channel_id)]) dropStalePreview(event, d);
+      return;
     case 'MESSAGE_CREATE':
     case 'MESSAGE_DELETE':
     case 'MESSAGE_DELETE_BULK':
+      if (st.byId[String(d.channel_id)]) dropStalePreview(event, d);
       countMessages(event, d);
       return;
     case 'THREAD_MEMBER_UPDATE':

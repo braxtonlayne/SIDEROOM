@@ -15,6 +15,7 @@ import { TestDeploymentNotice } from '../testdeploy/TestDeploymentNotice';
 import { MiniPlayerMount } from '../cinema/player/MiniPlayerMount';
 import { IncomingCallOverlay } from '../lounge/voice/IncomingCall';
 import { VoiceBridge } from '../lounge/voice/VoiceBridge';
+import { guardFileDrops } from '../lounge/fileDropGuard';
 import { createAppRouter } from '../router';
 import { CrashBoundary, currentRouteName, installCrashTelemetry } from '../crash';
 import { setUnauthorizedHandler } from '../api/client';
@@ -49,6 +50,9 @@ setUnauthorizedHandler(() => {
     .catch(() => undefined);
 });
 const router = createAppRouter();
+
+// WEBMSG-16: a file dropped outside a drop zone must not open in the browser and leave the app.
+guardFileDrops();
 
 // OPS-CRASH-001: unhandled errors and rejections (WASM and WebGPU panics arrive as one of the two) become allow-listed
 // crash reports, with the route NAME and the last 60 ticks. Only this gated bundle installs it (D-385).
