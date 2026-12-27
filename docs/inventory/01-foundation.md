@@ -112,6 +112,7 @@ Phase 0. Spec refs: docs 02, 03, 04, 10, 12.
 - [x] **DS-PRIM-014** [FE] Icon set (original SVGs, 24/20/16 grid) + Icon component
 - [x] **DS-PRIM-015** [FE] Full-screen settings layout (sidebar sections, ESC close, unsaved-changes bar)
 - [x] **DS-PRIM-016** [FE] Ladle stories for every primitive + axe a11y tests *Done: a story for every exported primitive (`packages/ui/src/stories/*.stories.tsx`), all axe-checked; `coverage.test.ts` fails when a component is exported without one.*
+- [ ] **DS-PRIM-017** [FE] `DraftInput`: a text box that keeps what is typed, commits usable values and tidies on blur or Enter *(wave 116 round 2, `packages/ui/src/primitives/DraftInput/DraftInput.tsx`; awaiting CI)*
 
 ## DS-SR — Side Room editorial kit
 - [x] **DS-SR-001** [FE] Eyebrow (hairline + letter-spaced caps), DisplayHeading (serif, italic accent span)

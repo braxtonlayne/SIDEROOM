@@ -1063,3 +1063,10 @@ Nothing has been compiled or run on this branch, so every row is open and awaiti
 - [ ] **SEC-AUD-613** [FE] Low, not scheduled: notification setting: the mail warning of D-1070 is shown whenever the level is above None, because the web cannot tell whether mail is configured (1G).
 - [ ] **SEC-AUD-614** [FE] Low, not scheduled: a case manager without `MANAGE_ACCOUNTS` sees an account id for an appeal with no case, and deleting a note has no revision check (1N).
 - [ ] **SEC-AUD-615** [FE] Low, not scheduled: the member submission page still says "Checking the file" while no worker is connected (1L).
+
+## Wave 116, round 2: audit fixes (2026-12-27)
+
+Nothing was built or run by the builders, so these rows are open and awaiting CI. Details: `docs/dev/handoff/p116-2a.md` to `p116-2o.md`.
+
+- [ ] **SEC-AUD-616** [BE] High: server mute and deafen are stored on the membership (`guild_members.voice_mute`, `voice_deaf`, migration `3130_voice_server_mute.sql`) and survive rejoin and reconnect (2A, D-1101).
+- [ ] **SEC-AUD-617** [BE] High: donation address limits: route `PUT /admin/donations/wallet/gap-limit`, setting `max_unpaid_invoices_per_30_days`, `rate_lock_minutes` removed (2I, D-1068, D-1072).

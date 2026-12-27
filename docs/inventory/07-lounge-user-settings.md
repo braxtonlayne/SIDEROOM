@@ -34,7 +34,7 @@ Phase 1 (SIDE ROOM sections fill in as their phases land). Spec: [lounge-chat](.
 
 ## Data & Privacy
 - [x] **LNG-USET-017** [FE] Activity privacy: share watching & reading (default on, friends + shared servers), per-section toggles, hide age-restricted from activity, pause history _(Activity page: master, watching, reading, age-restricted and pause switches stored in `user_prefs`; nothing publishes activity yet, so they take effect when Cinema and Library share it (p11-userset-fe))_
-- [x] **LNG-USET-018** [FE] Display current activity as status, share detected activities _(Activity page: status and detected-activity switches, stored the same way (p11-userset-fe))_
+- ~~LNG-USET-018~~ [FE] Removed in wave 116 round 2 (D-1083): display current activity as status, share detected activities _(Activity page: status and detected-activity switches, stored the same way (p11-userset-fe))_
 - [x] **LNG-USET-019** [FE] Request my data (status, download link) *Built: sections/DataExport.tsx over GET/POST /users/@me/data-export (status, polling while building, download link, size and expiry); tests p13connections.test.tsx.*
    - The Request my data card states that the export builder (LNG-USET-020) does not exist; the button is disabled.
 - [x] **LNG-USET-020** [BE][JOB] Data export package builder (JSON + attachment index, zipped, 7-day link) *(sr-db data_export.rs, sr-server userset_jobs.rs, routes /users/@me/data-export; tests data_export.rs, userset_pg_tests.rs)*

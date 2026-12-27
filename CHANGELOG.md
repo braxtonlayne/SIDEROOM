@@ -8,6 +8,19 @@ button. The integrator adds the new wave's section at the top from that wave's h
 Write for people who use the place, not for people who build it: what they can now do, what behaves differently, and
 what the operator now has to know. Keep each wave to a handful of lines.
 
+## Phase 116, round 2 - 2026-12-27
+
+- Calls: rejoining after a reload no longer leaves you silent, joining on a second device moves the call there, a reconnect keeps your mute and stage role, a moderator's mute now lasts until it is lifted, a DM call already running shows up when you connect, and new joiners hear the call within about 5 seconds.
+- Messages and threads: message links open on the linked message, "Mark as read" works for channels you have not opened, and messages are no longer lost or marked read unseen. Threads and forum posts can be closed, reopened, pinned and retagged, their owners can save settings again, and a file dropped on a thread is attached. Announcements can be published by hand or automatically, and pins work in direct messages and show for everyone at once.
+- Watching and reading: starting something else leaves the watch party (with a Rejoin button), link parties and Live TV parties keep time properly, and you can choose subtitles and audio. The readers keep your place, the mouse wheel scrolls (Ctrl + scroll zooms) and two-page mode marks a finished chapter read. iPhone video goes full screen, and `.mov` files are converted before upload.
+- Music: the jukebox keeps playing while you browse during a call, 24/7 room music can be stopped, libraries load past 50 tracks, the queue recovers after an error or an update, and music on iPhone plays with the screen locked (without the equaliser there).
+- Privacy and settings: Cinema and Library tell you once that friends can see what you watch and read, and reading totals respect who you let see it. Timed mutes, default notification levels and the call sound switch work, and saving settings no longer undoes a newer choice.
+- Donations: one member can no longer use up all receive addresses, a short payment asks only for the rest, closed invoices no longer show an address, and dismissing a flag keeps the perk.
+- Other fixes: profile word rules now run, private channels show a lock and the audit log names the right channel. Text boxes no longer rewrite what you type, custom emoji and stickers no longer break after an hour, spoiler videos and files are covered, Escape closes a list without closing its dialog, search filters for pinned and bot messages work, commands-only apps can be added and passkey-only accounts can confirm account changes.
+- Removed or hidden until they work: GIF search, the content filter, welcome screen and server widget settings, the status card, three dead composer menu entries, the Discord button on servers without Discord, and wording about films, shows and uploads that are switched off.
+- For the operator: **upgrading applies migrations 3130 and 3140, and on an existing server you should run `sr-cli reindex` once** to fix search results. Finished background jobs are now deleted after 7 days. A donation setup already saved keeps its old open-invoice limit of 10 until you change it under Pricing.
+- For the team: nothing in this round was built or run by its builders; it is proven only when CI passes on the pull request.
+
 ## Phase 116 - 2026-12-26
 
 - Private channels stay private: people who cannot see one no longer receive its name or topic, new channels in a private category and duplicated channels stay private, and Starboard never reposts from them. A timeout or case freeze now ends your call.
