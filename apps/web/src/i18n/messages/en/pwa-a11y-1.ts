@@ -1,6 +1,5 @@
 export default {
   // Web Push (XC-PWA-004)
-  'pwa.push.title': 'Push notifications on this device',
   'pwa.push.label': 'Send push notifications to this device',
   'pwa.push.description':
     'Get mentions and direct messages even when SIDE ROOM is closed. This only affects this device.',

@@ -61,7 +61,7 @@ describe('G-31 thread route /channels/:guild/:thread', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/channels/g1/t1'));
     const full = await screen.findByRole('complementary', { name: 'Thread: Planning t1' });
     expect(full).toHaveAttribute('data-expanded');
-    await userEvent.click(within(full).getByRole('button', { name: 'Close thread' }));
+    await userEvent.click(within(full).getByRole('button', { name: 'Close panel' }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/channels/g1/c1'));
   });
 });
