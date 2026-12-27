@@ -1023,6 +1023,8 @@ impl Gateway {
             stored.activities = sanitize_activities(&stored.activities);
             self.st().presence.entry(user.user_id).or_insert(stored);
         }
+        // VOICE-5: a call that was already running would stay invisible to a session that connects now.
+        self.call_announce_running(&session);
         // A presence sent at IDENTIFY is announced (as op 3 is); without one, only when it changes what others see.
         self.refresh_presence(user.user_id, announce_forced).await;
         Ok(session)

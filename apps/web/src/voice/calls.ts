@@ -7,6 +7,8 @@
  *                (anyone no longer listed stops ringing)
  *   CALL_DELETE  { channel_id }                          (the call ended or nobody answered)
  *
+ * `voice_states` (also sent to a session that connects while the call runs) is who is in the call.
+ *
  * The gateway does not say whether the caller started with video, so `video` stays false unless sent.
  *
  * Outgoing ringing: the same events list who is still ringing for every call the viewer takes part in, so
@@ -16,6 +18,7 @@
  */
 import { create } from 'zustand';
 import { useStore } from '../store/store';
+import type { VoiceState } from '../store/types';
 
 /**
  * Local fallback only: the server stops the ring after 45 s and says so with CALL_UPDATE / CALL_DELETE, which
@@ -58,6 +61,26 @@ export const resetCalls = () => useCalls.setState({ incoming: [], ringing: {} })
 const ids = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
 
+/** The key DM and group call voice states are kept under in the store. */
+const DM_STATES = '@me';
+
+/**
+ * Put a call's voice states in the store. `CALL_CREATE` is the only way someone who connected after the call
+ * started learns who is in it, so the list replaces whatever we held for that channel (VOICE-5).
+ */
+function setCallStates(channelId: string, states: unknown[]): void {
+  useStore.setState((s) => {
+    const next = Object.fromEntries(
+      Object.entries(s.voiceStates[DM_STATES] ?? {}).filter(([, v]) => v.channel_id !== channelId),
+    );
+    for (const v of states as VoiceState[]) {
+      if (typeof v?.user_id === 'string')
+        next[v.user_id] = { ...v, channel_id: channelId, guild_id: DM_STATES };
+    }
+    return { voiceStates: { ...s.voiceStates, [DM_STATES]: next } };
+  });
+}
+
 /** Apply a gateway dispatch to the call state. Safe to call for every event. */
 export function applyCallEvent(event: string, data: unknown, now = Date.now()): void {
   if (event !== 'CALL_CREATE' && event !== 'CALL_UPDATE' && event !== 'CALL_DELETE') return;
@@ -66,6 +89,7 @@ export function applyCallEvent(event: string, data: unknown, now = Date.now()): 
   if (!channelId) return;
   const calls = useCalls.getState();
   if (event === 'CALL_DELETE') {
+    setCallStates(channelId, []);
     useCalls.setState((s) => {
       const next = { ...s.ringing };
       delete next[channelId];
@@ -74,6 +98,8 @@ export function applyCallEvent(event: string, data: unknown, now = Date.now()): 
     return calls.dismiss(channelId);
   }
   const me = useStore.getState().currentUserId;
+  if (event === 'CALL_CREATE' && Array.isArray(d.voice_states))
+    setCallStates(channelId, d.voice_states);
   const ringing = ids(d.ringing);
   useCalls.setState((s) => ({
     ringing: { ...s.ringing, [channelId]: ringing.filter((id) => id !== me) },

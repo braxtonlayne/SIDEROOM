@@ -7,10 +7,18 @@
 //! Voice states live **in memory on the node that holds the session**, in
 //! [`Gateway`]'s state map keyed by user (a user has at most one voice connection, as on
 //! Discord). They are lost on restart: clients reconnect, resume or rejoin, and the SFU
-//! drops participants whose WebSocket never returns. Server mute and deafen are part of
-//! the state, so they also reset when the user leaves voice. Persisting them needs a table
-//! (follow-up); nothing here blocks that. A multi-node gateway needs the store behind a
-//! shared bus first, as presence does.
+//! drops participants whose WebSocket never returns. Server mute and deafen are also kept on
+//! the server membership ([`crate::traits::GuildDirectory::voice_moderation`], D-1101): they
+//! apply on every join until a moderator lifts them. A multi-node gateway needs the state map
+//! behind a shared bus first, as presence does.
+//!
+//! # Reconnect
+//!
+//! Op 4 with `sr_reconnect: true` asks for a new voice server for the call the member is already
+//! in (their media connection or gateway session was lost). Mute, stage role and the call are
+//! kept. `sr_prev_session` names the gateway session that held the state; if another device has
+//! taken it over since, the answer is `joined_elsewhere`. A leave (`channel_id: null`) counts
+//! only from the session that holds the state.
 //!
 //! The decisions (who may join, who may speak, what a moderator may do) are pure
 //! functions at the top of this file so they are unit-tested without a gateway.
@@ -158,6 +166,12 @@ pub struct VoiceState {
     pub video_quality: u8,
     /// When this stay in voice began (unix ms); the base of the voice seconds D-392 counts (MOD-GRD-001).
     pub joined_ms: i64,
+    /// A moderator moved the member into a channel they cannot join themselves. A permission change does not
+    /// throw them out of it; their own next join to another channel is checked as usual.
+    pub moved_in: bool,
+    /// The session an accepted reconnect said it replaced. Should the answer be lost and that client identify yet
+    /// again, it still names that one, and is still the same client.
+    pub reconnected_from: Option<String>,
 }
 
 impl VoiceState {
@@ -223,6 +237,8 @@ pub enum JoinDenied {
     E2eeRequired,
     /// A timeout or a case freeze is in force on the account (MOD-GRD-001); it can still sign in and appeal.
     AccountRestricted,
+    /// A reconnect (`sr_reconnect`) for a call another device has taken over since.
+    JoinedElsewhere,
 }
 
 impl JoinDenied {
@@ -240,6 +256,7 @@ impl JoinDenied {
             Self::AlreadyStreaming => "already_streaming",
             Self::E2eeRequired => "e2ee_required",
             Self::AccountRestricted => "account_restricted",
+            Self::JoinedElsewhere => "joined_elsewhere",
             Self::MissingPermission => "missing_permission",
             Self::ChannelFull => "channel_full",
             Self::Unavailable => "voice_unavailable",
@@ -265,6 +282,7 @@ impl JoinDenied {
             Self::AccountRestricted => {
                 "Your account is restricted while it is reviewed, so you cannot join voice. You can still appeal."
             }
+            Self::JoinedElsewhere => "You joined this call on another device.",
             Self::MissingPermission => "You do not have permission to join this voice channel.",
             Self::ChannelFull => "This voice channel is full.",
             Self::Unavailable => "Voice is not available on this server right now.",
@@ -478,6 +496,12 @@ pub(crate) struct VoiceStateIn {
     /// encryption is the only voice mode (OPS-IMM-001).
     #[serde(default)]
     sr_e2ee: bool,
+    /// SIDE ROOM field: a new voice server for the call the member is already in, keeping their state.
+    #[serde(default)]
+    sr_reconnect: bool,
+    /// SIDE ROOM field, with `sr_reconnect`: the gateway session that held the state as the client last saw it.
+    #[serde(default)]
+    sr_prev_session: Option<String>,
     // `self_stream` is not read: only STREAM_CREATE / STREAM_DELETE set it, after the
     // allowance checks.
 }
@@ -734,7 +758,14 @@ impl Gateway {
         };
         match inp.channel_id {
             None => {
-                self.voice_leave(s.user).await;
+                // Only the session that holds the connection ends it: the device a second one took over from
+                // may still send a leave as it tears down (VOICE-3).
+                if self
+                    .voice_state(s.user)
+                    .is_some_and(|v| v.session_id == s.id)
+                {
+                    self.voice_leave(s.user).await;
+                }
             }
             Some(channel) => {
                 // No guild: a DM or group DM call.
@@ -769,6 +800,24 @@ impl Gateway {
         if dir.account_restricted(s.user).await {
             return Err(JoinDenied::AccountRestricted);
         }
+        // A reconnect is for the call the member is in, wherever a moderator may have moved them meanwhile.
+        // With no state left (the SFU gave up on them) it is an ordinary join.
+        let held_state = if inp.sr_reconnect {
+            self.voice_state(s.user)
+        } else {
+            None
+        };
+        if let Some(h) = &held_state
+            && h.session_id != s.id
+            && inp.sr_prev_session.as_deref() != Some(h.session_id.as_str())
+            && (inp.sr_prev_session.is_none() || inp.sr_prev_session != h.reconnected_from)
+        {
+            return Err(JoinDenied::JoinedElsewhere);
+        }
+        let reconnect = held_state.is_some();
+        let (guild, channel) = held_state
+            .as_ref()
+            .map_or((guild, channel), |h| (h.guild_id, h.channel_id));
         let (info, perms) = match guild {
             Some(g) => {
                 let info = dir
@@ -811,11 +860,30 @@ impl Gateway {
         };
         let inside = cur.as_ref().is_some_and(|c| c.channel_id == channel);
         let age_ok = !info.age_restricted || dir.age_confirmed(s.user).await;
-        check_join(&info, perms, occupants, inside, age_ok)?;
+        let same_session = inside && cur.as_ref().is_some_and(|c| c.session_id == s.id);
+        // Someone a moderator moved into a room they cannot join keeps their place in it: a mute toggle or a
+        // reconnect from the same device is not a new join (P2VOICE-3).
+        let moved_in =
+            inside && (same_session || reconnect) && cur.as_ref().is_some_and(|c| c.moved_in);
+        let join_perms = if moved_in {
+            perms | Permissions::VIEW_CHANNEL | Permissions::CONNECT
+        } else {
+            perms
+        };
+        check_join(&info, join_perms, occupants, inside, age_ok)?;
         // D-263: a join must declare the E2EE capability; no token is issued without it.
-        if !(inside && cur.as_ref().is_some_and(|c| c.session_id == s.id)) && !inp.sr_e2ee {
+        if (reconnect || !same_session) && !inp.sr_e2ee {
             return Err(JoinDenied::E2eeRequired);
         }
+        let fresh_join = reconnect || !same_session;
+        // D-1101: a server mute or deafen is kept on the membership and applies on every join.
+        let (stored_mute, stored_deaf) = match guild {
+            Some(g) if fresh_join => dir
+                .voice_moderation(g, s.user)
+                .await
+                .ok_or(JoinDenied::Unavailable)?,
+            _ => (false, false),
+        };
 
         let limits = dir.voice_limits(s.user, guild).await;
         let afk = match guild {
@@ -835,7 +903,8 @@ impl Gateway {
             // The audience listens until a moderator invites them; moderators speak at once.
             !is_stage_moderator(perms)
         };
-        let self_stream = same && carry.is_some_and(|c| c.self_stream);
+        // A share lives on the connection that started it.
+        let self_stream = same && !fresh_join && carry.is_some_and(|c| c.self_stream);
 
         // Starting a camera is checked against the channel's allowance; a refusal keeps the
         // join and drops only the video.
@@ -878,9 +947,15 @@ impl Gateway {
             tier: limits.tier,
             video_quality: info.video_quality,
             joined_ms: cur.as_ref().map_or_else(unix_ms, |c| c.joined_ms),
+            moved_in,
+            reconnected_from: if reconnect {
+                inp.sr_prev_session.clone()
+            } else {
+                cur.as_ref()
+                    .filter(|c| c.session_id == s.id)
+                    .and_then(|c| c.reconnected_from.clone())
+            },
         };
-        // Refuse before changing anything if no SFU can be named.
-        let fresh_join = !(inside && cur.as_ref().is_some_and(|c| c.session_id == s.id));
         if fresh_join {
             self.voice_server_update_check(&new)?;
         }
@@ -894,7 +969,17 @@ impl Gateway {
                 .values()
                 .filter(|v| v.channel_id == channel && v.user_id != s.user)
                 .count();
-            check_join(&info, perms, occupants, inside, age_ok)?;
+            check_join(&info, join_perms, occupants, inside, age_ok)?;
+            let live = st.voice.get(&s.user);
+            // Moved or disconnected by a moderator while we looked things up: do not undo that.
+            if let Some(h) = &held_state
+                && live.is_none_or(|v| v.channel_id != channel || v.session_id != h.session_id)
+            {
+                return Err(JoinDenied::NotInVoice);
+            }
+            let live = live.filter(|v| v.guild_id == guild);
+            new.mute = stored_mute || live.is_some_and(|v| v.mute);
+            new.deaf = stored_deaf || live.is_some_and(|v| v.deaf);
             if new.self_video && !(same && carry.is_some_and(|c| c.self_video)) {
                 let others = st
                     .voice
@@ -914,9 +999,12 @@ impl Gateway {
             st.voice.insert(s.user, new.clone());
         }
         let flags = media_flags(perms, &new);
+        // The same member on a new connection to the same room: the old one is finished.
+        let replaced = inside && fresh_join;
 
+        // Also before a reconnect's token: the SFU giving up on the old connection later must not end the call.
         if let Some(old) = &cur
-            && old.channel_id != channel
+            && (old.channel_id != channel || reconnect)
         {
             self.relay(VoiceCommand::Disconnect {
                 channel: old.channel_id,
@@ -935,8 +1023,11 @@ impl Gateway {
             if old.guild_id == guild {
                 channels.push(old.channel_id);
             } else {
-                // Moving between guilds (or into a call): the old place sees a leave.
-                self.announce_left(old).await;
+                // Moving between guilds (or into a call): the old place sees a leave. It names the new session,
+                // so a device this one took over from does not read it as "you were disconnected" (VOICE-3).
+                let mut gone = old.clone();
+                gone.session_id.clone_from(&s.id);
+                self.announce_left(&gone).await;
             }
         }
         self.dispatch_state(&new, new.to_json(true, member), &channels, &[s.user])
@@ -968,6 +1059,20 @@ impl Gateway {
                 bitrate_kbps: info.music_bitrate_kbps,
             })
             .await;
+            if replaced && let Some(old) = &cur {
+                // The old connection's share and watched streams went with it (the client starts its share
+                // again), and so did its keys: it is re-added to the group, not proposed for removal (VOICE-2).
+                self.stream_member_left(old).await;
+                self.e2ee_member_replaced(s.user, channel);
+            }
+            if guild.is_none() {
+                // Who is already in the call, before the token: the joiner may have missed them (VOICE-5).
+                for other in self.voice_occupants(channel) {
+                    if other.user_id != s.user && s.wants("VOICE_STATE_UPDATE") {
+                        s.deliver("VOICE_STATE_UPDATE", other.to_json(true, None));
+                    }
+                }
+            }
             self.voice_server_update(&new, flags)?;
             self.e2ee_expect_hello(&new);
         } else {
@@ -1119,8 +1224,12 @@ impl Gateway {
         }
         let cur = self
             .voice_state(target)
-            .filter(|s| s.guild_id == Some(guild))
-            .ok_or(ModError::NotInVoice)?;
+            .filter(|s| s.guild_id == Some(guild));
+        let Some(cur) = cur else {
+            return self
+                .lift_voice_moderation(actor, guild, target, &patch)
+                .await;
+        };
         let src = dir
             .channel_permissions(actor, guild, cur.channel_id)
             .await
@@ -1152,6 +1261,24 @@ impl Gateway {
             if kind != VoiceChannelKind::Stage {
                 return Err(ModError::NotStageChannel);
             }
+        }
+
+        // A moderator move is decided by the mover's rights, but the platform gates on the target always apply
+        // (SEC-AUD-069, D-599). Checked before anything is stored or changed.
+        if let Some(Some(to)) = patch.channel
+            && to != cur.channel_id
+            && (dir.account_restricted(target).await
+                || (dst_age_restricted && !dir.age_confirmed(target).await))
+        {
+            return Err(ModError::TargetCannotJoin);
+        }
+        // D-1101: kept on the membership, so it outlives this stay in voice. Stored first: fail closed.
+        if (patch.mute.is_some() || patch.deaf.is_some())
+            && !dir
+                .set_voice_moderation(guild, target, patch.mute, patch.deaf)
+                .await
+        {
+            return Err(ModError::Unavailable);
         }
 
         let mut actions = Vec::new();
@@ -1194,15 +1321,7 @@ impl Gateway {
             .await
             .unwrap_or_else(Permissions::empty);
         if moved {
-            // A moderator move is decided by the mover's rights, but the platform gates on the
-            // target always apply (SEC-AUD-069, D-599).
-            if dir.account_restricted(target).await
-                || (dst_age_restricted && !dir.age_confirmed(target).await)
-            {
-                return Err(ModError::TargetCannotJoin);
-            }
-        }
-        if moved {
+            new.moved_in = !target_perms.contains(Permissions::VIEW_CHANNEL | Permissions::CONNECT);
             new.afk = dir.voice_guild(guild).await.afk_channel == Some(new.channel_id);
             new.request_to_speak_ms = None;
             new.suppress =
@@ -1229,6 +1348,59 @@ impl Gateway {
             .await;
         Ok(ModOutcome {
             state: Some(new),
+            actions,
+        })
+    }
+
+    /// D-1101: a moderator lifts a stored server mute or deafen of a member who is not in voice. Only lifting:
+    /// muting someone who is not connected still answers `NotInVoice`.
+    async fn lift_voice_moderation(
+        &self,
+        actor: UserId,
+        guild: GuildId,
+        target: UserId,
+        patch: &ModPatch,
+    ) -> Result<ModOutcome, ModError> {
+        if patch.channel.is_some()
+            || patch.suppress.is_some()
+            || patch.mute == Some(true)
+            || patch.deaf == Some(true)
+            || (patch.mute.is_none() && patch.deaf.is_none())
+        {
+            return Err(ModError::NotInVoice);
+        }
+        let dir = &self.inner.dir;
+        // No channel to judge by: the permission is needed server-wide.
+        for (asked, needed) in [
+            (patch.mute, Permissions::MUTE_MEMBERS),
+            (patch.deaf, Permissions::DEAFEN_MEMBERS),
+        ] {
+            if asked.is_some() && !dir.has_guild_permission(actor, guild, needed).await {
+                return Err(ModError::MissingPermissions);
+            }
+        }
+        let (mute, deaf) = dir
+            .voice_moderation(guild, target)
+            .await
+            .ok_or(ModError::Unavailable)?;
+        let mut actions = Vec::new();
+        if mute && patch.mute.is_some() {
+            actions.push(ModAction::Muted(false));
+        }
+        if deaf && patch.deaf.is_some() {
+            actions.push(ModAction::Deafened(false));
+        }
+        if actions.is_empty() {
+            return Err(ModError::NotInVoice);
+        }
+        if !dir
+            .set_voice_moderation(guild, target, patch.mute, patch.deaf)
+            .await
+        {
+            return Err(ModError::Unavailable);
+        }
+        Ok(ModOutcome {
+            state: None,
             actions,
         })
     }
@@ -1397,6 +1569,7 @@ impl Gateway {
         }
         let mut new = live.clone();
         new.channel_id = afk;
+        new.moved_in = false;
         new.afk = true;
         new.suppress = false;
         new.request_to_speak_ms = None;
@@ -1484,6 +1657,19 @@ impl Gateway {
                 .await;
             match perms {
                 Some(p) if p.contains(Permissions::VIEW_CHANNEL | Permissions::CONNECT) => {
+                    // They can join it themselves now: from here on it is an ordinary stay.
+                    if s.moved_in
+                        && let Some(v) = self.st().voice.get_mut(&s.user_id)
+                    {
+                        v.moved_in = false;
+                    }
+                    self.relay_flags(&s, media_flags(p, &s)).await;
+                }
+                // Moved in by a moderator: not being able to join is why. A timeout still ends it, and a ban,
+                // a leave or a deleted channel leaves no permissions at all (P2VOICE-3).
+                Some(p)
+                    if s.moved_in && !self.inner.dir.voice_timed_out(s.user_id, guild).await =>
+                {
                     self.relay_flags(&s, media_flags(p, &s)).await;
                 }
                 _ => {
@@ -1584,6 +1770,8 @@ mod tests {
             tier: 0,
             video_quality: 1,
             joined_ms: 0,
+            moved_in: false,
+            reconnected_from: None,
         }
     }
 

@@ -598,10 +598,9 @@ describe('server-driven changes', () => {
     for (let i = 0; i < MAX_REJOINS; i++) {
       h.last().events.fatal({ code: 'closed', message: 'x' });
       expect(sess().status).toBe('reconnecting');
-      // Leave, then join again: a repeated join of the same channel would not issue a new server update.
-      expect(h.sent).toHaveLength(base + 2 * (i + 1));
-      expect(h.sent.at(-2)!.d.channel_id).toBeNull();
-      expect(h.sent.at(-1)!.d.channel_id).toBe('c1');
+      // One frame that asks for a new server and keeps our place: no leave.
+      expect(h.sent).toHaveLength(base + i + 1);
+      expect(h.sent.at(-1)!.d).toMatchObject({ channel_id: 'c1', sr_reconnect: true });
       h.emit('VOICE_SERVER_UPDATE', { guild_id: 'g1', endpoint: `n${i}.test`, token: 't' });
     }
     h.last().events.fatal({ code: 'closed', message: 'x' });
@@ -609,18 +608,17 @@ describe('server-driven changes', () => {
     expect(sess().error?.code).toBe('connect');
   });
 
-  it("a re-join after a slow first connect survives the gateway's echo of our own leave (RDY-VOX-002)", async () => {
-    // The voice soak's fifth member: the first connect timed out, the re-join's own leave came back as
-    // VOICE_STATE_UPDATE channel_id null, and the call ended with "You were disconnected from voice."
+  it('a re-join after a slow first connect survives a state without a channel (RDY-VOX-002)', async () => {
+    // The voice soak's fifth member: the first connect timed out, the SFU gave up on the old connection, and the
+    // state without a channel ended the call with "You were disconnected from voice."
     const h = harness();
     joinAndServe(h);
     h.last().fail(new VoiceConnectError({ code: 'connect-timeout', message: 'Timed out.' }));
     await Promise.resolve();
     await Promise.resolve();
     expect(sess().status).toBe('reconnecting');
-    expect(h.sent.at(-2)!.d.channel_id).toBeNull();
-    expect(h.sent.at(-1)!.d.channel_id).toBe('c1');
-    // What the gateway answers, in order: our leave, our join, the new voice server.
+    expect(h.sent.at(-1)!.d).toMatchObject({ channel_id: 'c1', sr_reconnect: true });
+    // What the gateway may answer: the old state going, our new one, the new voice server.
     h.emit('VOICE_STATE_UPDATE', { guild_id: 'g1', channel_id: null, user_id: 'me' });
     expect(sess().status).toBe('reconnecting');
     expect(sess().error).toBeNull();
@@ -652,6 +650,76 @@ describe('server-driven changes', () => {
     // The gateway says it was a disconnect.
     h.emit('VOICE_STATE_UPDATE', { guild_id: 'g1', channel_id: null, user_id: 'me' });
     expect(sess().error?.code).toBe('disconnected');
+  });
+
+  it('a second device takes the call over without a word to the gateway (VOICE-3)', async () => {
+    const h = harness();
+    h.c.configure({ sessionId: () => 'sess-1' });
+    await connected(h);
+    const sentBefore = h.sent.length;
+    h.emit('VOICE_STATE_UPDATE', {
+      guild_id: 'g1',
+      channel_id: 'c1',
+      user_id: 'me',
+      session_id: 'phone',
+    });
+    expect(sess().error?.code).toBe('replaced');
+    expect(h.sent).toHaveLength(sentBefore);
+    expect(h.last().disconnected).toBeGreaterThan(0);
+  });
+
+  it('sends no leave when the voice server or the gateway says another device has the call', async () => {
+    for (const end of ['socket', 'gateway'] as const) {
+      const h = harness();
+      await connected(h);
+      const sentBefore = h.sent.length;
+      if (end === 'socket') h.last().events.fatal({ code: 'replaced', message: 'x' });
+      else h.emit('SR_VOICE_ERROR', { code: 'joined_elsewhere', channel_id: 'c1' });
+      expect(sess().error?.code).toBe('replaced');
+      expect(h.sent).toHaveLength(sentBefore);
+    }
+  });
+
+  it('keeps the call when mute is pressed while the gateway is down, and says it on resume (VOICE-7)', async () => {
+    const h = harness();
+    await connected(h);
+    h.gatewayOpen.value = false;
+    h.c.setSelfMute(true);
+    expect(sess().status).toBe('connected');
+    h.gatewayOpen.value = true;
+    h.emit('RESUMED', {});
+    expect(h.sent.at(-1)!.d).toMatchObject({ channel_id: 'c1', self_mute: true });
+    expect(h.sent.at(-1)!.d).not.toHaveProperty('sr_reconnect');
+  });
+
+  it('asks again for a voice server that was wanted while the gateway was down', async () => {
+    const h = harness();
+    await connected(h);
+    h.gatewayOpen.value = false;
+    h.last().events.fatal({ code: 'closed', message: 'x' });
+    vi.advanceTimersByTime(SERVER_WAIT_MS + 1);
+    expect(sess().status).toBe('reconnecting');
+    h.gatewayOpen.value = true;
+    h.emit('READY', {});
+    expect(h.sent.at(-1)!.d).toMatchObject({
+      channel_id: 'c1',
+      sr_reconnect: true,
+      sr_prev_session: 'sess-1',
+    });
+  });
+
+  it('says so when a moderator has muted the viewer in this server (D-1101)', async () => {
+    const h = harness();
+    await connected(h);
+    h.emit('VOICE_STATE_UPDATE', {
+      guild_id: 'g1',
+      channel_id: 'c1',
+      user_id: 'me',
+      session_id: 'sess-1',
+      mute: true,
+    });
+    expect(sess().serverMute).toBe(true);
+    expect(sess().notice).toBe('You are muted by a moderator in this server.');
   });
 
   it('replaced by another tab, or a full server, stops with a clear message', async () => {
@@ -915,7 +983,7 @@ describe('end-to-end encryption (VOX-E2E-003)', () => {
     await flushAll();
     expect(sess().status).toBe('reconnecting');
     expect(stops[0]).toHaveBeenCalled();
-    // The gateway's answers to the re-join: our leave, our join, a new voice server (still encrypted).
+    // What the gateway may answer: the old state going, our new one, a new voice server (still encrypted).
     h.emit('VOICE_STATE_UPDATE', { guild_id: 'g1', channel_id: null, user_id: 'me' });
     h.emit('VOICE_STATE_UPDATE', { guild_id: 'g1', channel_id: 'c1', user_id: 'me' });
     h.emit('VOICE_SERVER_UPDATE', {

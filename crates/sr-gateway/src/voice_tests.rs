@@ -65,6 +65,12 @@ struct Dir {
     default_limits: Mutex<VoiceLimits>,
     /// Members removed from the group DM.
     removed_from_dm: Mutex<Vec<UserId>>,
+    /// Server mute / deafen stored on the membership (D-1101).
+    moderation: Mutex<HashMap<UserId, (bool, bool)>>,
+    /// The stored mute / deafen cannot be read.
+    moderation_down: Mutex<bool>,
+    /// Members in a guild timeout.
+    timed_out: Mutex<Vec<UserId>>,
 }
 
 impl Dir {
@@ -91,6 +97,9 @@ impl Dir {
             limits: Mutex::new(HashMap::new()),
             default_limits: Mutex::new(VoiceLimits::free()),
             removed_from_dm: Mutex::new(Vec::new()),
+            moderation: Mutex::new(HashMap::new()),
+            moderation_down: Mutex::new(false),
+            timed_out: Mutex::new(Vec::new()),
         }
     }
 }
@@ -109,9 +118,12 @@ impl GuildDirectory for Dir {
         &self,
         user: UserId,
         guild: GuildId,
-        _needed: Permissions,
+        needed: Permissions,
     ) -> bool {
-        guild == G && matches!(user.get(), MEMBER | FRIEND | MUTED_OUT | MOD | 10..=30)
+        guild == G
+            && matches!(user.get(), MEMBER | FRIEND | MUTED_OUT | MOD | 10..=30)
+            && (user.get() == MOD
+                || !needed.intersects(Permissions::MUTE_MEMBERS | Permissions::DEAFEN_MEMBERS))
     }
 
     async fn can_view_channel(&self, user: UserId, guild: GuildId, ch: ChannelId) -> bool {
@@ -201,6 +213,37 @@ impl GuildDirectory for Dir {
 
     async fn age_confirmed(&self, user: UserId) -> bool {
         self.adults.lock().unwrap().contains(&user)
+    }
+
+    async fn voice_moderation(&self, _guild: GuildId, user: UserId) -> Option<(bool, bool)> {
+        if *self.moderation_down.lock().unwrap() {
+            return None;
+        }
+        Some(
+            self.moderation
+                .lock()
+                .unwrap()
+                .get(&user)
+                .copied()
+                .unwrap_or_default(),
+        )
+    }
+
+    async fn set_voice_moderation(
+        &self,
+        _guild: GuildId,
+        user: UserId,
+        mute: Option<bool>,
+        deaf: Option<bool>,
+    ) -> bool {
+        let mut stored = self.moderation.lock().unwrap();
+        let e = stored.entry(user).or_default();
+        *e = (mute.unwrap_or(e.0), deaf.unwrap_or(e.1));
+        true
+    }
+
+    async fn voice_timed_out(&self, user: UserId, _guild: GuildId) -> bool {
+        self.timed_out.lock().unwrap().contains(&user)
     }
 
     async fn account_restricted(&self, user: UserId) -> bool {
@@ -872,10 +915,33 @@ async fn moderators_mute_deafen_move_and_disconnect() {
         }]
     );
 
-    // Server mute does not survive leaving voice (in-memory state, documented).
+    // D-1101: a server mute and deafen outlive the call, until a moderator lifts them.
+    a.voice(1, Some(LOBBY.get()), false, false).await;
+    let st = a.event("VOICE_STATE_UPDATE").await;
+    assert_eq!(st["mute"], true);
+    assert_eq!(st["deaf"], true);
+    a.voice(1, None, false, false).await;
+    a.drain().await;
+    let lift = ModPatch {
+        mute: Some(false),
+        deaf: Some(false),
+        ..ModPatch::default()
+    };
+    assert_eq!(
+        e.gw.moderate_voice(u(FRIEND), G, u(MEMBER), lift.clone())
+            .await,
+        Err(ModError::MissingPermissions)
+    );
+    let out = e.gw.moderate_voice(u(MOD), G, u(MEMBER), lift).await.unwrap();
+    assert_eq!(
+        out.actions,
+        vec![ModAction::Muted(false), ModAction::Deafened(false)]
+    );
+    assert!(out.state.is_none());
     a.voice(1, Some(LOBBY.get()), false, false).await;
     let st = a.event("VOICE_STATE_UPDATE").await;
     assert_eq!(st["mute"], false);
+    assert_eq!(st["deaf"], false);
 }
 
 #[tokio::test]
@@ -1438,4 +1504,186 @@ async fn a_move_to_a_hidden_channel_names_it_only_to_those_who_see_it() {
     let seen = friend.event("VOICE_STATE_UPDATE").await;
     assert_eq!(seen["user_id"], "1");
     assert!(seen["channel_id"].is_null(), "{seen}");
+}
+
+// ---- reconnect, second device, moved members, running calls (p116-2a) ---------------------------
+
+fn reconnect_frame(guild: Option<u64>, channel: ChannelId, prev: Option<&str>) -> Value {
+    json!({"op": 4, "d": {
+        "guild_id": guild.map(|g| g.to_string()),
+        "channel_id": channel.get().to_string(),
+        "self_mute": false, "self_deaf": false,
+        "sr_reconnect": true, "sr_prev_session": prev,
+    }})
+}
+
+#[tokio::test]
+async fn a_voice_reconnect_keeps_the_server_mute_the_stage_role_and_the_place() {
+    let e = env();
+    let mut a = client(&e, MEMBER).await;
+    a.voice(1, Some(STAGE.get()), false, false).await;
+    a.event("VOICE_SERVER_UPDATE").await;
+    e.gw.moderate_voice(
+        u(MOD),
+        G,
+        u(MEMBER),
+        ModPatch {
+            mute: Some(true),
+            suppress: Some(false),
+            ..ModPatch::default()
+        },
+    )
+    .await
+    .unwrap();
+    a.drain().await;
+    e.relay.take();
+
+    a.send(reconnect_frame(Some(1), STAGE, None)).await;
+    let srv = a.event("VOICE_SERVER_UPDATE").await;
+    assert_eq!(srv["channel_id"], STAGE.get().to_string());
+    let now = e.gw.voice_state(u(MEMBER)).unwrap();
+    assert!(now.mute && !now.suppress, "{now:?}");
+    let sent = e.relay.take();
+    assert!(
+        sent.contains(&VoiceCommand::Disconnect {
+            channel: STAGE,
+            user: u(MEMBER)
+        }),
+        "{sent:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_second_device_keeps_the_call_when_the_first_one_leaves_or_reconnects() {
+    let e = env();
+    let mut desk = client(&e, MEMBER).await;
+    desk.voice(1, Some(LOBBY.get()), false, false).await;
+    desk.event("VOICE_SERVER_UPDATE").await;
+    let desk_session = e.gw.voice_state(u(MEMBER)).unwrap().session_id;
+
+    let mut phone = client(&e, MEMBER).await;
+    phone.voice(1, Some(LOBBY.get()), false, false).await;
+    phone.event("VOICE_SERVER_UPDATE").await;
+    let phone_session = e.gw.voice_state(u(MEMBER)).unwrap().session_id;
+    desk.drain().await;
+
+    // The first device's teardown says "leave": not its call any more.
+    desk.voice(1, None, false, false).await;
+    desk.send(reconnect_frame(Some(1), LOBBY, Some(&desk_session)))
+        .await;
+    let err = desk.event("SR_VOICE_ERROR").await;
+    assert_eq!(err["code"], "joined_elsewhere");
+    assert_eq!(
+        e.gw.voice_state(u(MEMBER)).unwrap().session_id,
+        phone_session
+    );
+
+    // A new gateway session of the device that holds it, naming the old one, takes the state over.
+    let mut back = client(&e, MEMBER).await;
+    back.send(reconnect_frame(Some(1), LOBBY, Some(&phone_session)))
+        .await;
+    back.event("VOICE_SERVER_UPDATE").await;
+    assert_ne!(
+        e.gw.voice_state(u(MEMBER)).unwrap().session_id,
+        phone_session
+    );
+
+    // Had that answer been lost, the same client would identify again and still name the old session.
+    let mut again = client(&e, MEMBER).await;
+    again
+        .send(reconnect_frame(Some(1), LOBBY, Some(&phone_session)))
+        .await;
+    again.event("VOICE_SERVER_UPDATE").await;
+}
+
+#[tokio::test]
+async fn a_member_a_moderator_moved_in_stays_through_permission_changes() {
+    let e = env();
+    e.dir
+        .perms
+        .lock()
+        .unwrap()
+        .insert((u(MEMBER), ROOM_B), Permissions::VIEW_CHANNEL);
+    let mut a = client(&e, MEMBER).await;
+    a.voice(1, Some(LOBBY.get()), false, false).await;
+    a.event("VOICE_SERVER_UPDATE").await;
+    e.gw.moderate_voice(
+        u(MOD),
+        G,
+        u(MEMBER),
+        ModPatch {
+            channel: Some(Some(ROOM_B)),
+            ..ModPatch::default()
+        },
+    )
+    .await
+    .unwrap();
+    a.drain().await;
+
+    let change = DomainEvent::MemberUpdated {
+        guild: G,
+        user: u(FRIEND),
+        payload: json!({}),
+    };
+    emit(&e.bus, change.clone()).await;
+    settle().await;
+    assert_eq!(e.gw.voice_state(u(MEMBER)).unwrap().channel_id, ROOM_B);
+
+    // A mute toggle there is not a new join.
+    a.drain().await;
+    a.voice(1, Some(ROOM_B.get()), true, false).await;
+    assert_eq!(a.event("VOICE_STATE_UPDATE").await["self_mute"], true);
+
+    // A timeout still puts them out.
+    e.dir.timed_out.lock().unwrap().push(u(MEMBER));
+    emit(&e.bus, change).await;
+    settle().await;
+    assert!(e.gw.voice_state(u(MEMBER)).is_none());
+}
+
+#[tokio::test]
+async fn someone_who_connects_during_a_call_is_told_who_is_in_it() {
+    let e = env();
+    let mut caller = client(&e, MEMBER).await;
+    caller
+        .send(json!({"op": 4, "d": {
+            "guild_id": null, "channel_id": DM.get().to_string(),
+            "self_mute": false, "self_deaf": false,
+        }}))
+        .await;
+    caller.event("VOICE_SERVER_UPDATE").await;
+
+    let mut late = Client::connect(&e.gw);
+    late.identify(FRIEND).await;
+    let call = late.event("CALL_CREATE").await;
+    assert_eq!(call["channel_id"], DM.get().to_string());
+    assert_eq!(call["voice_states"][0]["user_id"], MEMBER.to_string());
+
+    // Joining sends their states again, before the token.
+    late.send(json!({"op": 4, "d": {
+        "guild_id": null, "channel_id": DM.get().to_string(),
+        "self_mute": false, "self_deaf": false,
+    }}))
+    .await;
+    let mut saw_caller = false;
+    loop {
+        let v = late.recv().await;
+        if v["t"] == "VOICE_STATE_UPDATE" && v["d"]["user_id"] == MEMBER.to_string() {
+            saw_caller = true;
+        }
+        if v["t"] == "VOICE_SERVER_UPDATE" {
+            break;
+        }
+    }
+    assert!(saw_caller);
+}
+
+#[tokio::test]
+async fn a_join_is_refused_while_the_stored_mute_cannot_be_read() {
+    let e = env();
+    *e.dir.moderation_down.lock().unwrap() = true;
+    let mut a = client(&e, MEMBER).await;
+    a.voice(1, Some(LOBBY.get()), false, false).await;
+    assert_eq!(a.event("SR_VOICE_ERROR").await["code"], "voice_unavailable");
+    assert!(e.gw.voice_state(u(MEMBER)).is_none());
 }

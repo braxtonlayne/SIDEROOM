@@ -5,7 +5,9 @@
  *   whether we create the group (exactly one member does). Everyone else sends a key package
  *   and waits for a welcome.
  * - Membership: key packages of people in the channel are added, members who left are removed
- *   (the server proposes it as external sender; the commit is still a member's). The member
+ *   (the server proposes it as external sender; the commit is still a member's). A key package
+ *   from someone already in the group (they reloaded, or started over after an error) replaces
+ *   their leaf: one commit removes the old one and adds the new one. The member
  *   with the lowest leaf in the call commits at once; the others only if nothing happened
  *   after `FALLBACK_MS`. The server takes the first commit per epoch; a rejected one is dropped.
  * - Every epoch: each member's 16-byte sender secret (MLS exporter) goes to the media worker,
@@ -67,6 +69,8 @@ export class E2eeCall {
   private client: E2eeCallClient | null = null;
   private keyPackages = new Map<string, string>();
   private pendingCommit = false;
+  /** The key packages our pending commit was built from. */
+  private committed = new Map<string, string>();
   private proposals = false;
   private timer: unknown = null;
   private stopped = false;
@@ -210,7 +214,11 @@ export class E2eeCall {
     if (from === this.deps.me && this.pendingCommit) {
       c.commitAccepted();
       this.pendingCommit = false;
-      this.onEpoch();
+      // A key package that arrived while our commit was on its way is not in it: keep it for the next one.
+      const late = [...this.keyPackages]
+        .filter(([u, kp]) => this.committed.get(u) !== kp)
+        .map(([u]) => u);
+      this.onEpoch(new Set(late));
       return;
     }
     const r = JSON.parse(c.handle(data, this.roster())) as { type: string };
@@ -220,8 +228,8 @@ export class E2eeCall {
     }
   }
 
-  /** A new epoch: hand its keys to the worker, report ready. */
-  private onEpoch(): void {
+  /** A new epoch: hand its keys to the worker, report ready. `keep`: key packages still to commit. */
+  private onEpoch(keep: ReadonlySet<string> = new Set()): void {
     const c = this.client!;
     const epoch = c.epoch;
     const ids = c.senderUserIds();
@@ -240,7 +248,7 @@ export class E2eeCall {
     }
     this.send({ type: 'ready', epoch, leaf: c.ownLeaf() });
     const members = this.members().map((m) => ({ userId: m.user_id, identityKey: m.identity_key }));
-    for (const m of members) this.keyPackages.delete(m.userId);
+    for (const m of members) if (!keep.has(m.userId)) this.keyPackages.delete(m.userId);
     this.proposals = false;
     this.set({
       status: 'secure',
@@ -262,19 +270,19 @@ export class E2eeCall {
   private needsCommit(): boolean {
     if (!this.client?.hasGroup || this.pendingCommit) return false;
     const roster = new Set(this.roster());
-    const members = this.members();
-    const inGroup = new Set(members.map((m) => m.user_id));
+    // A key package is work even from someone already in the group: it replaces their leaf.
     return (
       this.proposals ||
-      [...this.keyPackages.keys()].some((u) => roster.has(u) && !inGroup.has(u)) ||
-      members.some((m) => !roster.has(m.user_id))
+      [...this.keyPackages.keys()].some((u) => roster.has(u)) ||
+      this.members().some((m) => !roster.has(m.user_id))
     );
   }
 
   private isLeader(): boolean {
     const roster = new Set(this.roster());
     const here = this.members()
-      .filter((m) => roster.has(m.user_id))
+      // Someone asking to be re-added no longer holds their leaf, so they cannot be the one to commit.
+      .filter((m) => roster.has(m.user_id) && !this.keyPackages.has(m.user_id))
       .sort((a, b) => a.leaf - b.leaf);
     return here[0]?.user_id === this.deps.me;
   }
@@ -291,6 +299,7 @@ export class E2eeCall {
     const c = this.client;
     if (!c || this.stopped || !this.needsCommit()) return;
     try {
+      this.committed = new Map(this.keyPackages);
       const raw = c.commit([...this.keyPackages.values()], this.roster());
       const out = JSON.parse(raw) as CommitJson | null;
       if (!out) return;

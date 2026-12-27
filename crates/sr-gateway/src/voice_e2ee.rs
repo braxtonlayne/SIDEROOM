@@ -50,7 +50,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sr_core::{ChannelId, UserId};
 use sr_e2ee::mls::ExternalSenderKey;
-use sr_e2ee::sequencer::{CallSequencer, CommitDecision};
+use sr_e2ee::sequencer::{CallSequencer, CommitDecision, TRANSITION_TIMEOUT_MS};
 
 use crate::hub::Gateway;
 use crate::session::Session;
@@ -175,6 +175,28 @@ impl Gateway {
         self.e2ee_send(members, |_| true, &d);
     }
 
+    /// A member who never says `ready` holds the switch back by [`TRANSITION_TIMEOUT_MS`], not until the next
+    /// voice sweep (P2VOICE-6). The sweep stays as the backstop.
+    fn e2ee_expire_later(&self, ch: ChannelId, epoch: u64) {
+        let group = self.st().vx.e2ee.get(&ch).map(|c| c.group_id.clone());
+        let gw = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(TRANSITION_TIMEOUT_MS)).await;
+            // The same group only: a restarted one counts its epochs from 0 again.
+            let done = gw
+                .st()
+                .vx
+                .e2ee
+                .get_mut(&ch)
+                .filter(|c| Some(&c.group_id) == group.as_ref())
+                .and_then(|c| c.seq.expire(epoch));
+            if let Some(epoch) = done {
+                let members = gw.voice_occupants(ch);
+                gw.e2ee_execute(ch, &members, epoch);
+            }
+        });
+    }
+
     /// The `call` message for `user`, deciding whether they create the group.
     fn e2ee_call_msg(&self, channel: ChannelId, user: UserId) -> Value {
         let ds = self.e2ee_ds();
@@ -271,6 +293,8 @@ impl Gateway {
                         }
                         if execute_now {
                             self.e2ee_execute(ch, &members, epoch);
+                        } else {
+                            self.e2ee_expire_later(ch, epoch);
                         }
                     }
                 }
@@ -294,6 +318,51 @@ impl Gateway {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// `user` is back in `ch` on a new connection (a reload, a second device taking over, a voice
+    /// reconnect) and holds nothing of the group any more. No Remove proposal: the others would
+    /// refuse one for someone still in the call. Their next key package replaces their leaf in one
+    /// commit (VOICE-2). If nobody else holds the group it is dropped, and a `hello` starts anew.
+    pub(crate) fn e2ee_member_replaced(&self, user: UserId, ch: ChannelId) {
+        let members = self.voice_occupants(ch);
+        let (done, restart) = {
+            let mut st = self.st();
+            st.vx.e2ee_pending.remove(&user);
+            let Some(call) = st.vx.e2ee.get_mut(&ch) else {
+                return;
+            };
+            let leaf = call.leaves.remove(&user);
+            let done = call.seq.member_left(user.get());
+            let restart = call.leaves.is_empty() && (leaf.is_some() || call.creator == Some(user));
+            if restart {
+                st.vx.e2ee.insert(ch, E2eeCall::new());
+            }
+            (done, restart)
+        };
+        if restart {
+            // The returning member's client has not said `hello` yet: it is told when it does.
+            self.e2ee_restart(ch, &members, Some(user));
+        } else if let Some(epoch) = done {
+            self.e2ee_execute(ch, &members, epoch);
+        }
+    }
+
+    /// Hand a fresh group to the members of `ch` who have said `hello`; the first gets `create`. One
+    /// still owing `hello` has no client to create it with, and is answered when it says it.
+    fn e2ee_restart(&self, ch: ChannelId, members: &[VoiceState], except: Option<UserId>) {
+        let ready: Vec<UserId> = {
+            let st = self.st();
+            members
+                .iter()
+                .map(|m| m.user_id)
+                .filter(|u| Some(*u) != except && !st.vx.e2ee_pending.contains_key(u))
+                .collect()
+        };
+        for user in ready {
+            let out = self.e2ee_call_msg(ch, user);
+            self.e2ee_send(members, |u| u == user, &out);
         }
     }
 
@@ -330,11 +399,8 @@ impl Gateway {
             (done, proposal, restart)
         };
         if restart {
-            // The group lost its last member: hand out a fresh group; the first gets `create`.
-            for m in &members {
-                let out = self.e2ee_call_msg(ch, m.user_id);
-                self.e2ee_send(&members, |u| u == m.user_id, &out);
-            }
+            // The group lost its last member: hand out a fresh group.
+            self.e2ee_restart(ch, &members, None);
             return;
         }
         if let Some(p) = proposal {

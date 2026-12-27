@@ -460,6 +460,22 @@ describe('RtcVoiceEngine reconnect and resume', () => {
     expect(ws2.ops(VoiceOp.SDP_OFFER)).toHaveLength(1);
   });
 
+  it('offers again after RESUMED when the socket dropped with an offer unanswered (VOICE-4)', async () => {
+    const { world, engine } = setup();
+    const { ws, pc } = await handshake(world, engine);
+    world.goOnline();
+    await flush();
+    expect(ws.ops(VoiceOp.SDP_OFFER)).toHaveLength(2); // sent, never answered
+    ws.drop(1006);
+    await vi.advanceTimersByTimeAsync(600);
+    const ws2 = world.sockets[1]!;
+    ws2.open();
+    ws2.serve(VoiceOp.RESUMED, { ...READY, participants: [] });
+    await flush();
+    expect(ws2.ops(VoiceOp.SDP_OFFER)).toHaveLength(1);
+    expect(pc.offers.at(-1)).toEqual({ iceRestart: true });
+  });
+
   it('retries ICE on failure and gives up after the retry budget', async () => {
     const { world, events, engine } = setup();
     const { ws, pc } = await handshake(world, engine);
