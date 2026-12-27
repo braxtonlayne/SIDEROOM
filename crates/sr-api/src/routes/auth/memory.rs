@@ -10,12 +10,13 @@ use sr_auth::{
     session::TokenHash,
     store::{
         AccountRecord, AccountState, AuthStore, DeleteRefusal, DeletedAccount, DeviceSighting,
-        DiscordLink, InviteState, PasskeyRecord, RegisterRejection, RegisterTx, Registered,
-        StoreResult, TrustedDeviceRecord,
+        DiscordLink, EmailRevert, EmailRevertOutcome, InviteState, PasskeyRecord,
+        RegisterRejection, RegisterTx, Registered, StoreError, StoreResult, TrustedDeviceRecord,
     },
 };
 use std::{
     collections::{HashMap, HashSet},
+    net::IpAddr,
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -30,7 +31,8 @@ struct MemToken {
     hash: TokenHash,
     expires_at: i64,
     consumed: bool,
-    /// Pending address of a `ChangeEmail` token.
+    /// Pending address of a `ChangeEmail` token; remembered old address of a
+    /// `RevertEmailChange` token.
     email: Option<String>,
 }
 
@@ -77,6 +79,10 @@ struct Inner {
     login_alerts_off: HashSet<i64>,
     /// Accounts whose first run was re-opened (the in-memory store starts every account as done).
     first_run_open: HashSet<i64>,
+    /// Sign-in history as `(account, address, success)`.
+    logins: Vec<(i64, Option<IpAddr>, bool)>,
+    /// Make `record_login` fail, as an unreachable history table would.
+    login_history_down: bool,
     next_row_id: i64,
     /// Lock the Doors and the credit seed (OPS-INV-001).
     controls: sr_auth::store::InviteControls,
@@ -178,6 +184,21 @@ impl MemoryAuthStore {
         if let Some(a) = self.lock().accounts.get_mut(&id) {
             a.state = state;
         }
+    }
+
+    /// Sign-in history of `account` as `(address, success)` (test helper).
+    pub fn login_events(&self, account: i64) -> Vec<(Option<IpAddr>, bool)> {
+        self.lock()
+            .logins
+            .iter()
+            .filter(|(a, _, _)| *a == account)
+            .map(|(_, ip, ok)| (*ip, *ok))
+            .collect()
+    }
+
+    /// Make every later history write fail (test helper).
+    pub fn break_login_history(&self) {
+        self.lock().login_history_down = true;
     }
 
     /// Platform audit rows as `(actor, action, target)` (test helper).
@@ -560,6 +581,122 @@ impl AuthStore for MemoryAuthStore {
         Ok(g.tokens.len() != before)
     }
 
+    async fn email_revert_put(
+        &self,
+        user_id: i64,
+        old_email: &str,
+        hash: &TokenHash,
+        expires_at: i64,
+    ) -> StoreResult<()> {
+        self.lock().tokens.push(MemToken {
+            user_id,
+            purpose: EmailTokenPurpose::RevertEmailChange,
+            hash: *hash,
+            expires_at,
+            consumed: false,
+            email: Some(old_email.to_owned()),
+        });
+        Ok(())
+    }
+
+    async fn email_revert(&self, hash: &TokenHash, now: i64) -> StoreResult<Option<EmailRevert>> {
+        let (account_id, locale, outcome, sign_out) = {
+            let mut g = self.lock();
+            let revert = EmailTokenPurpose::RevertEmailChange;
+            // Position in the list is the issue order.
+            let Some(at) = g.tokens.iter().position(|t| {
+                t.purpose == revert && t.hash.ct_eq(hash) && !t.consumed && t.expires_at > now
+            }) else {
+                return Ok(None);
+            };
+            let account_id = g.tokens[at].user_id;
+            let Some(old) = g.tokens[at].email.clone() else {
+                return Ok(None);
+            };
+            let Some(account) = g.accounts.get(&account_id).filter(|a| {
+                matches!(a.state, AccountState::Active | AccountState::Deactivated)
+            }) else {
+                return Ok(None);
+            };
+            let (current, locale) = (account.email.clone(), account.locale.clone());
+            for (i, t) in g.tokens.iter_mut().enumerate() {
+                if i >= at && t.user_id == account_id && t.purpose == revert {
+                    t.consumed = true;
+                }
+            }
+            let before = g.tokens.len();
+            g.tokens.retain(|t| {
+                !(t.user_id == account_id
+                    && t.purpose == EmailTokenPurpose::ChangeEmail
+                    && !t.consumed)
+            });
+            let pending = g.tokens.len() != before;
+            let unchanged = current.eq_ignore_ascii_case(&old);
+            let (outcome, sign_out) = if unchanged && pending {
+                (EmailRevertOutcome::Cancelled, false)
+            } else if unchanged {
+                (EmailRevertOutcome::SignedOut, true)
+            } else {
+                let taken = g
+                    .accounts
+                    .values()
+                    .any(|a| a.id != account_id && a.email.eq_ignore_ascii_case(&old));
+                let Some(a) = g.accounts.get_mut(&account_id) else {
+                    return Err(StoreError("account missing".into()));
+                };
+                a.password_hash = "!".to_owned();
+                if !taken {
+                    a.email.clone_from(&old);
+                    a.email_verified = true;
+                }
+                for t in &mut g.tokens {
+                    if t.user_id == account_id
+                        && matches!(
+                            t.purpose,
+                            EmailTokenPurpose::ResetPassword | EmailTokenPurpose::LoginLink
+                        )
+                    {
+                        t.consumed = true;
+                    }
+                }
+                if taken {
+                    (EmailRevertOutcome::AddressTaken, true)
+                } else {
+                    let outcome = EmailRevertOutcome::Restored {
+                        removed: current,
+                        restored: old,
+                    };
+                    (outcome, true)
+                }
+            };
+            (account_id, locale, outcome, sign_out)
+        };
+        if sign_out {
+            self.revoke_sessions_except(account_id, None).await?;
+            self.trusted_devices_revoke_all(account_id).await?;
+        }
+        Ok(Some(EmailRevert {
+            account_id,
+            locale,
+            outcome,
+        }))
+    }
+
+    async fn record_login(
+        &self,
+        account_id: i64,
+        ip: Option<IpAddr>,
+        success: bool,
+        _now: i64,
+    ) -> StoreResult<()> {
+        let mut g = self.lock();
+        if g.login_history_down {
+            return Err(StoreError("login history unavailable".into()));
+        }
+        g.logins.push((account_id, ip, success));
+        Ok(())
+    }
+
     async fn session_mfa_verified_at(&self, session_id: i64) -> StoreResult<Option<i64>> {
         Ok(self.lock().mfa_verified.get(&session_id).copied())
     }
@@ -771,8 +908,14 @@ impl AuthStore for MemoryAuthStore {
         expires_at: i64,
     ) -> StoreResult<()> {
         let mut g = self.lock();
-        g.tokens
-            .retain(|t| !(t.user_id == user_id && t.purpose == purpose && !t.consumed));
+        // "This wasn't me" links are never superseded (D-1089).
+        if !matches!(
+            purpose,
+            EmailTokenPurpose::CancelEmailChange | EmailTokenPurpose::RevertEmailChange
+        ) {
+            g.tokens
+                .retain(|t| !(t.user_id == user_id && t.purpose == purpose && !t.consumed));
+        }
         g.tokens.push(MemToken {
             user_id,
             purpose,

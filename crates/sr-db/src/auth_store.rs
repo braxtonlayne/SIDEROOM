@@ -4,7 +4,7 @@
 //! [`PgAuthRepo`]. Accounts, invites, registration, trusted devices and the
 //! platform audit log are SQL here. Times cross the boundary as Unix seconds.
 
-use std::fmt::Display;
+use std::{fmt::Display, net::IpAddr};
 
 use async_trait::async_trait;
 use sqlx::{PgPool, Row};
@@ -18,8 +18,8 @@ use sr_auth::{
     session::TokenHash,
     store::{
         AccountRecord, AccountState, AuthStore, DeleteRefusal, DeletedAccount, DiscordLink,
-        InviteState, PasskeyRecord, RegisterRejection, RegisterTx, Registered, StoreError,
-        StoreResult, TrustedDeviceRecord,
+        EmailRevert, EmailRevertOutcome, InviteState, PasskeyRecord, RegisterRejection,
+        RegisterTx, Registered, StoreError, StoreResult, TrustedDeviceRecord,
     },
 };
 
@@ -565,6 +565,198 @@ impl AuthStore for PgAuthStore {
         .await
         .map_err(store_err)?;
         Ok(r.rows_affected() > 0)
+    }
+
+    async fn email_revert_put(
+        &self,
+        user_id: i64,
+        old_email: &str,
+        hash: &TokenHash,
+        expires_at: i64,
+    ) -> StoreResult<()> {
+        sqlx::query(
+            "INSERT INTO email_tokens (id, account_id, purpose, email, token_hash, expires_at) \
+             VALUES ($1, $2, 'revert_email_change'::email_token_purpose, $3, $4, \
+             to_timestamp($5::float8))",
+        )
+        .bind(self.next_id())
+        .bind(user_id)
+        .bind(old_email)
+        .bind(hash.as_bytes().as_slice())
+        .bind(expires_at as f64)
+        .execute(&self.pool)
+        .await
+        .map_err(store_err)?;
+        Ok(())
+    }
+
+    async fn email_revert(&self, hash: &TokenHash, now: i64) -> StoreResult<Option<EmailRevert>> {
+        let mut tx = self.pool.begin().await.map_err(store_err)?;
+        let owner: Option<i64> = sqlx::query_scalar(
+            "SELECT account_id FROM email_tokens WHERE token_hash = $1 \
+             AND purpose = 'revert_email_change'::email_token_purpose",
+        )
+        .bind(hash.as_bytes().as_slice())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(store_err)?;
+        let Some(account_id) = owner else {
+            return Ok(None);
+        };
+        // The account row is the lock: two links of one account are used one after the other.
+        let account: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT email::text, state::text, locale FROM accounts WHERE id = $1 FOR UPDATE",
+        )
+        .bind(account_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(store_err)?;
+        let Some((current, state, locale)) = account else {
+            return Ok(None);
+        };
+        if state != "active" && state != "deactivated" {
+            return Ok(None);
+        }
+        // Single use: only one caller sees the row come back.
+        let used: Option<(i64, String, bool)> = sqlx::query_as(
+            "UPDATE email_tokens SET used_at = to_timestamp($2::float8), updated_at = now() \
+             WHERE token_hash = $1 AND purpose = 'revert_email_change'::email_token_purpose \
+             AND used_at IS NULL AND expires_at > to_timestamp($2::float8) \
+             RETURNING id, email::text, email = $3::citext",
+        )
+        .bind(hash.as_bytes().as_slice())
+        .bind(now as f64)
+        .bind(&current)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(store_err)?;
+        let Some((token_id, old, unchanged)) = used else {
+            return Ok(None);
+        };
+        // Newer links belong to whoever held the account later; older ones stay usable.
+        sqlx::query(
+            "UPDATE email_tokens SET used_at = to_timestamp($3::float8), updated_at = now() \
+             WHERE account_id = $1 AND purpose = 'revert_email_change'::email_token_purpose \
+             AND used_at IS NULL AND id > $2",
+        )
+        .bind(account_id)
+        .bind(token_id)
+        .bind(now as f64)
+        .execute(&mut *tx)
+        .await
+        .map_err(store_err)?;
+        let pending = sqlx::query(
+            "DELETE FROM email_tokens WHERE account_id = $1 \
+             AND purpose = 'change_email'::email_token_purpose AND used_at IS NULL",
+        )
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(store_err)?
+        .rows_affected()
+            > 0;
+
+        let outcome = if unchanged && pending {
+            EmailRevertOutcome::Cancelled
+        } else {
+            let outcome = if unchanged {
+                EmailRevertOutcome::SignedOut
+            } else {
+                // A savepoint, so an address now held elsewhere does not abort the rest.
+                let mut sp = sqlx::Connection::begin(&mut *tx).await.map_err(store_err)?;
+                let set = sqlx::query(
+                    "UPDATE accounts SET email = $2::citext, email_verified_at = now(), \
+                     updated_at = now() WHERE id = $1",
+                )
+                .bind(account_id)
+                .bind(&old)
+                .execute(&mut *sp)
+                .await;
+                let restored = match set {
+                    Ok(_) => {
+                        sp.commit().await.map_err(store_err)?;
+                        true
+                    }
+                    Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+                        sp.rollback().await.map_err(store_err)?;
+                        false
+                    }
+                    Err(e) => return Err(store_err(e)),
+                };
+                // An unusable hash, as a forced reset sets: only "Forgot password" gets back in.
+                sqlx::query(
+                    "UPDATE accounts SET password_hash = '!', updated_at = now() WHERE id = $1",
+                )
+                .bind(account_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(store_err)?;
+                sqlx::query(
+                    "UPDATE email_tokens SET used_at = to_timestamp($2::float8), \
+                     updated_at = now() WHERE account_id = $1 AND used_at IS NULL \
+                     AND purpose IN ('reset_password'::email_token_purpose, \
+                     'login_link'::email_token_purpose)",
+                )
+                .bind(account_id)
+                .bind(now as f64)
+                .execute(&mut *tx)
+                .await
+                .map_err(store_err)?;
+                if restored {
+                    EmailRevertOutcome::Restored {
+                        removed: current,
+                        restored: old,
+                    }
+                } else {
+                    EmailRevertOutcome::AddressTaken
+                }
+            };
+            sqlx::query(
+                "UPDATE sessions SET revoked_at = now(), updated_at = now() \
+                 WHERE account_id = $1 AND revoked_at IS NULL",
+            )
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(store_err)?;
+            sqlx::query(
+                "UPDATE trusted_devices SET revoked_at = now(), updated_at = now() \
+                 WHERE account_id = $1 AND revoked_at IS NULL",
+            )
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(store_err)?;
+            outcome
+        };
+        tx.commit().await.map_err(store_err)?;
+        Ok(Some(EmailRevert {
+            account_id,
+            locale,
+            outcome,
+        }))
+    }
+
+    async fn record_login(
+        &self,
+        account_id: i64,
+        ip: Option<IpAddr>,
+        success: bool,
+        now: i64,
+    ) -> StoreResult<()> {
+        sqlx::query(
+            "INSERT INTO login_events (id, account_id, ip, success, created_at) \
+             VALUES ($1, $2, $3::inet, $4, to_timestamp($5::float8))",
+        )
+        .bind(self.next_id())
+        .bind(account_id)
+        .bind(ip.map(|a| a.to_string()))
+        .bind(success)
+        .bind(now as f64)
+        .execute(&self.pool)
+        .await
+        .map_err(store_err)?;
+        Ok(())
     }
 
     async fn session_mfa_verified_at(&self, session_id: i64) -> StoreResult<Option<i64>> {

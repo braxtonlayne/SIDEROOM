@@ -782,3 +782,89 @@ async fn discord_link_and_unlink_are_audited_in_the_same_transaction() {
     assert!(unlinked.is_err(), "{unlinked:?}");
     assert!(store.discord_linked(user).await.unwrap(), "still linked");
 }
+
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn sign_ins_are_written_to_the_login_history() {
+    use sr_auth::store::AuthStore;
+    let pool = pool().await;
+    let store = sr_db::auth_store::PgAuthStore::new(pool.clone(), repo(&pool), Arc::new(uid));
+    let a = account(&pool).await;
+    let ip = "2001:db8::7".parse().unwrap();
+    store.record_login(a, Some(ip), true, now()).await.unwrap();
+    store.record_login(a, None, false, now()).await.unwrap();
+    let rows: Vec<(Option<String>, bool)> = sqlx::query_as(
+        "SELECT host(ip), success FROM login_events WHERE account_id = $1 ORDER BY id",
+    )
+    .bind(a)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![(Some("2001:db8::7".to_owned()), true), (None, false)]
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn a_revert_link_restores_once_and_spends_only_newer_links() {
+    use sr_auth::store::{AuthStore, EmailRevertOutcome};
+    let pool = pool().await;
+    let store = sr_db::auth_store::PgAuthStore::new(pool.clone(), repo(&pool), Arc::new(uid));
+    let a = account(&pool).await;
+    let old = store.find_by_id(a).await.unwrap().unwrap().email;
+    let t = now();
+    let p = EmailTokenPurpose::RevertEmailChange;
+    let first = EmailToken::generate(p).unwrap();
+    let newer = EmailToken::generate(p).unwrap();
+    store
+        .email_revert_put(a, &old, &first.hash(), t + 100)
+        .await
+        .unwrap();
+    let taken_over = format!("bad{}@example.test", uid());
+    assert!(store.set_email(a, &taken_over).await.unwrap());
+    store
+        .email_revert_put(a, &taken_over, &newer.hash(), t + 100)
+        .await
+        .unwrap();
+    // A staff-style link does not remove the older revert links either.
+    let staff = EmailToken::generate(EmailTokenPurpose::CancelEmailChange).unwrap();
+    store
+        .email_token_put(
+            a,
+            EmailTokenPurpose::CancelEmailChange,
+            &staff.hash(),
+            t + 100,
+        )
+        .await
+        .unwrap();
+
+    let used = store.email_revert(&first.hash(), t).await.unwrap().unwrap();
+    assert!(matches!(
+        used.outcome,
+        EmailRevertOutcome::Restored { ref removed, ref restored }
+            if *removed == taken_over && *restored == old
+    ));
+    let rec = store.find_by_id(a).await.unwrap().unwrap();
+    assert_eq!(rec.email, old);
+    assert!(rec.email_verified);
+    assert_eq!(rec.password_hash, "!");
+    assert!(store.email_revert(&first.hash(), t).await.unwrap().is_none());
+    assert!(store.email_revert(&newer.hash(), t).await.unwrap().is_none());
+
+    // The old address now belongs to someone else: no restore, no error, the rest happens.
+    let again = EmailToken::generate(p).unwrap();
+    let other = account(&pool).await;
+    let held = store.find_by_id(other).await.unwrap().unwrap().email;
+    store
+        .email_revert_put(a, &held, &again.hash(), t + 100)
+        .await
+        .unwrap();
+    store.set_password_hash(a, "x").await.unwrap();
+    let used = store.email_revert(&again.hash(), t).await.unwrap().unwrap();
+    assert!(matches!(used.outcome, EmailRevertOutcome::AddressTaken));
+    let rec = store.find_by_id(a).await.unwrap().unwrap();
+    assert_eq!(rec.email, old);
+    assert_eq!(rec.password_hash, "!");
+}

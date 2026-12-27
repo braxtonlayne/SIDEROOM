@@ -12,6 +12,7 @@ use crate::{
     session::TokenHash,
 };
 use async_trait::async_trait;
+use std::net::IpAddr;
 
 /// Opaque storage failure (maps to a 500).
 #[derive(Debug, thiserror::Error)]
@@ -61,6 +62,34 @@ pub struct AccountRecord {
     pub locale: String,
     /// Public account flags (Discord `flags`; 0 for none).
     pub flags: i64,
+}
+
+/// What using a "This wasn't me" link did (D-1089). No `Debug`: it holds email addresses.
+pub enum EmailRevertOutcome {
+    /// The change had not gone through; the pending request was cancelled.
+    Cancelled,
+    /// The address was unchanged and nothing was pending; every session and trusted device was
+    /// revoked.
+    SignedOut,
+    /// The old address is back and verified, the password is unusable, everything is signed out.
+    Restored {
+        /// The address that was taken off the account.
+        removed: String,
+        /// The address that is back.
+        restored: String,
+    },
+    /// Another account holds the old address now: everything except the restore was done.
+    AddressTaken,
+}
+
+/// A used "This wasn't me" link.
+pub struct EmailRevert {
+    /// The account the link belongs to.
+    pub account_id: i64,
+    /// Its locale, for the mail to the removed address.
+    pub locale: String,
+    /// What was done.
+    pub outcome: EmailRevertOutcome,
 }
 
 /// Lifecycle of an invite as seen by the public check.
@@ -385,6 +414,33 @@ pub trait AuthStore: Send + Sync {
     /// Replace the account's email and mark it verified (the owner just proved
     /// control of it). `false` when another account already has the address.
     async fn set_email(&self, id: i64, email: &str) -> StoreResult<bool>;
+
+    /// Store a "This wasn't me" link ([`EmailTokenPurpose::RevertEmailChange`]) that remembers
+    /// `old_email`. Earlier links are kept: a new request cancels none (D-1089).
+    async fn email_revert_put(
+        &self,
+        user_id: i64,
+        old_email: &str,
+        hash: &TokenHash,
+        expires_at: i64,
+    ) -> StoreResult<()>;
+    /// Use a revert link, all in one transaction. `None` when it is unknown, used or expired, or
+    /// the account is deleted or banned. Using it also spends every newer revert link (never an
+    /// older one) and drops the pending address change. When the account's address differs from
+    /// the remembered one it is put back as verified, the password hash becomes unusable, and
+    /// sessions, trusted devices, reset links and login links are revoked.
+    async fn email_revert(&self, hash: &TokenHash, now: i64) -> StoreResult<Option<EmailRevert>>;
+
+    // ---- sign-in history (doc 09, D-347) ----------------------------------
+    /// Append one `login_events` row. `ip` is the trusted-proxy client address, never a raw
+    /// header. Callers treat a failure as non-fatal.
+    async fn record_login(
+        &self,
+        account_id: i64,
+        ip: Option<IpAddr>,
+        success: bool,
+        now: i64,
+    ) -> StoreResult<()>;
 
     // ---- sessions (same table the `Principal` extractor reads) ---------
     /// Insert a session.
