@@ -513,6 +513,21 @@ pub(crate) async fn announce(
 /// never closed by a block (Discord keeps both people in it). Fails closed on a read error.
 #[async_trait::async_trait]
 impl DmSendGate for SocialDeps {
+    async fn try_dm_closed(&self, channel: ChannelId, user: UserId) -> Result<bool, String> {
+        let repo = self.service.repo();
+        let Some(dm) = repo.get_dm(channel).await.map_err(|e| e.to_string())? else {
+            return Ok(false);
+        };
+        if dm.kind != DmKind::Dm {
+            return Ok(false);
+        }
+        let Some(other) = dm.recipients.iter().copied().find(|u| *u != user) else {
+            return Ok(false);
+        };
+        let ok = self.service.can_send_dm(user, other).await;
+        ok.map(|ok| !ok).map_err(|e| e.to_string())
+    }
+
     async fn dm_closed(&self, channel: ChannelId, user: UserId) -> bool {
         let dm = match self.service.repo().get_dm(channel).await {
             Ok(Some(dm)) => dm,
