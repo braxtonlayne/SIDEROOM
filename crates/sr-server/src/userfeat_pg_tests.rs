@@ -988,3 +988,98 @@ mod http {
         f.db.cleanup().await.unwrap();
     }
 }
+
+/// Make every pending scheduled message due.
+async fn make_due(f: &Fx) {
+    sqlx::query("UPDATE scheduled_messages SET send_at = now() - interval '1 second' WHERE status = 'pending'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+}
+
+async fn schedule_for_member(f: &Fx, content: &str) -> i64 {
+    f.uf.schedule_message(
+        f.member,
+        f.channel,
+        Some(f.guild),
+        content,
+        now_ms() + 90_000,
+    )
+    .await
+    .unwrap()
+    .id
+    .parse()
+    .unwrap()
+}
+
+async fn dm_count(f: &Fx, user: i64) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM messages m JOIN dm_channels d ON d.channel_id = m.channel_id \
+         WHERE d.user_a = $1 OR d.user_b = $1",
+    )
+    .bind(user)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap()
+}
+
+/// D-1054: a message that falls due while its author may not post is never sent.
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn a_scheduled_message_is_checked_again_when_it_falls_due() {
+    let f = fx().await;
+
+    // A platform timeout: failed, and the author is told.
+    let frozen = schedule_for_member(&f, "while frozen").await;
+    sqlx::query(
+        "INSERT INTO member_restrictions (id, account_id, kind, reason, imposed_by, ends_at) \
+         VALUES (1, $1, 'timeout', 'test', $2, now() + interval '1 day')",
+    )
+    .bind(f.member)
+    .bind(f.owner)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    make_due(&f).await;
+    let r = f.ticker.run_once(true).await;
+    assert_eq!((r.scheduled_sent, r.scheduled_failed), (0, 1));
+    let row = f.uf.get_scheduled(f.member, frozen).await.unwrap();
+    assert_eq!(row.status, "failed");
+    assert_eq!(dm_count(&f, f.member).await, 1);
+    sqlx::query("UPDATE member_restrictions SET state = 'lifted'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+
+    // The server's Verification Level, for an account with no verified email.
+    schedule_for_member(&f, "unverified").await;
+    sqlx::query("UPDATE guilds SET verification_level = 1 WHERE id = $1")
+        .bind(f.guild)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    make_due(&f).await;
+    let r = f.ticker.run_once(true).await;
+    assert_eq!((r.scheduled_sent, r.scheduled_failed), (0, 1));
+    sqlx::query("UPDATE guilds SET verification_level = 0 WHERE id = $1")
+        .bind(f.guild)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+
+    // A banned account: failed, and nothing is sent to it.
+    let told = dm_count(&f, f.member).await;
+    schedule_for_member(&f, "after the ban").await;
+    sqlx::query("UPDATE accounts SET state = 'platform_banned' WHERE id = $1")
+        .bind(f.member)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    make_due(&f).await;
+    let r = f.ticker.run_once(true).await;
+    assert_eq!((r.scheduled_sent, r.scheduled_failed), (0, 1));
+    assert_eq!(dm_count(&f, f.member).await, told, "no notice");
+
+    assert!(f.messages_in(f.channel).await.is_empty(), "nothing went out");
+    f.db.cleanup().await.unwrap();
+}
