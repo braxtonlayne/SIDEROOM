@@ -194,14 +194,16 @@ test('the pickers open above the whole composer', async ({ browser }) => {
       await page.mouse.click(4, cTop - 3);
       await expect(dialog).toHaveCount(0);
 
-      // 3. GIF picker over a five-line draft.
-      dialog = await openPicker(page, 'Open GIF picker', 'GIF picker');
-      await expectAbove(page, dialog, vp, `${tag} gif five`);
-      const gifState = (await dialog.innerText()).replace(/\s+/g, ' ').slice(0, 80);
-      appendFileSync(resolve(OUT, 'measurements.txt'), `${tag} gif showed: ${gifState}\n`);
-      await page.screenshot({ path: resolve(OUT, `gif-five-${tag}.png`) });
-      await page.keyboard.press('Escape');
-      await expect(dialog).toHaveCount(0);
+      // 3. GIF picker over a five-line draft. No button without a GIF provider (D-1055).
+      if ((await wrap(page).getByRole('button', { name: 'Open GIF picker' }).count()) > 0) {
+        dialog = await openPicker(page, 'Open GIF picker', 'GIF picker');
+        await expectAbove(page, dialog, vp, `${tag} gif five`);
+        const gifState = (await dialog.innerText()).replace(/\s+/g, ' ').slice(0, 80);
+        appendFileSync(resolve(OUT, 'measurements.txt'), `${tag} gif showed: ${gifState}\n`);
+        await page.screenshot({ path: resolve(OUT, `gif-five-${tag}.png`) });
+        await page.keyboard.press('Escape');
+        await expect(dialog).toHaveCount(0);
+      }
 
       // 4. Sticker picker over a one-line draft.
       await draft(page, ['just one line']);

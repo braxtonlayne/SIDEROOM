@@ -653,6 +653,9 @@ async function channelAt(
     if (touch || cfg.theme === 'lounge-light') {
       try {
         await go(page, url, page.getByRole('log'));
+        // No GIF button without a GIF provider (D-1055).
+        if ((await page.getByRole('button', { name: /GIF picker/i }).count()) === 0)
+          throw new Error('no GIF provider');
         await tap(page.getByRole('button', { name: /GIF picker/i }));
         const dlg = page.getByRole('dialog', { name: /GIF/i }).last();
         await dlg.waitFor({ timeout: 8000 });
