@@ -289,6 +289,11 @@ pub fn email_changed_by_staff(to: &str, cancel_link: &str, locale: &str) -> Outg
     )
 }
 
+/// Sent to the address a "This wasn't me" link took off an account (D-1089). No link.
+pub fn email_removed(to: &str, locale: &str) -> OutgoingMail {
+    render(to, locale, MailKind::EmailRemoved, None, &[])
+}
+
 /// Sent after a signed-in password change.
 pub fn password_changed(to: &str, locale: &str) -> OutgoingMail {
     render(to, locale, MailKind::PasswordChanged, None, &[])
