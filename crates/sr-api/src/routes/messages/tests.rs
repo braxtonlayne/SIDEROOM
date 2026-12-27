@@ -3259,4 +3259,5 @@ async fn pins_work_in_dms_and_respect_a_block() {
     let resp = send(Method::PUT, format!("{dm}/pins/{}", ids[0]), Body::empty())
         .await
         .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
