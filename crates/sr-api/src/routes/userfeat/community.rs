@@ -5,7 +5,7 @@ use super::{UserFeatDeps, body_id, me, raw, row_id, uerr};
 use crate::routes::Ext;
 use crate::routes::MaybeExt;
 use crate::routes::messages::MessagesDeps;
-use crate::routes::messages::error::{ApiJson, ApiQuery, MsgResult, invalid, parse_id};
+use crate::routes::messages::error::{ApiJson, ApiQuery, MsgError, MsgResult, invalid, parse_id};
 use crate::routes::settings::deps::{GuildAccess, SettingsDeps};
 use crate::routes::settings::{AutoModGateHandle, MessageCheck};
 use crate::{Principal, openapi::ErrorBody};
@@ -579,11 +579,7 @@ pub async fn submit_suggestion(
         // The member must be able to see the channel their suggestion lands in.
         let acc = m.access(user, channel).await?;
         acc.require_view()?;
-        // A timeout or unfinished screening leaves a member read-only. Not asked as SEND_MESSAGES: a
-        // suggestions channel is often closed to members' own messages.
-        if !access.perms.has(Permissions::ADMINISTRATOR)
-            && (access.member.is_timed_out(m.now_ms()) || access.member.pending)
-        {
+        if read_only(&access, user, m.now_ms()) {
             return Err(ErrorCode::MissingPermissions.into());
         }
         m.may_post(&acc, user).await?;
@@ -647,9 +643,12 @@ pub async fn list_suggestions(
             .map_err(uerr)?
             .id("channel")
     {
-        m.access(user, ChannelId::new(ch as u64))
-            .await?
-            .require_view()?;
+        match m.access(user, ChannelId::new(ch as u64)).await {
+            Ok(acc) => acc.require_view()?,
+            // The configured channel was deleted: each row is still judged by its own channel below.
+            Err(MsgError::Api(a)) if a.code == ErrorCode::UnknownChannel => {}
+            Err(e) => return Err(e),
+        }
     }
     let rows =
         d.uf.list_suggestions(
@@ -661,7 +660,24 @@ pub async fn list_suggestions(
         )
         .await
         .map_err(uerr)?;
-    // Older suggestions may sit in a channel configured before: each is shown to those who see its channel.
+    Ok(Json(visible_to(&m, user, rows).await))
+}
+
+/// A timeout or unfinished screening leaves a member read-only. Not asked as SEND_MESSAGES: a suggestions
+/// channel is often closed to members' own messages.
+pub(super) fn read_only(access: &GuildAccess, user: UserId, now_ms: i64) -> bool {
+    !access.perms.has(Permissions::ADMINISTRATOR)
+        && access.guild.owner_id != user
+        && (access.member.is_timed_out(now_ms) || access.member.pending)
+}
+
+/// The rows whose channel `user` can see. Older suggestions may sit in a channel configured before, so each is
+/// judged by its own.
+pub(super) async fn visible_to(
+    m: &MessagesDeps,
+    user: UserId,
+    rows: Vec<Suggestion>,
+) -> Vec<Suggestion> {
     let mut seen = std::collections::HashMap::new();
     let mut visible = Vec::with_capacity(rows.len());
     for row in rows {
@@ -683,7 +699,7 @@ pub async fn list_suggestions(
             visible.push(row);
         }
     }
-    Ok(Json(visible))
+    visible
 }
 
 /// Set a suggestion's status and staff response (`MANAGE_GUILD` or the staff role). The card is edited to match.
