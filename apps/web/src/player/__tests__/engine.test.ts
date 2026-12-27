@@ -1,7 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetPwaState, applyPendingUpdate, setUpdateReady } from '../../pwa/state';
 import { createPlayerEngine, restoreResume, RESUME_KEY, type PlayerEngine } from '../engine';
-import { __resetPlayerStore, next, pause, play, seek, setVolume, usePlayerStore } from '../store';
+import {
+  __resetPlayerStore,
+  next,
+  pause,
+  play,
+  removeAt,
+  seek,
+  setShuffle,
+  setVolume,
+  usePlayerStore,
+} from '../store';
 import type { PlayerTrack } from '../types';
 
 /** A stand-in for HTMLAudioElement: the pieces the engine touches, and a way to fire its events. */
@@ -304,6 +314,54 @@ describe('app update while music plays (RDY-PWA-001 risk)', () => {
     expect(state().index).toBe(1);
     expect(state().status).toBe('paused');
     expect(restoreResume()).toBe(false);
+  });
+
+  it('a parked library track gets its presign back and plays (WEBMEDIA-11)', async () => {
+    const parked = [track(1, { src: '' }), track(2, { src: '' })];
+    sessionStorage.setItem(RESUME_KEY, JSON.stringify({ queue: parked, index: 1 }));
+    const presign = vi.fn((id: string) => Promise.resolve(`/signed/${id}.mp3`));
+    expect(restoreResume(presign)).toBe(true);
+    play();
+    await flush();
+    expect(presign).toHaveBeenCalledWith('t2');
+    expect(audio.src).toBe('/signed/t2.mp3');
+    expect(state().status).toBe('playing');
+  });
+
+  it('Play after a failed load asks for the URL again (WEBMEDIA-12)', async () => {
+    const resolveSrc = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new Error('expired'))
+      .mockResolvedValue('/fresh.mp3');
+    play(track(1, { src: '', resolveSrc }));
+    await flush();
+    expect(state().status).toBe('error');
+    play();
+    await flush();
+    expect(resolveSrc).toHaveBeenCalledTimes(2);
+    expect(audio.src).toBe('/fresh.mp3');
+    expect(state().status).toBe('playing');
+  });
+
+  it('shuffle off and removing an earlier row do not restart the track (P2PA-8)', async () => {
+    play([track(1), track(2), track(3)], 2);
+    await flush();
+    audio.currentTime = 12;
+    removeAt(0);
+    await flush();
+    expect(state().index).toBe(1);
+    expect(audio.currentTime).toBe(12);
+    expect(audio.playCalls).toBe(1);
+    setShuffle(true);
+    play([track(1), track(2), track(3)], 2);
+    await flush();
+    const plays = audio.playCalls;
+    audio.currentTime = 9;
+    setShuffle(false);
+    await flush();
+    expect(state().index).toBe(2);
+    expect(audio.currentTime).toBe(9);
+    expect(audio.playCalls).toBe(plays);
   });
 
   it('restoreResume ignores junk', () => {
