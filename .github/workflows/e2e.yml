@@ -496,48 +496,55 @@ jobs:
             server.log
           if-no-files-found: ignore
 
+  # THROWAWAY (branch shots/p116-r2 only, never merged): wave 116 round 2 pictures, on dispatch.
   visual-baselines:
+    name: shots (${{ matrix.part }})
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: sweep-admin, spec: tests/page-sweep.spec.ts, only: '^admin($|-)', grep: '' }
+          - { part: sweep-settings, spec: tests/page-sweep.spec.ts, only: '^settings-', grep: '' }
+          - { part: sweep-rooms, spec: tests/page-sweep.spec.ts, only: '^(lounge|library|cinema)-', grep: '' }
+          - { part: sweep-rest, spec: tests/page-sweep.spec.ts, only: '^(?!admin($|-)|settings-|(lounge|library|cinema)-)', grep: '' }
+          - { part: shots-g1, spec: tests/p116-r2-shots.spec.ts, only: '', grep: '@g1' }
+          - { part: shots-g2, spec: tests/p116-r2-shots.spec.ts, only: '', grep: '@g2' }
+          - { part: shots-g3, spec: tests/p116-r2-shots.spec.ts, only: '', grep: '@g3' }
+    env:
+      CI: "true"
+      SR_E2E_SWEEP: "1"
+      SR_SWEEP_OUT: ${{ github.workspace }}/shots
+      SR_SWEEP_ONLY: ${{ matrix.only }}
+      SR_P116_SHOTS: "1"
+      SR_P116_OUT: ${{ github.workspace }}/shots
+      SR_ADMIN_REQUIRE_REAUTH: "0"
+      SR_VOICE__ENABLED: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/e2e-stack
       - name: Install the browser
         run: ./scripts/playwright-install.sh chromium
-      - name: Generate the baselines
+      - name: Install ffmpeg (the Convert step's source file)
+        if: matrix.part == 'shots-g3'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+      - name: Take the pictures
+        env:
+          GREP: ${{ matrix.grep }}
+          SPEC: ${{ matrix.spec }}
         run: |
           ./target/debug/sr-cli migrate
-          ./deploy/compose/e2e-run.sh --project=chromium tests/visual.spec.ts --update-snapshots
-        env:
-          CI: "true"
-          SR_E2E_VISUAL: "1"
-      - name: Job summary
-        if: always()
-        run: |
-          dir=e2e/tests/visual.spec.ts-snapshots
-          count=$(ls "$dir"/*-chromium-linux.png 2>/dev/null | wc -l)
-          {
-            echo "## Visual baselines (linux, Chromium)"
-            echo
-            echo "Generated $count baseline PNG(s). Nothing was committed or pushed."
-            echo
-            echo "1. Download the visual-baselines-linux artifact from this run and unzip it into $dir/."
-            echo "2. Commit the *-chromium-linux.png files on a branch and open a PR."
-            echo "3. Refresh them in the same PR as a Playwright or Chromium bump or an intended change to a captured page."
-            echo
-            ls -1 "$dir"/*-chromium-linux.png 2>/dev/null | sed 's/^/- /' || true
-          } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: visual-baselines-linux
-          path: e2e/tests/visual.spec.ts-snapshots/*-chromium-linux.png
-          if-no-files-found: error
+          SR_VOICE__ANNOUNCE_IPS="$(node scripts/ice-announce.mjs)"
+          export SR_VOICE__ANNOUNCE_IPS
+          ./deploy/compose/e2e-run.sh --project=chromium "$SPEC" --retries=0 ${GREP:+--grep "$GREP"}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: visual-baselines-report
+          name: shots-${{ matrix.part }}
           path: |
-            e2e/playwright-report
+            shots
             e2e/test-results
             server.log
+          if-no-files-found: ignore
