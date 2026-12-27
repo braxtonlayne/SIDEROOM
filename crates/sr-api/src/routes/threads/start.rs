@@ -2,20 +2,21 @@
 
 use super::deps::ThreadsDeps;
 use super::dto::{StartFromMessageBody, StartThreadBody, ThreadResponse};
-use crate::routes::Ext;
 use crate::routes::guilds::dto::ChannelObject;
 use crate::routes::messages::MessagesDeps;
 use crate::routes::messages::attachments::{finalize, load_upload};
 use crate::routes::messages::error::{ApiJson, MsgResult, invalid, parse_id};
 use crate::routes::messages::render::{actor, event_payload, render_one};
 use crate::routes::messages::store::Attachment;
+use crate::routes::settings::{AutoModGateHandle, AutoModVerdict, MessageCheck, SettingsDeps};
+use crate::routes::{Ext, MaybeExt};
 use crate::{Principal, openapi::ErrorBody};
 use axum::{Json, extract::Path, http::StatusCode};
 use sr_chat::repo::UploadState;
 use sr_chat::threads::{ForumPost, StartThread, StartedThread};
 use sr_chat::{ChannelType, Message, SendMessage, message_flags};
 use sr_core::permissions::Permissions;
-use sr_core::{AttachmentId, ChannelId, ErrorCode, MessageId, UserId};
+use sr_core::{AttachmentId, ChannelId, ErrorCode, GuildId, MessageId, UserId};
 use sr_events::DomainEvent;
 
 /// The upload slots named by a forum post's starter message: the caller's own, in the forum
@@ -81,6 +82,61 @@ async fn forum_uploads(
     Ok(out)
 }
 
+/// What a new thread publishes (its name and, for a forum post, the first message) is checked before the thread
+/// exists, so a refusal leaves nothing behind.
+struct Screen {
+    gate: Option<std::sync::Arc<AutoModGateHandle>>,
+    settings: Option<std::sync::Arc<SettingsDeps>>,
+}
+
+impl Screen {
+    /// The "may this member post here" check of D-1070 for `parent`, then AutoMod on every text. Answers the
+    /// verdicts whose alerts go out once something is stored.
+    async fn check(
+        &self,
+        m: &MessagesDeps,
+        user: UserId,
+        parent: ChannelId,
+        texts: &[&str],
+    ) -> MsgResult<Vec<(GuildId, AutoModVerdict)>> {
+        let acc = m.access(user, parent).await?;
+        acc.require_view()?;
+        m.may_post(&acc, user).await?;
+        let mut verdicts = Vec::new();
+        let (Some(gate), Some(guild)) = (&self.gate, acc.channel.guild_id) else {
+            return Ok(verdicts);
+        };
+        for text in texts.iter().filter(|t| !t.is_empty()) {
+            let check = MessageCheck {
+                guild,
+                channel: parent,
+                author: user,
+                content: (*text).to_owned(),
+                ..MessageCheck::default()
+            };
+            if let Some(v) = m
+                .screen_automod(gate.0.as_ref(), self.settings.as_deref(), &check)
+                .await?
+            {
+                verdicts.push((guild, v));
+            }
+        }
+        Ok(verdicts)
+    }
+
+    async fn alert(
+        &self,
+        m: &MessagesDeps,
+        verdicts: &[(GuildId, AutoModVerdict)],
+        message: Option<MessageId>,
+    ) {
+        for (guild, v) in verdicts {
+            m.publish_automod_alerts(self.settings.as_deref(), *guild, v, message)
+                .await;
+        }
+    }
+}
+
 /// Announce a stored system message as `MESSAGE_CREATE`.
 async fn announce_message(m: &MessagesDeps, msg: &Message) -> MsgResult<()> {
     let data = event_payload(m, msg).await?;
@@ -133,12 +189,16 @@ pub async fn start_from_message(
     p: Principal,
     Ext(t): Ext<ThreadsDeps>,
     Ext(m): Ext<MessagesDeps>,
+    MaybeExt(gate): MaybeExt<AutoModGateHandle>,
+    MaybeExt(settings): MaybeExt<SettingsDeps>,
     Path((channel_id, message_id)): Path<(String, String)>,
     ApiJson(body): ApiJson<StartFromMessageBody>,
 ) -> MsgResult<(StatusCode, Json<ThreadResponse>)> {
     let user = actor(&p);
     let parent: ChannelId = parse_id(&channel_id, ErrorCode::UnknownChannel)?;
     let mid: MessageId = parse_id(&message_id, ErrorCode::UnknownMessage)?;
+    let screen = Screen { gate, settings };
+    let verdicts = screen.check(&m, user, parent, &[&body.name]).await?;
     let started = t
         .ops
         .start_from_message(
@@ -154,6 +214,9 @@ pub async fn start_from_message(
         )
         .await?;
     announce_started(&t, &m, &started).await?;
+    screen
+        .alert(&m, &verdicts, started.messages.first().map(|msg| msg.id))
+        .await;
     let channel =
         ChannelObject::new(&started.view.channel, &[]).with_member(started.view.member.as_ref());
     Ok((
@@ -198,6 +261,8 @@ pub async fn start_thread(
     p: Principal,
     Ext(t): Ext<ThreadsDeps>,
     Ext(m): Ext<MessagesDeps>,
+    MaybeExt(gate): MaybeExt<AutoModGateHandle>,
+    MaybeExt(settings): MaybeExt<SettingsDeps>,
     Path(channel_id): Path<String>,
     ApiJson(body): ApiJson<StartThreadBody>,
 ) -> MsgResult<(StatusCode, Json<ThreadResponse>)> {
@@ -209,8 +274,10 @@ pub async fn start_thread(
         .kind_of(parent)
         .await?
         .ok_or(ErrorCode::UnknownChannel)?;
+    let screen = Screen { gate, settings };
 
     if !parent_kind.is_forum_like() {
+        let verdicts = screen.check(&m, user, parent, &[&body.name]).await?;
         let started = t
             .ops
             .start_standalone(
@@ -226,6 +293,9 @@ pub async fn start_thread(
             )
             .await?;
         announce_started(&t, &m, &started).await?;
+        screen
+            .alert(&m, &verdicts, started.messages.first().map(|msg| msg.id))
+            .await;
         let channel = ChannelObject::new(&started.view.channel, &[])
             .with_member(started.view.member.as_ref());
         return Ok((
@@ -271,6 +341,9 @@ pub async fn start_thread(
         )
         .await?;
     }
+    let verdicts = screen
+        .check(&m, user, parent, &[&body.name, &content])
+        .await?;
     let mut tags = Vec::new();
     for (n, raw) in body.applied_tags.iter().flatten().enumerate() {
         tags.push(raw.parse::<u64>().map_err(|_| {
@@ -332,6 +405,7 @@ pub async fn start_thread(
         t.publish_self_member(&fresh.channel, member).await;
     }
     announce_message(&m, &msg).await?;
+    screen.alert(&m, &verdicts, Some(msg.id)).await;
     let message = render_one(&m, user, &msg).await?;
     Ok((
         StatusCode::CREATED,

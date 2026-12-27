@@ -199,6 +199,7 @@ pub async fn crosspost(
     if acc.channel.kind != ChannelType::Announcement {
         return Err(ErrorCode::CannotExecuteOnChannelType.into());
     }
+    deps.may_post(&acc, user).await?;
     let msg = deps.visible_message(channel_id, message_id).await?;
     acc.require(if msg.author_id == user {
         Permissions::SEND_MESSAGES

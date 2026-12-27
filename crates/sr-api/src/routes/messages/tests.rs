@@ -3008,3 +3008,169 @@ async fn a_private_thread_is_never_embedded_in_a_thread_created_row() {
     assert!(r.get("thread").is_none_or(Value::is_null), "{r}");
     assert!(!v.to_string().contains("secret plans"), "{v}");
 }
+
+/// Bob's account facts, set by each case (D-1054, D-1070).
+struct Standing(std::sync::Mutex<super::deps::PosterFacts>);
+
+#[async_trait]
+impl super::deps::PosterStanding for Standing {
+    async fn facts(&self, _user: UserId) -> Result<super::deps::PosterFacts, String> {
+        Ok(*self.0.lock().unwrap())
+    }
+}
+
+/// An account that passes every Verification Level.
+const GOOD_STANDING: super::deps::PosterFacts = super::deps::PosterFacts {
+    active: true,
+    restricted: false,
+    email_verified: true,
+    created_at_ms: T0 - 3_600_000,
+    two_factor: true,
+};
+
+fn set_level(e: &Env, level: u8) {
+    e.backend
+        .data()
+        .guilds
+        .get_mut(&e.guild)
+        .unwrap()
+        .verification_level = level;
+}
+
+fn set_joined(e: &Env, joined_at_ms: i64) {
+    let mut d = e.backend.data();
+    let bob = d.members.iter_mut().find(|m| m.user_id.get() == BOB);
+    bob.unwrap().joined_at_ms = joined_at_ms;
+}
+
+/// D-1070: every way to post, against every level, for a member who misses exactly that level's condition.
+#[tokio::test]
+async fn the_verification_level_covers_every_way_to_post() {
+    let e = env().await;
+    let standing = Arc::new(Standing(std::sync::Mutex::new(GOOD_STANDING)));
+    e.deps.set_poster_standing(standing.clone());
+    let poll = json!({"poll": {
+        "question": {"text": "Best pet?"},
+        "answers": [{"poll_media": {"text": "Cat"}}, {"poll_media": {"text": "Dog"}}],
+        "duration": 24,
+    }});
+    let (s, v) = e.post("/messages", "bob", poll).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let own = id_of(&v);
+
+    let cases = [
+        (
+            1,
+            super::deps::PosterFacts {
+                email_verified: false,
+                ..GOOD_STANDING
+            },
+            T0 - 3_600_000,
+            40002,
+        ),
+        (
+            2,
+            super::deps::PosterFacts {
+                created_at_ms: T0 - 60_000,
+                ..GOOD_STANDING
+            },
+            T0 - 3_600_000,
+            40002,
+        ),
+        (3, GOOD_STANDING, T0, 40002),
+        (
+            4,
+            super::deps::PosterFacts {
+                two_factor: false,
+                ..GOOD_STANDING
+            },
+            T0 - 3_600_000,
+            60003,
+        ),
+    ];
+    for (level, facts, joined, expected) in cases {
+        set_level(&e, level);
+        set_joined(&e, joined);
+        *standing.0.lock().unwrap() = facts;
+        for (method, path, body) in [
+            (
+                Method::POST,
+                "/messages".to_owned(),
+                Some(json!({"content": "raid"})),
+            ),
+            (
+                Method::PUT,
+                format!("/messages/{own}/reactions/{THUMBS_UP}/@me"),
+                None,
+            ),
+            (
+                Method::PUT,
+                format!("/polls/{own}/answers/1/voters/@me"),
+                None,
+            ),
+        ] {
+            let (s, _, v) = e.call(method.clone(), &path, "bob", body).await;
+            assert_eq!(
+                s,
+                StatusCode::FORBIDDEN,
+                "level {level} {method} {path}: {v}"
+            );
+            assert_eq!(v["code"], expected, "level {level} {method} {path}: {v}");
+        }
+        // The same member passes once the condition is met.
+        set_joined(&e, T0 - 3_600_000);
+        *standing.0.lock().unwrap() = GOOD_STANDING;
+        e.say("bob", "allowed").await;
+    }
+}
+
+/// D-1070: the owner and members with a role are exempt, whatever their account looks like.
+#[tokio::test]
+async fn the_owner_and_members_with_a_role_are_exempt_from_the_verification_level() {
+    let e = env().await;
+    e.deps
+        .set_poster_standing(Arc::new(Standing(std::sync::Mutex::new(
+            super::deps::PosterFacts {
+                email_verified: false,
+                two_factor: false,
+                ..GOOD_STANDING
+            },
+        ))));
+    set_level(&e, 4);
+    e.say("owner", "mine").await;
+    let r = e
+        .post("/messages", "bob", json!({ "content": "no role yet" }))
+        .await;
+    assert_eq!(code(&r), (StatusCode::FORBIDDEN, Some(40002)), "{}", r.1);
+    assert_eq!(
+        r.1["message"],
+        "This server needs a verified email before you can post."
+    );
+    {
+        let mut d = e.backend.data();
+        let bob = d.members.iter_mut().find(|m| m.user_id.get() == BOB);
+        bob.unwrap().role_ids.push(sr_core::RoleId::new(555));
+    }
+    e.say("bob", "with a role").await;
+}
+
+/// An edit is read by AutoMod like a new message: a blocked word cannot be added afterwards.
+#[tokio::test]
+async fn automod_reads_edits() {
+    let e = gated_env().await;
+    let id = id_of(&e.say("bob", "hi").await);
+    let path = format!("/messages/{id}");
+    let r = e
+        .patch(&path, "bob", json!({ "content": "a badword now" }))
+        .await;
+    assert_eq!(
+        code(&r),
+        (StatusCode::BAD_REQUEST, Some(200_000)),
+        "{}",
+        r.1
+    );
+    let (_, v) = e.get(&path, "bob").await;
+    assert_eq!(v["content"], "hi", "unchanged");
+    let (s, v) = e.patch(&path, "bob", json!({ "content": "hello" })).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}

@@ -9,7 +9,7 @@ use super::model::{
 use super::render::{actor, event_payload, render_created, render_one};
 use super::store::UploadState;
 use crate::routes::guilds::safety::MfaGate;
-use crate::routes::settings::{AutoModGateHandle, MessageCheck, alert_execution_payload};
+use crate::routes::settings::{AutoModGateHandle, MessageCheck};
 use crate::routes::{Ext, MaybeExt};
 use crate::{AppState, Principal, openapi::ErrorBody};
 use axum::{
@@ -70,7 +70,7 @@ pub async fn create_message(
     // Resolve the channel first so unknown/forbidden channels fail before anything else.
     let acc = deps.access(author, channel_id).await?;
     acc.require_view()?;
-    deps.require_dm_open(&acc, author).await?;
+    deps.may_post(&acc, author).await?;
 
     // Nonce dedupe (LNG-MSG-002, open question 151): only with `enforce_nonce`
     // does a repeated nonce return the original message; otherwise a new message
@@ -106,9 +106,7 @@ pub async fn create_message(
     }
 
     // AutoMod (LNG-SSET-059/060): a blocking rule rejects the message before it is
-    // stored (Discord error 200000). A failing check lets the message through and
-    // is logged: AutoMod is a filter, not a security boundary, and must not take
-    // chat down with it.
+    // stored.
     let mut verdict = None;
     if let (Some(gate), Some(guild)) = (&gate, acc.channel.guild_id) {
         let check = MessageCheck {
@@ -118,14 +116,9 @@ pub async fn create_message(
             content: body.content.clone().unwrap_or_default(),
             ..MessageCheck::default()
         };
-        match gate.0.evaluate(&check).await {
-            Ok(v) if v.block.is_some() => {
-                publish_alerts(&deps, settings.as_deref(), guild, &v, None).await;
-                return Err(ErrorCode::AutoModBlocked.into());
-            }
-            Ok(v) => verdict = Some(v),
-            Err(e) => tracing::warn!(status = e.0.status(), "AutoMod check failed; allowing"),
-        }
+        verdict = deps
+            .screen_automod(gate.0.as_ref(), settings.as_deref(), &check)
+            .await?;
     }
 
     let flags_in = body.flags.unwrap_or(0);
@@ -265,7 +258,8 @@ pub async fn create_message(
     })
     .await;
     if let (Some(v), Some(guild)) = (&verdict, msg.guild_id) {
-        publish_alerts(&deps, settings.as_deref(), guild, v, Some(msg.id)).await;
+        deps.publish_automod_alerts(settings.as_deref(), guild, v, Some(msg.id))
+            .await;
     }
     // Announcement channels set to auto-publish send the message on to their followers
     // (LNG-CHN-004).
@@ -284,36 +278,6 @@ pub async fn create_message(
 
 fn message_flags_suppress(flags: u32) -> bool {
     MessagesDeps::embeds_suppressed(flags)
-}
-
-/// Announce each `send_alert_message` action of `verdict` as an
-/// `AUTO_MODERATION_ACTION_EXECUTION` event (blocks are announced by the gate).
-async fn publish_alerts(
-    deps: &MessagesDeps,
-    settings: Option<&crate::routes::settings::SettingsDeps>,
-    guild: sr_core::GuildId,
-    verdict: &crate::routes::settings::AutoModVerdict,
-    message: Option<MessageId>,
-) {
-    for alert in &verdict.alerts {
-        deps.publish(DomainEvent::AutoModActionExecuted {
-            guild,
-            payload: alert_execution_payload(guild, alert, message),
-        })
-        .await;
-        // D-244: the alert is also a message with moderation buttons in the alert channel.
-        if let Some(s) = settings {
-            crate::routes::settings::alerts::post_automod_alert(
-                s,
-                deps,
-                guild,
-                alert,
-                message.is_none(),
-                message,
-            )
-            .await;
-        }
-    }
 }
 
 /// Edit a message (author only for content; embed suppression also by MANAGE_MESSAGES).
@@ -337,6 +301,8 @@ pub async fn edit_message(
     p: Principal,
     State(state): State<AppState>,
     Ext(deps): Ext<MessagesDeps>,
+    MaybeExt(gate): MaybeExt<AutoModGateHandle>,
+    MaybeExt(settings): MaybeExt<crate::routes::settings::SettingsDeps>,
     Path((channel_id, message_id)): Path<(String, String)>,
     ApiJson(body): ApiJson<EditMessageBody>,
 ) -> MsgResult<Json<MessageObject>> {
@@ -364,6 +330,29 @@ pub async fn edit_message(
             .await?
         });
     }
+    // AutoMod reads new content of the author's own message, as on create. What the edit itself would refuse
+    // (no view, not the author) is left to the edit, so it neither times anyone out nor raises an alert.
+    let mut verdict = None;
+    if let (Some(gate), Some(new)) = (&gate, content.as_deref()) {
+        let acc = deps.access(editor, channel_id).await?;
+        acc.require_view()?;
+        let old = deps.visible_message(channel_id, message_id).await?;
+        if let Some(guild) = acc.channel.guild_id
+            && old.author_id == editor
+            && old.content != new
+        {
+            let check = MessageCheck {
+                guild,
+                channel: channel_id,
+                author: editor,
+                content: new.to_owned(),
+                ..MessageCheck::default()
+            };
+            verdict = deps
+                .screen_automod(gate.0.as_ref(), settings.as_deref(), &check)
+                .await?;
+        }
+    }
     deps.edit(
         editor,
         channel_id,
@@ -384,6 +373,10 @@ pub async fn edit_message(
         data,
     })
     .await;
+    if let (Some(v), Some(guild)) = (&verdict, msg.guild_id) {
+        deps.publish_automod_alerts(settings.as_deref(), guild, v, Some(msg.id))
+            .await;
+    }
     Ok(Json(render_one(&deps, editor, &msg).await?))
 }
 

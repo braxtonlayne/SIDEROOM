@@ -25,6 +25,9 @@ const BIRTHDAYS_EVERY: Duration = Duration::from_secs(300);
 const BATCH: i64 = 25;
 const ORANGE: u32 = 0xEE802F;
 const PINK: u32 = 0xE91E63;
+/// The failure of a scheduled message whose author's account is no longer active (D-1054): the row is marked
+/// failed and nobody is told.
+pub const SENDER_GONE: &str = "The account that scheduled this can no longer post.";
 
 /// What one pass did (for logs and tests).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -127,6 +130,9 @@ impl Ticker {
     ) -> crate::UfResult<()> {
         if self.uf.settle_scheduled(row.id, None, Some(why)).await? {
             r.scheduled_failed += 1;
+            if why == SENDER_GONE {
+                return Ok(());
+            }
             let preview: String = row.content.chars().take(120).collect();
             let card = Card {
                 title: Some("A scheduled message was not sent".into()),
