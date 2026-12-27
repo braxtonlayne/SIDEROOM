@@ -558,9 +558,7 @@ impl DataRequestRepository for PgAdminRepo {
                         .await
                         .map_err(db)?;
                 if state.as_deref() != Some("deleted") {
-                    return Err(AdminError::Conflict(
-                        "There is no account to erase".into(),
-                    ));
+                    return Err(AdminError::Conflict("There is no account to erase".into()));
                 }
                 report.already_deleted = true;
             }
