@@ -2,7 +2,7 @@
 // and the landing note. Saving and resetting need a fresh second factor (through `withReauth` in the api module).
 // The preview uses the same restricted renderer as the Entrance, so what staff see is what visitors get.
 import { Button, ConfirmDialog, Notice, TextArea } from '@sideroom/ui';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import * as api from '../api';
 import { useT, type MessageKey } from '../../i18n';
 import {
@@ -91,7 +91,12 @@ function CopyBlock({
   const [resetting, setResetting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const action = useAction();
-  useEffect(() => setText(saved ?? ''), [saved]);
+  // A newer saved text replaces only an untouched box: what staff typed while a save reloaded stays.
+  const [base, setBase] = useState(saved);
+  if (saved !== base) {
+    setBase(saved);
+    if (text.trim() === (base ?? '').trim()) setText(saved ?? '');
+  }
 
   const bytes = utf8Bytes(text);
   const tooBig = bytes > COPY_MAX_BYTES;
