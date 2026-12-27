@@ -11,7 +11,7 @@ export default {
   'lounge.firstRun.reopenHint': 'You can bring this back any time from Help.',
   'lounge.firstRun.intro.title': 'Three rooms, one door',
   'lounge.firstRun.intro.body':
-    'You are in. SIDE ROOM has three sections, and the left rail takes you between them.',
+    'You are in. SIDE ROOM has three sections, and the bar at the top takes you between them.',
   'lounge.firstRun.intro.lounge':
     'The Lounge: chat, voice and video with your servers and friends.',
   'lounge.firstRun.intro.arcade': 'The Arcade: games and Activities to play.',
