@@ -43,6 +43,10 @@ export function UploadPanel({
   const [over, setOver] = useState(false);
   // Videos in a container browsers do not play (MKV, AVI ...) wait here for the Convert step (BYOS-CNV-001).
   const [pending, setPending] = useState<{ file: File; key: string }[] | null>(null);
+  // While the step is open nothing more can be added: it works on the list it was opened with. A ref, because a
+  // drop is read asynchronously and may finish after the step has opened.
+  const stepOpen = useRef(false);
+  stepOpen.current = pending !== null;
 
   // Pick up what a closed page left behind.
   useEffect(() => {
@@ -58,6 +62,7 @@ export function UploadPanel({
   }, [doneCount, onUploaded]);
 
   const take = (picked: PickedFile[]) => {
+    if (stepOpen.current) return;
     let bad = 0;
     const convertible: { file: File; key: string }[] = [];
     for (const p of picked) {
@@ -70,7 +75,10 @@ export function UploadPanel({
       else void m.enqueue(mountId, key, p.file).catch(() => undefined);
     }
     setSkipped(bad);
-    if (convertible.length > 0) setPending((cur) => [...(cur ?? []), ...convertible]);
+    if (convertible.length > 0) {
+      stepOpen.current = true;
+      setPending(convertible);
+    }
   };
   const send = (key: string, file: File | Blob) => {
     void m.enqueue(mountId, key, file).catch(() => undefined);
@@ -126,11 +134,20 @@ export function UploadPanel({
         onDrop={onDrop}
       >
         <p className="us-muted">{t('storage.write.upload.drop', { path: where })}</p>
+        {pending && <p role="status">{t('p1162m.upload.busy')}</p>}
         <div className="us-actions">
-          <Button variant="secondary" onClick={() => files.current?.click()}>
+          <Button
+            variant="secondary"
+            disabled={pending !== null}
+            onClick={() => files.current?.click()}
+          >
             {t('storage.write.upload.files')}
           </Button>
-          <Button variant="secondary" onClick={() => folder.current?.click()}>
+          <Button
+            variant="secondary"
+            disabled={pending !== null}
+            onClick={() => folder.current?.click()}
+          >
             {t('storage.write.upload.folder')}
           </Button>
         </div>
@@ -161,8 +178,10 @@ export function UploadPanel({
       {pending && (
         <ConvertStep
           files={pending.map((x) => x.file)}
-          onDone={(items) => {
-            for (const x of pending) send(x.key, x.file);
+          onDone={(items, native) => {
+            // A file that failed to convert is not uploaded at all (D-1080).
+            const worked = new Set([...items.map((i) => i.original), ...native]);
+            for (const x of pending) if (worked.has(x.file)) send(x.key, x.file);
             sendConverted(items);
             setPending(null);
           }}

@@ -207,7 +207,83 @@ describe('ConvertStep', () => {
       />,
     );
     await user.click(screen.getByRole('button', { name: 'Convert in this browser' }));
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('the sound format'));
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        "None of this file's audio tracks can be converted here.",
+      ),
+    );
     void ac;
+  });
+
+  it('goes on with four of five files, never the failed one, and retries only that one (D-1080)', async () => {
+    const user = userEvent.setup();
+    const onDone = vi.fn();
+    const files = ['a', 'b', 'c', 'd', 'e'].map((n) => new File([new Uint8Array(4)], `${n}.mkv`));
+    const probed: string[] = [];
+    render(
+      <ConvertStep
+        files={files}
+        required
+        converter={fake({
+          probe: async (file) => {
+            probed.push(file.name);
+            if (file.name === 'c.mkv') throw new ConvertError('ENGINE', 'broken');
+            return probe;
+          },
+        })}
+        onDone={onDone}
+        onAsIs={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: 'Convert in this browser' }));
+    expect(
+      await screen.findByText('4 ready, 1 could not be converted and will not be uploaded.'),
+    ).toBeInTheDocument();
+    probed.length = 0;
+    await user.click(screen.getByRole('button', { name: 'Try failed files again' }));
+    await user.click(await screen.findByRole('button', { name: 'Continue with 4 files' }));
+    expect(probed).toEqual(['c.mkv']);
+    const [items, native] = onDone.mock.calls[0]!;
+    expect(items.map((i: { original: File }) => i.original.name)).toEqual([
+      'a.mkv',
+      'b.mkv',
+      'd.mkv',
+      'e.mkv',
+    ]);
+    expect(native).toEqual([]);
+  });
+
+  it('lists the audio track it leaves out before Continue (D-1079)', async () => {
+    const user = userEvent.setup();
+    const two = parseProbeLog([
+      "Input #0, matroska,webm, from 'x':",
+      '  Duration: 00:00:10.00, start: 0.0, bitrate: 900 kb/s',
+      '  Stream #0:0: Video: h264 (High), 1280x720, 25 fps',
+      '  Stream #0:1(eng): Audio: ac3, 48000 Hz, stereo',
+      '  Stream #0:2(jpn): Audio: aac (LC), 48000 Hz, stereo',
+    ]);
+    const base = fake();
+    render(
+      <ConvertStep
+        files={[mkv]}
+        converter={fake({
+          probe: async () => two,
+          remux: async (file, o) => {
+            const r = await base.remux(file, o);
+            return {
+              ...r,
+              plan: { ...r.plan, dropped: [{ index: 1, reason: 'incompatible-audio' }] },
+            };
+          },
+        })}
+        onDone={vi.fn()}
+        onAsIs={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: 'Convert in this browser' }));
+    expect(await screen.findByText('Audio not included: eng (ac3).')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeInTheDocument();
   });
 });
