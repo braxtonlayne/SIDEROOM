@@ -24,7 +24,25 @@ test('a message link shows the linked message', async ({ scenario, browserName }
   }
 
   const target = ids[6]!;
-  await page.goto(`/channels/${guildId}/${channelId}/${target}`);
+  const other = await apiPost<{ id: string }>(context.request, `/guilds/${guildId}/channels`, {
+    name: 'elsewhere',
+    type: 0,
+  });
+  /** Navigates inside the running app: a reload would lose the cached history. */
+  const follow = (path: string) =>
+    page.evaluate((to) => {
+      history.pushState({}, '', to);
+      dispatchEvent(new PopStateEvent('popstate'));
+    }, path);
+
+  // The fault needed a list that mounts with its history already loaded: see the channel, leave it, then
+  // follow the link.
+  await page.goto(`/channels/${guildId}/${channelId}`);
+  await expect(page.locator(`[data-message-id="${ids[12]!}"]`)).toBeInViewport();
+  await follow(`/channels/${guildId}/${other.id}`);
+  await expect(page.getByRole('log', { name: 'Messages in elsewhere' })).toBeVisible();
+  await follow(`/channels/${guildId}/${channelId}/${target}`);
+
   const linked = page.locator(`[data-message-id="${target}"]`);
   // The flash lasts two seconds, so it is looked for first.
   await expect(linked).toHaveAttribute('data-flash', '');

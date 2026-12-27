@@ -140,17 +140,73 @@ describe('message window', () => {
     expect(useStore.getState().messages['1000']).toBeDefined();
   });
 
-  it('fetches a window again once its signed file links have run out', async () => {
-    const file = (ex: number) => ({
-      attachments: [{ id: 'a', filename: 'a.png', size: 1, url: `/cdn/a.png?ex=${ex}&sig=s` }],
-    });
-    seed([msg('100', file(1))]);
-    const fresh = Math.floor(Date.now() / 1000) + 3600;
-    const h = history(() => [msg('100', file(fresh))]);
+  // `ex=1` is long past by any clock: only the age of the fetch may decide.
+  const expiring = {
+    attachments: [{ id: 'a', filename: 'a.png', size: 1, url: '/cdn/a.png?ex=1&sig=s' }],
+  };
+
+  it('asks once for a window just fetched, whatever the device clock says about its links', async () => {
+    seed([]);
+    useStore.setState({ windows: {} });
+    const h = history(() => [msg('100', expiring)]);
     await useStore.getState().loadInitialMessages('c1');
-    expect(useStore.getState().messages['100']?.attachments?.[0]?.url).toContain(`ex=${fresh}`);
     await useStore.getState().loadInitialMessages('c1');
     expect(h.queries).toHaveLength(1);
+  });
+
+  it('fetches a window again, once, when its file links are a day old', async () => {
+    seed([msg('100', expiring)], { fetchedAt: Date.now() - 23 * 60 * 60 * 1000 - 1000 });
+    const h = history(() => [msg('100', expiring)]);
+    await useStore.getState().loadInitialMessages('c1');
+    await useStore.getState().loadInitialMessages('c1');
+    expect(h.queries).toHaveLength(1);
+  });
+
+  it('still goes to a linked message when a reconnect replaces the request for it', async () => {
+    seed(span(200, 201));
+    useStore.setState({ channelIdsByGuild: { g1: ['c1'] } });
+    const h = history((q) => (q.has('around') ? span(75, 125) : span(200, 201)), true);
+    const jump = useStore.getState().loadAroundMessage('c1', '100');
+    dispatch('SR_RESYNC', { scope: 'guild', guild_id: 'g1' });
+    const reload = useStore.getState().loadInitialMessages('c1');
+    h.open();
+    await Promise.all([jump, reload]);
+    expect(h.queries[1]).toContain('around=100');
+    expect(win().ids).toContain('100');
+    expect(win()).toMatchObject({ loading: false, stale: false, atLatest: false });
+  });
+
+  it('drops an answer asked for before a reconnect, and does not stay loading', async () => {
+    seed(span(100, 101), { stale: true });
+    useStore.setState({ channelIdsByGuild: { g1: ['c1'] } });
+    const h = history(() => span(100, 101), true);
+    const load = useStore.getState().loadInitialMessages('c1');
+    dispatch('SR_RESYNC', { scope: 'guild', guild_id: 'g1' });
+    h.open();
+    await load;
+    expect(win()).toMatchObject({ loading: false, stale: true });
+  });
+
+  it('brings a reader of old messages to the present when they retry a failed send', async () => {
+    seed(span(100, 101), { atLatest: false, pending: ['pending:n'] });
+    useStore.setState((s) => ({
+      messages: {
+        ...s.messages,
+        'pending:n': msg('pending:n', {
+          author: me,
+          local: { status: 'failed', nonce: 'n', error: 'x' },
+        }),
+      },
+    }));
+    history(() => span(200, 201));
+    server.use(
+      http.post('*/api/v1/channels/c1/messages', () =>
+        HttpResponse.json(msg('202', { author: me })),
+      ),
+    );
+    await useStore.getState().retryMessage('c1', 'n');
+    await vi.waitFor(() => expect(win().ids).toEqual(['200', '201', '202']));
+    expect(win().pending).toEqual([]);
   });
 
   it('counts the viewer’s own poll vote once', async () => {
@@ -208,6 +264,25 @@ describe('read marks', () => {
       await vi.advanceTimersByTimeAsync(5000);
       expect(sent).not.toContain('c1/102');
       expect(useStore.getState().readStates['c1']?.last_message_id).toBe('100');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('queued read marks', () => {
+  it('covers what was on screen when asked for, not what arrived afterwards', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      seed(span(100, 101));
+      const sent = acks();
+      useStore.getState().ackChannel('c1');
+      dispatch('MESSAGE_CREATE', msg('102'));
+      useStore.getState().ackChannel('c1');
+      // The reader has gone by the time this one arrives.
+      dispatch('MESSAGE_CREATE', msg('103'));
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.waitFor(() => expect(sent).toEqual(['c1/101', 'c1/102']));
     } finally {
       vi.useRealTimers();
     }

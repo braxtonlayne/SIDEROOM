@@ -98,3 +98,54 @@ describe('automatic read marks', () => {
     await vi.waitFor(() => expect(sent).toEqual(['100', '101']), { timeout: 3000 });
   });
 });
+
+describe('read marks on opening', () => {
+  const unread = () => [
+    msg('100', { content: 'first' }),
+    msg('101', { content: 'linked' }),
+    msg('102', { content: 'newest' }),
+  ];
+  /** jsdom has no layout: gives the message list a height taller than its view. */
+  const tallList = () => {
+    for (const [name, px] of [
+      ['scrollHeight', 5000],
+      ['clientHeight', 800],
+    ] as const)
+      Object.defineProperty(HTMLElement.prototype, name, {
+        configurable: true,
+        get(this: HTMLElement) {
+          return this.classList.contains('lng-messages') ? px : 0;
+        },
+      });
+  };
+  beforeEach(() => baseHandlers());
+  afterEach(() => {
+    Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight');
+    Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight');
+  });
+
+  it('marks nothing when a link opens in the middle of unread messages', async () => {
+    tallList();
+    const sent = recordAcks();
+    seedLounge({ messages: unread() });
+    at('/channels/g1/c1/101');
+    const log = await screen.findByRole('log', { name: 'Messages in general' });
+    expect(await within(log).findByText('linked')).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(sent).toEqual([]);
+  });
+
+  it('marks a channel too short to scroll as read, opened by a link', async () => {
+    const sent = recordAcks();
+    seedLounge({ messages: unread() });
+    at('/channels/g1/c1/101');
+    await vi.waitFor(() => expect(sent).toEqual(['102']), { timeout: 3000 });
+  });
+
+  it('marks a channel opened at the bottom as read', async () => {
+    const sent = recordAcks();
+    seedLounge({ messages: unread() });
+    at('/channels/g1/c1');
+    await vi.waitFor(() => expect(sent).toEqual(['102']), { timeout: 3000 });
+  });
+});
