@@ -20,7 +20,7 @@ export default {
   'cinema.shell.account': 'Account',
   'cinema.shell.accountMenu': 'Account menu',
   'cinema.shell.openMenu': 'Open cinema menu',
-  'cinema.shell.logoLabel': 'Side Room Cinema, Discover',
+  'cinema.shell.logoLabel': 'Side Room Cinema, home',
   'cinema.shell.navLabel': 'Cinema',
   'cinema.shell.search': 'Search the cinema',
   'cinema.shell.tagline': 'A little further from the ordinary.',

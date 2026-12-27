@@ -58,8 +58,10 @@ describe('the first run shows only for an account that has not closed it', () =>
     mount();
     expect(await dialog()).toBeInTheDocument();
     expect(screen.getByText(/The Lounge: chat, voice and video/)).toBeVisible();
-    expect(screen.getByText(/The Library: manga, comics and books/)).toBeVisible();
-    expect(screen.getByText(/The Cinema: films, shows, anime and Live TV/)).toBeVisible();
+    expect(screen.getByText(/The Arcade: games and Activities/)).toBeVisible();
+    expect(screen.getByText(/The Study: your own shelves/)).toBeVisible();
+    // D-400: nothing here advertises a film and TV library.
+    expect(screen.queryByText(/films|anime|The Cinema|The Library/)).toBeNull();
     expect(screen.getByText('Step 1 of 3')).toBeVisible();
   });
 

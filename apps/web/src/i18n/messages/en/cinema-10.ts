@@ -1,6 +1,6 @@
 export default {
   'cinema.search.title': 'Search the cinema',
-  'cinema.search.placeholder': 'Search films, series and anime…',
+  'cinema.search.placeholder': 'Search titles…',
   'cinema.search.results': 'Search results',
   'cinema.search.searching': 'Searching…',
   'cinema.search.unavailable': 'Search is unavailable right now.',

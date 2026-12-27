@@ -519,6 +519,7 @@ function Finished() {
 
 export function HomeFooter() {
   const t = useT();
+  const uploadsOn = useStudyFlag('ingestQueues');
   return (
     <footer className="lib-footer">
       <span className="lib-footer-brand">{t('library.home.footer.brand')}</span>
@@ -527,9 +528,11 @@ export function HomeFooter() {
         <a href="/help" onPointerEnter={prefetchHelp} onFocus={prefetchHelp}>
           {t('library.home.footer.help')}
         </a>
-        <a href="/support/leaderboards?tab=chapters">
-          {t('library.home.footer.contributorBoards')}
-        </a>
+        {uploadsOn && (
+          <a href="/support/leaderboards?tab=chapters">
+            {t('library.home.footer.contributorBoards')}
+          </a>
+        )}
         <a href="/house-notes#image-credits">{t('library.home.footer.imageCredits')}</a>
         <a href="/house-notes#privacy">{t('library.home.footer.privacy')}</a>
         <a href="/house-notes#terms">{t('library.home.footer.terms')}</a>
