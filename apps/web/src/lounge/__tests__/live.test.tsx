@@ -95,6 +95,25 @@ describe('buildLiveSnapshot', () => {
     expect(snap.guilds[0]).toMatchObject({ id: 'g1', unread: true, mentionCount: 2 });
   });
 
+  it('locks a text or voice channel that @everyone cannot view', () => {
+    const denied = [{ id: 'g1', type: 0, allow: '0', deny: '1024' }];
+    const base = input();
+    const snap = buildLiveSnapshot(
+      input({
+        channels: {
+          c1: { ...base.channels.c1!, permission_overwrites: denied },
+          c2: base.channels.c2!,
+          c3: { id: 'c3', type: 2, guild_id: 'g1', name: 'back room', permission_overwrites: denied },
+        },
+        channelIdsByGuild: { g1: ['c1', 'c2', 'c3'] },
+      }),
+    );
+    const locked = Object.fromEntries(
+      snap.channelsByGuild.g1!.map((c) => [c.name, c.locked === true]),
+    );
+    expect(locked).toEqual({ general: true, 'off-topic': false, 'back room': true });
+  });
+
   it('derives guild permissions from @everyone and the viewer roles', () => {
     const snap = buildLiveSnapshot(input());
     expect(snap.guilds[0]!.permissions).toEqual({

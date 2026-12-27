@@ -57,6 +57,41 @@ function GifThumb({ url, width }: { url: string; width: number | undefined }) {
   );
 }
 
+/** The last answer of `/gifs/config`, so a picker opened later draws its tab at once. */
+let gifsKnown: boolean | null = null;
+let gifsAsk: Promise<boolean> | null = null;
+
+/** Test hook: ask the server again. */
+export function resetGifsEnabled() {
+  gifsKnown = null;
+  gifsAsk = null;
+}
+
+/**
+ * Whether the server has a working GIF provider. False until it says so: without one the GIF
+ * button and tab are not drawn (D-1055). A failed request is asked again by the next caller.
+ */
+export function useGifsEnabled(): boolean {
+  const [on, setOn] = useState(gifsKnown ?? false);
+  useEffect(() => {
+    let live = true;
+    gifsAsk ??= apiFetch<{ enabled: boolean }>('/gifs/config', { retries: 0 }).then(
+      (c) => (gifsKnown = c.enabled === true),
+      () => {
+        gifsAsk = null;
+        return false;
+      },
+    );
+    void gifsAsk.then((v) => {
+      if (live) setOn(v);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return on;
+}
+
 const FAVORITES_KEY = 'sr.gif.favorites';
 const MAX_FAVORITES = 100;
 

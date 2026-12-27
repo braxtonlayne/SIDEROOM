@@ -2259,23 +2259,22 @@ async fn community_settings_and_safety_checks() {
             "{body}"
         );
     }
-    // ...and the verification and content-filter levels.
-    let both = json!({"community_enabled": true, "rules_channel_id": general,
-                      "public_updates_channel_id": e.voice.to_string()});
+    // ...and the verification level. No content filter and no updates channel (D-1071, D-1085).
+    let body = json!({"community_enabled": true, "rules_channel_id": general});
     assert_eq!(
-        code_of(&e.patch(&url, "mod", both.clone()).await).0,
+        code_of(&e.patch(&url, "mod", body.clone()).await).0,
         StatusCode::BAD_REQUEST
     );
     {
         let mut d = e.backend.data();
         let g = d.guilds.get_mut(&e.guild).unwrap();
         g.verification_level = 1;
-        g.explicit_content_filter = 2;
     }
-    let (s, c) = e.patch(&url, "mod", both).await;
+    let (s, c) = e.patch(&url, "mod", body).await;
     assert_eq!(s, StatusCode::OK, "{c}");
     assert_eq!(c["community_enabled"], true);
     assert_eq!(c["rules_channel_id"], general);
+    assert!(c["public_updates_channel_id"].is_null(), "{c}");
 
     // Turning it off also turns off the dependent features.
     e.patch(
@@ -2295,6 +2294,42 @@ async fn community_settings_and_safety_checks() {
         ),
         (json!(false), json!(false), json!(false))
     );
+}
+
+#[tokio::test]
+async fn a_profile_rule_flags_a_blocked_nickname_once() {
+    let e = env().await;
+    let (s, rule) = e
+        .post(
+            &e.g("/auto-moderation/rules"),
+            "owner",
+            json!({"name": "names", "event_type": 2, "trigger_type": 6, "enabled": true,
+                   "trigger_metadata": {"keyword_filter": ["badword"]},
+                   "actions": [{"type": 2, "metadata": {"channel_id": e.voice.to_string()}}]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{rule}");
+    let watch = super::community::ProfileWatch::default();
+    let set_nick = |nick: &str| {
+        for m in e.backend.data().members.iter_mut() {
+            if m.user_id.get() == BOB {
+                m.nick = Some(nick.to_owned());
+            }
+        }
+    };
+    let bob = UserId::new(BOB);
+
+    set_nick("Friendly");
+    assert!(watch.check(&e.deps, e.guild, bob).await.is_none());
+    set_nick("badword");
+    let v = watch.check(&e.deps, e.guild, bob).await.unwrap();
+    assert_eq!(v.alerts.len(), 1);
+    assert_eq!(v.alerts[0].channel_id, e.voice);
+    assert_eq!(v.alerts[0].user_id, bob);
+    // Another change with the same name does not flag it again; rejoining does.
+    assert!(watch.check(&e.deps, e.guild, bob).await.is_none());
+    watch.forget(e.guild, bob);
+    assert!(watch.check(&e.deps, e.guild, bob).await.is_some());
 }
 
 #[tokio::test]
@@ -2403,6 +2438,23 @@ async fn onboarding_and_welcome_screen() {
         .await;
     assert_eq!(s, StatusCode::OK, "{w}");
     assert_eq!(w["welcome_channels"][0]["emoji_name"], "wave");
+    // Overview reads these from the community settings (SET-9).
+    let (s, c) = e.get(&e.g("/sr/community"), "mod").await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    assert_eq!(c["welcome_screen_enabled"], true);
+    assert_eq!(c["onboarding_enabled"], false);
+    // A question saved as hidden is still shown (D-1106).
+    let (s, hidden) = e
+        .put(
+            &url,
+            "owner",
+            json!({"enabled": false, "prompts": [{"title": "Hidden", "in_onboarding": false,
+                   "options": [{"title": "a"}]}]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{hidden}");
+    let (_, got) = e.get(&url, "bob").await;
+    assert_eq!(got["prompts"][0]["in_onboarding"], true);
     let (s, seen) = e.get(&ws, "bob").await;
     assert_eq!(
         (s, seen["description"].as_str()),

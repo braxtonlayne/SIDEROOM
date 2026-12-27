@@ -119,8 +119,8 @@ describe('Server Support settings', () => {
       'aria-current',
       'true',
     );
-    expect(within(table).getByText('25 MiB')).toBeInTheDocument();
-    expect(within(table).getByText('100 MiB')).toBeInTheDocument();
+    expect(within(table).getByText('25 MB')).toBeInTheDocument();
+    expect(within(table).getByText('100 MB')).toBeInTheDocument();
     const mine = screen.getByRole('list', { name: 'Your contributions' });
     expect(within(mine).getAllByRole('listitem')).toHaveLength(1);
     expect(within(mine).getByText('$12.00')).toBeInTheDocument();

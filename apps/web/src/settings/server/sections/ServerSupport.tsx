@@ -44,7 +44,7 @@ export function PerksTable({ cfg, level }: { cfg: DonationConfig; level: number 
   const best = (p: PerkSet) =>
     [...p.video_profiles].sort((a, b) => b.height * b.fps - a.height * a.fps)[0];
   const rows: { key: MessageKey; cell: (p: PerkSet) => string }[] = [
-    { key: 'settings.serverSupport.rowUpload', cell: (p) => `${p.upload_mib} MiB` },
+    { key: 'settings.serverSupport.rowUpload', cell: (p) => `${p.upload_mib} MB` },
     {
       key: 'settings.serverSupport.rowVideo',
       cell: (p) => {

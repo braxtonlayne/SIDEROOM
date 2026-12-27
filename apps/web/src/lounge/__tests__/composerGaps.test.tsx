@@ -111,7 +111,7 @@ describe('composer', () => {
     seedLounge({ messages: [msg('100', { content: 'hello' })] });
   });
 
-  it('sends a guild sticker from the sticker picker and explains the empty GIF tab', async () => {
+  it('sends a guild sticker from the sticker picker, with no GIF tab or button', async () => {
     server.use(
       http.get('*/api/v1/guilds/g1/stickers', () =>
         HttpResponse.json([
@@ -132,9 +132,9 @@ describe('composer', () => {
     const tile = await screen.findByRole('button', { name: 'Send sticker wave' });
     expect(screen.queryByRole('button', { name: 'Send sticker lottie' })).not.toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
-    await userEvent.click(screen.getByRole('tab', { name: 'GIFs' }));
-    expect(screen.getByText(/GIFs are not set up on this server/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('tab', { name: 'Stickers' }));
+    // No working GIF provider (D-1055): neither the tab nor the composer button is drawn.
+    expect(screen.queryByRole('tab', { name: 'GIFs' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open GIF picker' })).not.toBeInTheDocument();
     await userEvent.click(await screen.findByRole('button', { name: 'Send sticker wave' }));
     await waitFor(() =>
       expect(calls.some((c) => c.key === 'POST /channels/c1/messages')).toBe(true),
@@ -168,14 +168,8 @@ describe('composer', () => {
     at('/channels/g1/c1');
     await userEvent.click(await screen.findByRole('button', { name: 'Add to message' }));
     expect(await screen.findByRole('menuitem', { name: 'Upload a File' })).toBeInTheDocument();
-    expect(screen.getByRole('menuitem', { name: /Use Apps/ })).toHaveAttribute(
-      'aria-disabled',
-      'true',
-    );
-    expect(screen.getByRole('menuitem', { name: /Share from Library/ })).toHaveAttribute(
-      'aria-disabled',
-      'true',
-    );
+    expect(screen.queryByRole('menuitem', { name: /Use Apps/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /Share from/ })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('menuitem', { name: 'Create Thread' }));
     const dialog = await screen.findByRole('dialog', { name: 'Create Thread' });
     const nameBox = within(dialog).getByRole('textbox', { name: 'Thread name' });

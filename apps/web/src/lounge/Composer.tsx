@@ -19,6 +19,8 @@ import { usePrefsStore, useSavedPrefs } from '../settings/user/prefs';
 import { convertEmoticons } from './emoticons';
 import { EmojiPicker } from './components/EmojiPicker';
 import { ExpressionPicker, type GuildSticker } from './components/ExpressionPicker';
+import { useGifsEnabled } from './components/GifPicker';
+import './composer-placeholder.css';
 import { customEmojiText } from './components/EmojiPicker';
 import { EMOJI_CATEGORIES } from './components/emoji';
 import {
@@ -293,6 +295,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   // Slash commands of installed apps (DEV-BOT-008).
   const appIndex = useAppCommands(channelId, !!guildId);
   const activitiesOn = useActivitiesEnabled();
+  // No GIF button without a working provider (D-1055).
+  const gifsOn = useGifsEnabled();
   // The channel's running Activity (G5): the "+" menu then joins it rather than opening a shelf that can only
   // answer "already running". Asked only where the menu offers Activities.
   const { instance: runningActivity } = useChannelActivity(
@@ -1063,10 +1067,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                       },
                 ]
               : []),
-            { type: 'separator' as const },
-            { label: t('lounge.composer.useApps'), disabled: true },
-            { label: t('lounge.composer.shareCinema'), disabled: true },
-            { label: t('lounge.composer.shareLibrary'), disabled: true },
           ]}
           trigger={
             <button
@@ -1157,41 +1157,43 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         )}
         {!recording && (
           <>
-            <Popover
-              label={t('lounge.composer.gifPicker')}
-              placement="top-end"
-              anchor={box}
-              trigger={
-                <button
-                  type="button"
-                  className="lng-icon-btn"
-                  aria-label={t('lounge.composer.openGifPicker')}
-                >
-                  <span aria-hidden="true" className="lng-gif-glyph">
-                    {t('lounge.composer.gifGlyph')}
-                  </span>
-                </button>
-              }
-            >
-              <ExpressionPicker
-                initial="gifs"
-                guildId={guildId}
-                externalEmoji={canExternalEmoji}
-                externalStickers={canExternalStickers}
-                onEmoji={(emoji) => {
-                  const { s, e } = sel();
-                  apply(insertAt(text, s, e, emoji));
-                  ref.current?.focus();
-                }}
-                onSticker={sendSticker}
-                onGif={sendGif}
-                onCustomEmoji={(custom) => {
-                  const { s, e } = sel();
-                  apply(insertAt(text, s, e, customEmojiText(custom)));
-                  ref.current?.focus();
-                }}
-              />
-            </Popover>
+            {gifsOn && (
+              <Popover
+                label={t('lounge.composer.gifPicker')}
+                placement="top-end"
+                anchor={box}
+                trigger={
+                  <button
+                    type="button"
+                    className="lng-icon-btn"
+                    aria-label={t('lounge.composer.openGifPicker')}
+                  >
+                    <span aria-hidden="true" className="lng-gif-glyph">
+                      {t('lounge.composer.gifGlyph')}
+                    </span>
+                  </button>
+                }
+              >
+                <ExpressionPicker
+                  initial="gifs"
+                  guildId={guildId}
+                  externalEmoji={canExternalEmoji}
+                  externalStickers={canExternalStickers}
+                  onEmoji={(emoji) => {
+                    const { s, e } = sel();
+                    apply(insertAt(text, s, e, emoji));
+                    ref.current?.focus();
+                  }}
+                  onSticker={sendSticker}
+                  onGif={sendGif}
+                  onCustomEmoji={(custom) => {
+                    const { s, e } = sel();
+                    apply(insertAt(text, s, e, customEmojiText(custom)));
+                    ref.current?.focus();
+                  }}
+                />
+              </Popover>
+            )}
             <Popover
               label={t('lounge.composer.stickerPicker')}
               placement="top-end"

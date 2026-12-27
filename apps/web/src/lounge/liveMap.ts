@@ -237,12 +237,29 @@ export function isUnread(c: S.Channel, rs: S.ReadState | undefined): boolean {
   return !read || cmpId(last, read) > 0;
 }
 
+/**
+ * Whether a text or voice channel is private: @everyone (the role whose id is the guild id) cannot view
+ * it. `everyone` is that role's permission bits; unknown means not private unless an overwrite says so.
+ */
+function hiddenFromEveryone(
+  c: S.Channel,
+  guildId: Snowflake,
+  everyone: string | undefined,
+): boolean {
+  if (c.type !== 0 && c.type !== 2) return false;
+  const o = c.permission_overwrites?.find((x) => x.id === guildId && x.type !== 1);
+  if (toBig(o?.deny) & PERM.VIEW_CHANNEL) return true;
+  if (toBig(o?.allow) & PERM.VIEW_CHANNEL || everyone === undefined) return false;
+  return !(toBig(everyone) & (PERM.VIEW_CHANNEL | PERM.ADMINISTRATOR));
+}
+
 export function toLoungeChannel(
   c: S.Channel,
   guildId: Snowflake,
   rs: S.ReadState | undefined,
   canSend: boolean,
   permissions?: ChannelPermissions,
+  everyone?: string,
 ): Channel {
   return {
     id: c.id,
@@ -257,6 +274,7 @@ export function toLoungeChannel(
     lastReadMessageId: rs?.last_message_id ?? null,
     canSend: permissions ? permissions.send : canSend,
     ...(c.nsfw ? { nsfw: true } : {}),
+    ...(hiddenFromEveryone(c, guildId, everyone) ? { locked: true } : {}),
     ...(permissions ? { permissions } : {}),
     ...(c.rate_limit_per_user ? { slowmodeSeconds: c.rate_limit_per_user } : {}),
     ...(c.user_limit ? { userLimit: c.user_limit } : {}),

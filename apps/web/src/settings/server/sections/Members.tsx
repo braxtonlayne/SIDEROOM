@@ -145,6 +145,7 @@ export function MembersSection({ guildId, viewer }: SectionProps) {
           user?: api.UserRef;
           roles?: string[];
           nick?: string | null;
+          communication_disabled_until?: string | null;
         } | null;
         if (!d || d.guild_id !== guildId || !d.user) return;
         const uid = d.user.id;
@@ -159,9 +160,11 @@ export function MembersSection({ guildId, viewer }: SectionProps) {
                     user: { ...m.user, ...d.user },
                     roles: d.roles ?? m.roles,
                     nick: d.nick === undefined ? m.nick : d.nick,
+                    // An explicit null is a lifted timeout, not a field left out.
                     communication_disabled_until:
-                      (data as { communication_disabled_until?: string | null })
-                        .communication_disabled_until ?? m.communication_disabled_until,
+                      'communication_disabled_until' in d
+                        ? d.communication_disabled_until
+                        : m.communication_disabled_until,
                   }
                 : m,
             ),
