@@ -2,7 +2,10 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { apiFetch } from '../../api/client';
 import { NativeSelect } from '@sideroom/ui';
 import { useT } from '../../i18n';
+import { useSavedPrefs } from '../../settings/user/prefs';
 import { useGuilds } from '../data';
+import { createSignedUrlCache, useSignedUrl, type SignedUrlResponse } from '../msg/signedUrl';
+import { useAnimatedSrc } from '../msg/staticFrame';
 import { useMyExpressions, type ExternalEmoji } from './myExpressions';
 import './emojiPicker.css';
 import { EMOJI_CATEGORIES, TONEABLE } from './emoji';
@@ -40,22 +43,16 @@ export function loadGuildEmojis(guildId: string): Promise<GuildEmoji[]> {
   return p;
 }
 /** Test hook. */
-export const resetGuildEmojis = () => lists.clear();
+export const resetGuildEmojis = () => {
+  lists.clear();
+  urls.clear();
+};
 
-const urls = new Map<string, Promise<string | null>>();
+const urls = createSignedUrlCache();
 function emojiUrl(guildId: string, id: string): Promise<string | null> {
-  const key = `${guildId}:${id}`;
-  let p = urls.get(key);
-  if (!p) {
-    p = apiFetch<{ url: string }>(`/guilds/${guildId}/emojis/${id}/url?size=64`, { retries: 0 })
-      .then((r) => r.url)
-      .catch(() => {
-        urls.delete(key);
-        return null;
-      });
-    urls.set(key, p);
-  }
-  return p;
+  return urls.get(`${guildId}:${id}`, () =>
+    apiFetch<SignedUrlResponse>(`/guilds/${guildId}/emojis/${id}/url?size=64`, { retries: 0 }),
+  );
 }
 
 /** The message-text form of a custom emoji. */
@@ -76,14 +73,14 @@ function CustomTile({
   /** The channel refuses other servers' emoji: shown, not usable. */
   greyed?: boolean;
 }) {
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    void emojiUrl(guildId, emoji.id).then((u) => live && setUrl(u));
-    return () => {
-      live = false;
-    };
-  }, [guildId, emoji.id]);
+  const url = useSignedUrl(urls, `${guildId}:${emoji.id}`, () => emojiUrl(guildId, emoji.id));
+  const [active, setActive] = useState(false);
+  const mode = useSavedPrefs().emojiAnimation;
+  const shown = useAnimatedSrc(url, emoji.animated ? mode : 'always', active);
+  const point = (on: boolean) => {
+    setActive(on);
+    onHover(on ? `:${emoji.name}:` : null);
+  };
   return (
     <button
       type="button"
@@ -94,10 +91,12 @@ function CustomTile({
       onClick={() => {
         if (!greyed) onPick(emoji);
       }}
-      onMouseEnter={() => onHover(`:${emoji.name}:`)}
-      onMouseLeave={() => onHover(null)}
+      onMouseEnter={() => point(true)}
+      onMouseLeave={() => point(false)}
+      onFocus={() => point(true)}
+      onBlur={() => point(false)}
     >
-      {url ? <img src={url} alt="" width={24} height={24} loading="lazy" /> : null}
+      {shown ? <img src={shown} alt="" width={24} height={24} loading="lazy" /> : null}
     </button>
   );
 }
