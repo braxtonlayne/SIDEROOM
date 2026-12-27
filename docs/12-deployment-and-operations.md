@@ -136,7 +136,7 @@ How the rules read in practice:
 - `sr-transcoder` is a single static binary plus FFmpeg (with NVENC) in a Docker image `ghcr.io/<owner>/sideroom-transcoder:<ver>-cuda` (`<ver>` is the release tag, its leading v included).
 - Run it on a rented GPU box (Vast.ai, RunPod, Hetzner GEX) or any home PC:
   `sr-transcoder --server https://<host> --token <worker-token> --concurrency 2`
-- Workers authenticate with a worker token created in Admin → Transcoding. They claim jobs over HTTPS, download originals with signed URLs, encode, and upload renditions with presigned multipart PUTs. **No inbound ports are needed on the worker.**
+- Workers authenticate with a worker token created in Admin → Transcoding. They claim jobs over HTTPS, download originals with signed URLs, encode, and upload renditions with presigned multipart PUTs. **No inbound ports are needed on the worker.** A worker also probes every upload with its own `ffprobe` (D-1074), so Cinema needs a connected worker; `SR_FFPROBE` makes the server probe instead. Upgrade workers together with the server.
 - CPU fallback (x264) is automatic when no NVENC is detected (slow but works).
 - Admin → Transcoding shows the queue, ETA, per-worker throughput, failures with logs, and a "rent a GPU" checklist.
 - Images (CUDA and CPU), the run commands and the full "rent a GPU" guide are in [`deploy/TRANSCODER.md`](../deploy/TRANSCODER.md); the Worker API is in [`specs/cinema-media.md`](specs/cinema-media.md) section 4.4.
