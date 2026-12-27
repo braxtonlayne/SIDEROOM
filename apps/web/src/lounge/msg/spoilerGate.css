@@ -1,0 +1,20 @@
+/* A video, sound or file marked as a spoiler: a flat cover until it is opened (nothing behind it is loaded). */
+.lng-spoiler-cover {
+  display: grid;
+  place-items: center;
+  inline-size: min(100%, 360px);
+  min-block-size: 96px;
+  padding: 0;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  background: var(--bg-base-lower);
+  cursor: pointer;
+}
+.lng-spoiler-cover-chip {
+  padding: 4px 10px;
+  border-radius: 99px;
+  background: rgb(0 0 0 / 0.7);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+}
