@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, useRouter, useRouterState } from '@tanstack/react-router';
 import { useState, type MouseEvent } from 'react';
 import { AgeGateProvider } from '../lib/ageGate';
+import { ActivityNotice } from '../settings/user/ActivityNotice';
 import { useAppliedTheme } from '../settings/user/useAppliedTheme';
 import { CinemaShell, useRequireSession } from './Shell';
 import './cinema.css';
@@ -17,7 +18,14 @@ function Frame() {
   const player = useRouterState({ select: (s) => isPlayer(s.location.pathname) });
   const unauthorized = useRequireSession();
   if (unauthorized) return null;
-  return player ? <Outlet /> : <CinemaShell />;
+  return player ? (
+    <>
+      <Outlet />
+      <ActivityNotice floating />
+    </>
+  ) : (
+    <CinemaShell />
+  );
 }
 
 /** The section frame: own query cache, age gate, theme and chrome. Loaded lazily by routes.tsx. */

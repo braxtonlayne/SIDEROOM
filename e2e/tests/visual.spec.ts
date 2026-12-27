@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { apiPatch, apiPost, loginApi, bootstrapState } from '../support/fixtures';
+import { apiPost, loginApi, bootstrapState } from '../support/fixtures';
 import { withStudySurfacesOn } from '../support/studySwitches';
 
 /**
@@ -64,10 +64,6 @@ test.describe('Cinema and Library (seeded)', () => {
   test.beforeEach(async ({ page }) => {
     const { owner } = bootstrapState();
     await loginApi(page.request, owner);
-    // The one-time activity notice (D-1053) is answered, so the baselines show the pages themselves.
-    await apiPatch(page.request, '/users/@me/settings', {
-      settings: { activity: { notice_seen: true } },
-    });
     const found = (await (
       await page.request.get(`/api/v1/admin/cinema/titles?q=${encodeURIComponent(TITLE)}`)
     ).json()) as { items?: { title: string }[] };
