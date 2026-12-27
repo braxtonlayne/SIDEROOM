@@ -236,15 +236,18 @@ export function CinemaHeader({ onSearch, onMenu }: { onSearch: () => void; onMen
 
 export function CinemaFooter() {
   const t = useT();
+  const uploadsOn = useStudyFlag('ingestQueues');
   return (
     <footer className="cin-footer">
       <span className="cin-footer-brand">
         {t('cinema.shell.footerBrandName')} <em>{t('cinema.shell.footerBrandSuffix')}</em>
       </span>
       <span className="cin-footer-tag">{t('cinema.shell.tagline')}</span>
-      <a href="/support/leaderboards?tab=movies" className="cin-footer-link">
-        {t('cinema.shell.contributorBoards')}
-      </a>
+      {uploadsOn && (
+        <a href="/support/leaderboards?tab=movies" className="cin-footer-link">
+          {t('cinema.shell.contributorBoards')}
+        </a>
+      )}
       <a href="/house-notes" className="cin-footer-link">
         {t('cinema.shell.aboutLibrary')}
       </a>

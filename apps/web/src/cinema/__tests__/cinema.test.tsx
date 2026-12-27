@@ -70,6 +70,23 @@ describe('cinema chrome', () => {
     expect(within(nav).getByRole('link', { name: 'My list' })).toBeInTheDocument();
   });
 
+  it('links the contributor boards from the footer only while uploads are on', async () => {
+    useCinemaApi();
+    const first = renderAt('/cinema/my-list');
+    expect(await screen.findByRole('link', { name: 'Top contributors' })).toBeInTheDocument();
+    first.unmount();
+    switchStudySurfacesOn(['platform.ingest_queues']);
+    renderAt('/cinema/my-list');
+    await screen.findByRole('link', { name: 'About this library' });
+    expect(screen.queryByRole('link', { name: 'Top contributors' })).toBeNull();
+  });
+
+  it('shows the activity notice over the player, which has no Cinema page around it', async () => {
+    useCinemaApi();
+    renderAt('/cinema/watch/1');
+    expect(await screen.findByRole('button', { name: 'Keep sharing' })).toBeInTheDocument();
+  });
+
   it('the avatar menu lists the cinema destinations', async () => {
     useCinemaApi();
     const user = userEvent.setup();
