@@ -3,6 +3,7 @@ import { ThemeProvider } from '@sideroom/ui';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useStore } from '../../store/store';
 import { GAME_KEY } from '../../public/guest-play/contract';
 import type { GuestLinkApi } from '../guestLinks';
 import { loadLink } from '../guestLinks';
@@ -39,6 +40,7 @@ const api = (over: Partial<GuestLinkApi> = {}): GuestLinkApi => ({
     expires_at: new Date(Date.now() + 3_600_000).toISOString(),
   })),
   revoke: vi.fn(async () => undefined),
+  revokeAll: vi.fn(async () => undefined),
   ...over,
 });
 
@@ -170,5 +172,44 @@ describe('the Share link dialog', () => {
     );
     expect(loadLink('9')).toBeNull();
     expect(sessionStorage.getItem('sr.guestlink.9')).toBeNull();
+  });
+});
+
+describe('revoking every link at once (D-1090)', () => {
+  const full = () => inst({ guest_link_creators: ['10', '11', '11', '12', '12'] });
+  afterEach(() => useStore.setState({ currentUserId: null }));
+
+  it('shows the host how many links work and ends them all without a token, after a confirm', async () => {
+    useStore.setState({ currentUserId: '10' });
+    const a = api();
+    show(a, full());
+    expect(screen.getByText('Active guest links: 5')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Revoke all guest links' }));
+    expect(a.revokeAll).not.toHaveBeenCalled();
+    expect(
+      screen.getByText('Guests who joined with these links are disconnected.'),
+    ).toBeInTheDocument();
+    const confirm = screen.getAllByRole('button', { name: 'Revoke all guest links' });
+    await userEvent.click(confirm[confirm.length - 1]!);
+    await waitFor(() => expect(a.revokeAll).toHaveBeenCalledWith('9'));
+    expect(stopBridge).toHaveBeenCalledWith('9');
+  });
+
+  it('offers no button or count to somebody who made none, and says why a sixth link fails', async () => {
+    useStore.setState({ currentUserId: '99' });
+    show(
+      api({
+        create: vi.fn(async () => {
+          throw new Error('400');
+        }),
+      }),
+      full(),
+    );
+    expect(screen.queryByRole('button', { name: 'Revoke all guest links' })).toBeNull();
+    expect(screen.queryByText('Active guest links: 5')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Create link' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'This activity already has 5 guest links. The host can revoke them.',
+    );
   });
 });

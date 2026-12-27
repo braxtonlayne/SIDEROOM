@@ -14,6 +14,8 @@ const NO_RETRY = { retries: 0 } as const;
 export interface GuestLinkApi {
   create(instanceId: string): Promise<GuestLinkCreated>;
   revoke(instanceId: string, lobbyToken: string): Promise<void>;
+  /** Every link at once, without a token: the host's all of them, anyone else's their own (D-1090). */
+  revokeAll(instanceId: string): Promise<void>;
 }
 
 export const httpGuestLinkApi: GuestLinkApi = {
@@ -21,6 +23,9 @@ export const httpGuestLinkApi: GuestLinkApi = {
     apiFetch<GuestLinkCreated>(guestLinksPath(instanceId), { method: 'POST', ...NO_RETRY }),
   revoke: async (instanceId, lobbyToken) => {
     await apiFetch(guestLinkPath(instanceId, lobbyToken), { method: 'DELETE', ...NO_RETRY });
+  },
+  revokeAll: async (instanceId) => {
+    await apiFetch(guestLinksPath(instanceId), { method: 'DELETE', ...NO_RETRY });
   },
 };
 

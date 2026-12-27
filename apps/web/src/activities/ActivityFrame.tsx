@@ -22,7 +22,7 @@ import { createBridgeStorage, downloadBytes } from './bridgeStorage';
 import { reportPresence } from './presence';
 import { activityDataPort } from '../voice/dataPort';
 import { bridgeFor, guestAwareData, guestParticipants, onGuestRoster } from './guestBridge';
-import { restoreGuestBridge } from './ShareLinkDialog';
+import { GUEST_PLAY, restoreGuestBridge } from './ShareLinkDialog';
 import { useStore } from '../store/store';
 import type { ActivityInstance } from './types';
 import { useTestDeployment } from '../testdeploy/flag';
@@ -119,7 +119,15 @@ export function ActivityFrame({
         proxyToken: mintProxyToken,
         guests: () => guestParticipants(latest.current.instance.id),
         selfId: () => useStore.getState().currentUserId ?? null,
-        data: instance.channel_type === 'voice' ? guestAwareData(activityDataPort) : undefined,
+        data:
+          instance.channel_type === 'voice'
+            ? guestAwareData(activityDataPort, (id) => {
+                const now = latest.current.instance;
+                return now.id === id && now.capabilities?.includes(GUEST_PLAY)
+                  ? (now.guest_link_creators ?? [])
+                  : [];
+              })
+            : undefined,
         setPresence: (activity) => reportPresence({ activity }),
         assets: () => httpAssetsApi.list(instance.application_id),
       }),

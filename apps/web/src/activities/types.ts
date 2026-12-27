@@ -21,6 +21,8 @@ export interface ActivityInstance {
   participants: ActivityParticipant[];
   /** What the reviewed bundle may use (`sideroom.json`); `datachannel` enables `sdk.state` / `sdk.input`. */
   capabilities?: string[];
+  /** Who made the working guest links, one entry per link (D-1090). */
+  guest_link_creators?: string[];
 }
 
 export interface ShelfItem {
