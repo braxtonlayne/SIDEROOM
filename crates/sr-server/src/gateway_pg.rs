@@ -20,9 +20,11 @@ use sr_chat::{
 };
 use sr_core::{ChannelId, Clock, GuildId, Permissions, UserId};
 use sr_db::{auth_repo::PgAuthRepo, chat_repo::PgChatRepo, social_repo::PgSocialRepo};
+use sr_events::DomainEvent;
 use sr_gateway::{
-    AuthError, AuthedUser, Authenticator, GuildDirectory, LARGE_THRESHOLD_DEFAULT,
-    VoiceChannelInfo, VoiceChannelKind, VoiceGuildInfo, VoiceLimits,
+    AuthError, AuthedUser, Authenticator, ChannelView, ChannelViews, GuildDirectory,
+    LARGE_THRESHOLD_DEFAULT, PresenceUpdate, VoiceChannelInfo, VoiceChannelKind, VoiceGuildInfo,
+    VoiceLimits,
 };
 use std::sync::Arc;
 
@@ -54,6 +56,55 @@ fn fill_guild_create_fields(
     ] {
         obj.entry(k).or_insert(v);
     }
+}
+
+/// Which of a guild's channels (threads not included) `member` may see (D-1056): `listed`, what
+/// `GUILD_CREATE` carries, and `viewable`, those they hold `VIEW_CHANNEL` on. A category is listed when one of
+/// its channels is visible, or when the member can view it and manages channels there.
+fn visible_channels(
+    guild: &sr_chat::domain::Guild,
+    member: &sr_chat::domain::Member,
+    roles: &[sr_chat::domain::Role],
+    channels: &[sr_chat::domain::Channel],
+    overwrites: &std::collections::HashMap<ChannelId, Vec<sr_core::permissions::Overwrite>>,
+    now_ms: i64,
+) -> (
+    std::collections::HashSet<ChannelId>,
+    std::collections::HashSet<ChannelId>,
+) {
+    let perms: Vec<(&sr_chat::domain::Channel, Permissions)> = channels
+        .iter()
+        .map(|c| {
+            let own = overwrites.get(&c.id).map_or(&[][..], Vec::as_slice);
+            let p = sr_chat::threads::access::permissions_with_overwrites(
+                guild, member, roles, c, own, false, now_ms,
+            );
+            (c, p)
+        })
+        .collect();
+    let viewable: std::collections::HashSet<ChannelId> = perms
+        .iter()
+        .filter(|(_, p)| p.contains(Permissions::VIEW_CHANNEL))
+        .map(|(c, _)| c.id)
+        .collect();
+    let parents: std::collections::HashSet<ChannelId> = perms
+        .iter()
+        .filter(|(c, _)| c.kind != ChannelType::Category && viewable.contains(&c.id))
+        .filter_map(|(c, _)| c.parent_id)
+        .collect();
+    let listed = perms
+        .iter()
+        .filter(|(c, p)| {
+            if c.kind == ChannelType::Category {
+                parents.contains(&c.id)
+                    || p.contains(Permissions::VIEW_CHANNEL | Permissions::MANAGE_CHANNELS)
+            } else {
+                viewable.contains(&c.id)
+            }
+        })
+        .map(|(c, _)| c.id)
+        .collect();
+    (listed, viewable)
 }
 
 /// Resolves a gateway token or `sr_session` cookie to a user. A token with dots in it is a bot
@@ -275,9 +326,9 @@ impl PgGuildDirectory {
             .collect())
     }
 
-    /// GUILD_CREATE body: guild object, `channels`, `roles`, `threads`, and `members`
-    /// when the guild is at most the default large threshold. The hub adds
-    /// `presences` for guilds small enough to carry them.
+    /// GUILD_CREATE body: guild object, the `channels` and `threads` the viewer can see (D-1056), `roles`,
+    /// and `members`: all of them when the guild is at most the default large threshold, else the viewer
+    /// alone. The hub adds `presences` for guilds small enough to carry them.
     async fn build_guild_create(&self, user: UserId, guild: GuildId) -> BuildResult<Value> {
         let Some(g) = self.chat.get_guild(guild).await? else {
             return Ok(json!({ "id": guild, "unavailable": true }));
@@ -287,8 +338,16 @@ impl PgGuildDirectory {
         let list = self.chat.list_guild_channels(guild).await?;
         let ids: Vec<ChannelId> = list.iter().map(|c| c.id).collect();
         let mut overwrites = self.chat.get_overwrites_of(&ids).await?;
+        // The viewer's own row, read once for what they can see and `joined_at` (RDY-PERF-002).
+        let me = self.chat.get_member(guild, user).await?;
+        // D-1056: a channel the viewer cannot see is not sent at all. Without a member row, none is.
+        let listed = me.as_ref().map(|m| {
+            let now = self.clock.now_unix_ms();
+            visible_channels(&g, m, &roles, &list, &overwrites, now).0
+        });
         let channels: Vec<ChannelObject> = list
             .iter()
+            .filter(|c| listed.as_ref().is_some_and(|l| l.contains(&c.id)))
             .map(|c| ChannelObject::new(c, &overwrites.remove(&c.id).unwrap_or_default()))
             .collect();
         let mut body = serde_json::to_value(GuildObject::new(
@@ -325,8 +384,6 @@ impl PgGuildDirectory {
         .bind(LARGE_THRESHOLD_DEFAULT as i64 + 1)
         .fetch_all(&self.pool)
         .await?;
-        // The viewer's own row, read once for the threads they can see and `joined_at` (RDY-PERF-002).
-        let me = self.chat.get_member(guild, user).await?;
         if let Some(obj) = body.as_object_mut() {
             let threads = match &me {
                 Some(m) => self.visible_threads_of(user, guild, &g, m, &roles).await?.0,
@@ -356,6 +413,20 @@ impl PgGuildDirectory {
                     .map(|m| MemberObject::new(m, false, &users))
                     .collect();
                 obj.insert("members".into(), json!(members));
+            } else if let Some(m) = &me {
+                // Too many members to list, but the viewer's own row always comes: without their roles a
+                // client cannot tell what they may do in a channel (D-1056).
+                let users: std::collections::HashMap<UserId, sr_chat::repo::UserSummary> = self
+                    .chat
+                    .users(&[user])
+                    .await?
+                    .into_iter()
+                    .map(|u| (u.id, u))
+                    .collect();
+                obj.insert(
+                    "members".into(),
+                    json!([MemberObject::new(m, false, &users)]),
+                );
             }
             // The guild's expressions, as Discord's GUILD_CREATE carries them.
             {
@@ -405,6 +476,75 @@ impl PgGuildDirectory {
             fill_guild_create_fields(obj, member_count, joined_at);
         }
         Ok(body)
+    }
+
+    /// What each of `users` may hold of `guild`'s channels and threads, with the guild, roles, channels and
+    /// overwrites read once and the members in one query (D-1056).
+    async fn build_channel_views(
+        &self,
+        guild: GuildId,
+        users: &[UserId],
+    ) -> BuildResult<ChannelViews> {
+        use sr_chat::threads::access::{
+            needs_thread_membership, overwrite_source, permissions_with_overwrites,
+        };
+        let mut out = ChannelViews::default();
+        let Some(g) = self.chat.get_guild(guild).await? else {
+            return Ok(out);
+        };
+        let roles = self.chat.list_roles(guild).await?;
+        let list = self.chat.list_guild_channels(guild).await?;
+        let ids: Vec<ChannelId> = list.iter().map(|c| c.id).collect();
+        let overwrites = self.chat.get_overwrites_of(&ids).await?;
+        // Archived ones too: a client keeps a thread it was sent after it is archived.
+        let threads = self.chat.list_guild_threads(guild).await?;
+        let private: Vec<ChannelId> = threads
+            .iter()
+            .filter(|t| needs_thread_membership(t))
+            .map(|t| t.id)
+            .collect();
+        for c in &list {
+            let own = overwrites.get(&c.id).map_or(&[][..], Vec::as_slice);
+            out.channels
+                .insert(c.id, serde_json::to_value(ChannelObject::new(c, own))?);
+        }
+        let now = self.clock.now_unix_ms();
+        for member in self.chat.get_members(guild, users).await? {
+            let (listed, viewable) =
+                visible_channels(&g, &member, &roles, &list, &overwrites, now);
+            let memberships = if private.is_empty() {
+                Vec::new()
+            } else {
+                self.chat
+                    .thread_memberships(member.user_id, &private)
+                    .await?
+            };
+            let joined: std::collections::HashSet<ChannelId> =
+                memberships.into_iter().map(|m| m.thread_id).collect();
+            let mut allowed = viewable;
+            allowed.extend(listed.iter().copied());
+            for t in &threads {
+                // A thread whose parent is gone cannot be seen.
+                let Some(parent) = overwrite_source(t).and_then(|p| overwrites.get(&p)) else {
+                    continue;
+                };
+                let perms = permissions_with_overwrites(
+                    &g,
+                    &member,
+                    &roles,
+                    t,
+                    parent,
+                    joined.contains(&t.id),
+                    now,
+                );
+                if perms.contains(Permissions::VIEW_CHANNEL) {
+                    allowed.insert(t.id);
+                }
+            }
+            out.views
+                .insert(member.user_id, ChannelView { listed, allowed });
+        }
+        Ok(out)
     }
 
     /// Active threads `user` can see in `guild` as channel objects (with their own
@@ -461,6 +601,48 @@ impl PgGuildDirectory {
             })
             .collect();
         Ok((threads, members))
+    }
+
+    /// Which of `channels` `user` can see: their own direct messages (closed ones too), and channels and
+    /// threads of their guilds that they may view (D-1056).
+    async fn visible_among(
+        &self,
+        user: UserId,
+        channels: Vec<ChannelId>,
+    ) -> BuildResult<std::collections::HashSet<ChannelId>> {
+        let ids: Vec<i64> = channels.iter().map(|c| c.get() as i64).collect();
+        let mut out = std::collections::HashSet::new();
+        if ids.is_empty() {
+            return Ok(out);
+        }
+        let rows = sqlx::query(
+            "SELECT c.id, c.guild_id, EXISTS (SELECT 1 FROM channel_recipients r \
+             WHERE r.channel_id = c.id AND r.user_id = $2) AS mine \
+             FROM channels c WHERE c.id = ANY($1)",
+        )
+        .bind(ids)
+        .bind(user.get() as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut by_guild: std::collections::HashMap<GuildId, Vec<ChannelId>> = Default::default();
+        for r in &rows {
+            let id = ChannelId::new(r.try_get::<i64, _>("id")? as u64);
+            match r.try_get::<Option<i64>, _>("guild_id")? {
+                Some(g) => by_guild.entry(GuildId::new(g as u64)).or_default().push(id),
+                None if r.try_get::<bool, _>("mine")? => {
+                    out.insert(id);
+                }
+                None => {}
+            }
+        }
+        for (guild, wanted) in by_guild {
+            let views = self.build_channel_views(guild, &[user]).await?;
+            // No view: not a member any more.
+            if let Some(view) = views.views.get(&user) {
+                out.extend(wanted.into_iter().filter(|c| view.allowed.contains(c)));
+            }
+        }
+        Ok(out)
     }
 
     /// READY extras from the social repositories: DM `private_channels`,
@@ -544,11 +726,15 @@ impl PgGuildDirectory {
                 })
             })
             .collect();
-        let entries: Vec<Value> = self
-            .social
-            .list_read_states(user)
-            .await?
+        // D-1056: no read state (and so no mention count, which the app badge adds up) of a channel the
+        // viewer cannot see.
+        let states = self.social.list_read_states(user).await?;
+        let seen = self
+            .visible_among(user, states.iter().map(|s| s.channel).collect())
+            .await?;
+        let entries: Vec<Value> = states
             .iter()
+            .filter(|s| seen.contains(&s.channel))
             .map(|s| {
                 json!({
                     "id": s.channel,
@@ -669,6 +855,43 @@ impl GuildDirectory for PgGuildDirectory {
                 tracing::error!(error = %e, "building a member list failed");
                 None
             }
+        }
+    }
+
+    async fn channel_views(&self, guild: GuildId, users: &[UserId]) -> Option<ChannelViews> {
+        match self.build_channel_views(guild, users).await {
+            Ok(v) => Some(v),
+            Err(e) => {
+                tracing::error!(error = %e, "channel_views failed");
+                None
+            }
+        }
+    }
+
+    async fn stored_presence(&self, user: UserId) -> Option<PresenceUpdate> {
+        use sr_chat::social::repo::PresenceRepository;
+        let prefs = match self.social.get_presence(user).await {
+            Ok(p) => p?.resolved(self.clock.now_unix_ms()),
+            Err(e) => {
+                // The choice is unknown: appearing offline is the safe side of it.
+                tracing::error!(error = %e, "stored_presence failed; treating the account as invisible");
+                return Some(PresenceUpdate {
+                    status: "invisible".to_owned(),
+                    ..PresenceUpdate::default()
+                });
+            }
+        };
+        match sr_api::routes::social::events::presence_changed(&prefs) {
+            DomainEvent::PresenceChanged {
+                status,
+                custom_status,
+                ..
+            } => Some(PresenceUpdate {
+                status,
+                activities: custom_status.into_iter().collect(),
+                ..PresenceUpdate::default()
+            }),
+            _ => None,
         }
     }
 
@@ -1465,6 +1688,21 @@ mod tests {
             );
             assert!(c.get("recipient_ids").is_none());
         }
+
+        // Closed conversations are the only ones left out, as on `GET /users/@me/channels`; the read state of
+        // one stays (it is still the viewer's).
+        sqlx::query("INSERT INTO read_states (user_id, channel_id) VALUES ($1, $2)")
+            .bind(me.get() as i64)
+            .bind(accepted.get() as i64)
+            .execute(&dir.pool)
+            .await
+            .unwrap();
+        repo.set_hidden(me, accepted, true).await.unwrap();
+        let extras = dir.build_ready_extras(me).await.unwrap();
+        let list = extras["private_channels"].as_array().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["id"], request.to_string());
+        assert_eq!(extras["read_state"]["entries"].as_array().unwrap().len(), 1);
     }
 
     /// D-688: the READY row of a conversation in Message Requests carries the sender's latest message as
@@ -1923,6 +2161,201 @@ stranger",
             got.iter().map(ToString::to_string).collect::<Vec<_>>()
         );
         assert_eq!(by_id.not_found, vec![stranger]);
+    }
+
+    /// D-1056: GUILD_CREATE carries only the channels the viewer may see (`bot` is a second role holder; bots
+    /// take the same path), always their own member and the
+    /// @everyone role, and READY has no read state for a hidden channel.
+    #[tokio::test]
+    #[ignore = "needs SR_TEST_DATABASE_URL"]
+    async fn guild_create_holds_only_what_the_viewer_can_see() {
+        use sr_chat::{ChatLimits, ChatService, role_rules::NewRole};
+        use sr_core::permissions::{Overwrite, OverwriteKind};
+        let url = std::env::var("SR_TEST_DATABASE_URL").expect("SR_TEST_DATABASE_URL must be set");
+        let pool = sr_db::connect(&sr_db::DbConfig::new(url))
+            .await
+            .expect("connect");
+        sr_db::migrate(&pool).await.expect("migrate");
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let w = ((std::process::id() % 3) * 4) as u8 + 1;
+        let ids = SnowflakeGenerator::new(clock.clone(), w, w).expect("ids");
+        let svc = ChatService::new(
+            PgChatRepo::new(pool.clone()),
+            clock.clone(),
+            SnowflakeGenerator::new(clock.clone(), w + 16, w + 16).expect("ids"),
+            ChatLimits::default(),
+        );
+        let (owner, plain, holder, admin, bot) = (
+            account(&pool, &ids).await,
+            account(&pool, &ids).await,
+            account(&pool, &ids).await,
+            account(&pool, &ids).await,
+            account(&pool, &ids).await,
+        );
+        let bp = svc.create_guild(owner, "Private Club").await.unwrap();
+        let (guild, category, general) = (bp.guild.id, bp.channels[0].id, bp.channels[2].id);
+        for u in [plain, holder, admin, bot] {
+            sqlx::query("INSERT INTO guild_members (guild_id, user_id) VALUES ($1, $2)")
+                .bind(guild.get() as i64)
+                .bind(u.get() as i64)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let new_role = |name: &str, permissions: Permissions| NewRole {
+            name: Some(name.into()),
+            permissions: Some(permissions),
+            ..Default::default()
+        };
+        let insiders = svc
+            .create_role(owner, guild, new_role("insiders", Permissions::empty()))
+            .await
+            .unwrap();
+        let admins = svc
+            .create_role(owner, guild, new_role("admins", Permissions::ADMINISTRATOR))
+            .await
+            .unwrap();
+        for (u, role) in [(holder, insiders.id), (bot, insiders.id), (admin, admins.id)] {
+            sqlx::query(
+                "INSERT INTO member_roles (guild_id, user_id, role_id) VALUES ($1, $2, $3)",
+            )
+            .bind(guild.get() as i64)
+            .bind(u.get() as i64)
+            .bind(role.get() as i64)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let thread = ids.generate().get();
+        sqlx::query(
+            "INSERT INTO channels (id, guild_id, type, name, parent_id) VALUES ($1, $2, 11, 't', $3)",
+        )
+        .bind(thread as i64)
+        .bind(guild.get() as i64)
+        .bind(general.get() as i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let thread = ChannelId::new(thread);
+        let deny = |id, allow, deny| Overwrite {
+            id,
+            kind: OverwriteKind::Role,
+            allow,
+            deny,
+        };
+        svc.set_overwrite(
+            owner,
+            general,
+            deny(guild.snowflake(), Permissions::empty(), Permissions::VIEW_CHANNEL),
+        )
+        .await
+        .unwrap();
+        svc.set_overwrite(
+            owner,
+            general,
+            deny(
+                insiders.id.snowflake(),
+                Permissions::VIEW_CHANNEL,
+                Permissions::empty(),
+            ),
+        )
+        .await
+        .unwrap();
+
+        let dir = PgGuildDirectory::new(pool.clone(), clock.clone());
+        let has = |body: &Value, key: &str, id: ChannelId| {
+            body[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["id"] == id.to_string())
+        };
+        for (user, sees) in [
+            (owner, true),
+            (admin, true),
+            (holder, true),
+            (bot, true),
+            (plain, false),
+        ] {
+            let body = dir.build_guild_create(user, guild).await.unwrap();
+            assert_eq!(has(&body, "channels", general), sees, "{body}");
+            assert_eq!(has(&body, "threads", thread), sees, "{body}");
+            assert!(
+                body["members"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["user"]["id"] == user.to_string()),
+                "{body}"
+            );
+            assert!(
+                body["roles"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["id"] == guild.to_string()),
+                "{body}"
+            );
+            let views = dir.build_channel_views(guild, &[user]).await.unwrap();
+            let view = &views.views[&user];
+            assert_eq!(view.listed.contains(&general), sees);
+            assert_eq!(view.allowed.contains(&thread), sees);
+        }
+
+        // A read state of the hidden channel is not in READY; the holder's is.
+        for user in [plain, holder] {
+            sqlx::query(
+                "INSERT INTO read_states (user_id, channel_id, mention_count) VALUES ($1, $2, 3)",
+            )
+            .bind(user.get() as i64)
+            .bind(general.get() as i64)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let entries = |extras: Value| extras["read_state"]["entries"].as_array().unwrap().len();
+        assert_eq!(entries(dir.build_ready_extras(plain).await.unwrap()), 0);
+        assert_eq!(entries(dir.build_ready_extras(holder).await.unwrap()), 1);
+
+        // With every channel of the category hidden, it goes too, except for who manages channels there.
+        for channel in &bp.channels {
+            if channel.parent_id == Some(category) && channel.id != general {
+                svc.set_overwrite(
+                    owner,
+                    channel.id,
+                    deny(guild.snowflake(), Permissions::empty(), Permissions::VIEW_CHANNEL),
+                )
+                .await
+                .unwrap();
+            }
+        }
+        let children: Vec<ChannelId> = bp
+            .channels
+            .iter()
+            .filter(|c| c.parent_id == Some(category))
+            .map(|c| c.id)
+            .collect();
+        assert!(children.contains(&general), "general sits in the first category");
+        let body = dir.build_guild_create(plain, guild).await.unwrap();
+        assert!(!has(&body, "channels", category), "{body}");
+        let body = dir.build_guild_create(admin, guild).await.unwrap();
+        assert!(has(&body, "channels", category), "{body}");
+
+        // A large server: the member list is the viewer's own row, roles included.
+        for _ in 0..LARGE_THRESHOLD_DEFAULT {
+            let u = account(&pool, &ids).await;
+            sqlx::query("INSERT INTO guild_members (guild_id, user_id) VALUES ($1, $2)")
+                .bind(guild.get() as i64)
+                .bind(u.get() as i64)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let body = dir.build_guild_create(holder, guild).await.unwrap();
+        let members = body["members"].as_array().unwrap();
+        assert_eq!(members.len(), 1, "{body}");
+        assert_eq!(members[0]["user"]["id"], holder.to_string());
+        assert_eq!(members[0]["roles"], json!([insiders.id.to_string()]));
     }
 
     /// RDY-PERF-002: the batched fan-out audience decides exactly as the per-user checks do (overwrites,
