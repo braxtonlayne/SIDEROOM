@@ -183,7 +183,7 @@ async fn rows(pool: &PgPool, column: &Column) -> anyhow::Result<Vec<(i64, Vec<u8
         .with_context(|| format!("reading {}", column.table))?
         .iter()
         .map(|r| {
-            Ok((
+            Ok::<(i64, Vec<u8>, bool), anyhow::Error>((
                 r.try_get("id")?,
                 r.try_get("blob")?,
                 r.try_get("lenient")?,
