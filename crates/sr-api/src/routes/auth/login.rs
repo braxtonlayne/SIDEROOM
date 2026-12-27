@@ -127,12 +127,19 @@ pub async fn login(
             false
         }
     };
+    let known = account.as_ref().map(|a| a.id);
     let Some(account) = account.filter(|_| verified) else {
+        if let Some(id) = known {
+            svc.record_failed_login(id, &ip, now);
+        }
         svc.account_lock.fail(&acct_key, now);
         svc.ip_lock.fail(&ip, now);
         tracing::info!(target: "auth", "failed login");
         return Err(no_match());
     };
+    if account.state != AccountState::Active {
+        svc.record_failed_login(account.id, &ip, now);
+    }
     // The password was right, so naming the account state leaks nothing.
     match account.state {
         AccountState::Deactivated => return Err(ErrorCode::SrAccountDeactivated.into()),
@@ -159,7 +166,7 @@ pub async fn login(
         ));
     }
     let (_, cookie) = svc
-        .start_session(&state, account.id, user_agent(&headers))
+        .start_session(&state, account.id, user_agent(&headers), &ip)
         .await?;
     Ok((
         AppendHeaders([(header::SET_COOKIE, cookie)]),
@@ -317,7 +324,7 @@ pub async fn login_link(
         .filter(|a| a.state == AccountState::Active)
         .ok_or_else(invalid_link)?;
     let (_, cookie) = svc
-        .start_session(&state, account.id, user_agent(&headers))
+        .start_session(&state, account.id, user_agent(&headers), &ip)
         .await?;
     Ok((
         AppendHeaders([(header::SET_COOKIE, cookie)]),
@@ -457,6 +464,7 @@ pub async fn second_factor(
     } = check_second_factor(&svc, &account, body.method.as_str(), &body.code, now).await?;
 
     if !ok {
+        svc.record_failed_login(account.id, &ip, now);
         svc.pending.fail(&hash, svc.cfg.mfa_max_attempts);
         svc.account_lock.fail(&lock_key, now);
         svc.account_lock.fail(&account_key, now);
@@ -483,7 +491,7 @@ pub async fn second_factor(
         None
     };
     let (_, cookie) = svc
-        .start_session_mfa(&state, account.id, user_agent(&headers))
+        .start_session_mfa(&state, account.id, user_agent(&headers), &ip)
         .await?;
     let mut out = json!({ "status": "ok" });
     if let Some(n) = remaining_recovery {
@@ -553,12 +561,16 @@ impl AuthService {
                 false
             }
         };
+        let known = account.as_ref().map(|a| a.id).filter(|_| !verified);
         match account.filter(|a| verified && a.state == AccountState::PlatformBanned) {
             Some(a) => {
                 self.account_lock.clear(&acct_key);
                 Ok(a.id)
             }
             None => {
+                if let Some(id) = known {
+                    self.record_failed_login(id, ip, now);
+                }
                 self.account_lock.fail(&acct_key, now);
                 self.ip_lock.fail(ip, now);
                 Err(no_match())

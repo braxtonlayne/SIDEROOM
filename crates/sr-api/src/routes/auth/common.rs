@@ -27,7 +27,10 @@ use sr_auth::{
     session::{DeviceToken, SessionPolicy, SessionToken},
 };
 use sr_core::{ApiError, ErrorCode};
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+};
 
 /// Snowflake id source (`sr_core::SnowflakeGenerator::generate` wrapped).
 pub type IdSource = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -440,14 +443,30 @@ impl AuthService {
         let _ = tokio::task::spawn_blocking(move || h.dummy_verify(&pw)).await;
     }
 
+    /// Append to the sign-in history (`login_events`). `ip` is [`Svc::ip`], the trusted-proxy
+    /// client address. Best effort: a failed write never blocks or fails a sign-in.
+    pub(super) async fn record_login(&self, user_id: i64, ip: &str, success: bool, now: i64) {
+        write_login(self.store.as_ref(), user_id, client_address(ip), success, now).await;
+    }
+
+    /// A refused attempt on a known account. Written off the request path, so a known name
+    /// answers no slower than an unknown one.
+    pub(super) fn record_failed_login(&self, user_id: i64, ip: &str, now: i64) {
+        let (store, ip) = (self.store.clone(), client_address(ip));
+        tokio::spawn(async move {
+            write_login(store.as_ref(), user_id, ip, false, now).await;
+        });
+    }
+
     /// Create a session row and the `Set-Cookie` value for it.
     pub(super) async fn start_session(
         &self,
         state: &AppState,
         user_id: i64,
         user_agent: Option<&str>,
+        ip: &str,
     ) -> Result<(SessionToken, String), AuthRouteError> {
-        self.start_session_inner(state, user_id, user_agent, false)
+        self.start_session_inner(state, user_id, user_agent, ip, false)
             .await
     }
 
@@ -458,8 +477,9 @@ impl AuthService {
         state: &AppState,
         user_id: i64,
         user_agent: Option<&str>,
+        ip: &str,
     ) -> Result<(SessionToken, String), AuthRouteError> {
-        self.start_session_inner(state, user_id, user_agent, true)
+        self.start_session_inner(state, user_id, user_agent, ip, true)
             .await
     }
 
@@ -468,6 +488,7 @@ impl AuthService {
         state: &AppState,
         user_id: i64,
         user_agent: Option<&str>,
+        ip: &str,
         mfa_verified: bool,
     ) -> Result<(SessionToken, String), AuthRouteError> {
         let now = state.now_secs();
@@ -484,6 +505,7 @@ impl AuthService {
         };
         let session_id = rec.id;
         self.store.create_session(rec).await?;
+        self.record_login(user_id, ip, true, now).await;
         self.note_login_device(user_id, user_agent, now).await;
         if mfa_verified {
             self.store
@@ -578,6 +600,24 @@ impl AuthService {
             "{}/{path}/{token}",
             self.cfg.public_url.trim_end_matches('/')
         )
+    }
+}
+
+/// The address to store for `ip`. Anything that is not an IP address (`unknown`, junk from a
+/// misconfigured proxy) is stored as no address.
+fn client_address(ip: &str) -> Option<IpAddr> {
+    ip.parse::<IpAddr>().ok().map(|a| a.to_canonical())
+}
+
+async fn write_login(
+    store: &dyn AuthStore,
+    user_id: i64,
+    ip: Option<IpAddr>,
+    success: bool,
+    now: i64,
+) {
+    if let Err(e) = store.record_login(user_id, ip, success, now).await {
+        tracing::warn!(error = %e, "could not record the sign-in");
     }
 }
 

@@ -358,12 +358,13 @@ pub(super) async fn sign_in_linked(
     discord_id: &str,
     next: Option<&str>,
     clear_state: String,
+    ip: &str,
 ) -> R<Response> {
-    let account = svc
-        .store
-        .find_by_discord(discord_id)
-        .await?
-        .filter(|a| a.state == AccountState::Active);
+    let account = svc.store.find_by_discord(discord_id).await?;
+    if let Some(a) = account.as_ref().filter(|a| a.state != AccountState::Active) {
+        svc.record_failed_login(a.id, ip, state.now_secs());
+    }
+    let account = account.filter(|a| a.state == AccountState::Active);
     let Some(account) = account else {
         return Ok(redirect_with(
             "/login?error=discord_unlinked",
@@ -379,7 +380,7 @@ pub(super) async fn sign_in_linked(
         return Ok(redirect_with(&to, vec![clear_state, step.cookie]));
     }
     let (_, cookie) = svc
-        .start_session(state, account.id, user_agent(headers))
+        .start_session(state, account.id, user_agent(headers), ip)
         .await?;
     Ok(redirect_with(
         next.unwrap_or("/"),
@@ -390,7 +391,7 @@ pub(super) async fn sign_in_linked(
 /// Handles the redirect back from Discord.
 pub async fn callback(
     State(state): State<AppState>,
-    Svc { svc, ip: _ }: Svc,
+    Svc { svc, ip }: Svc,
     headers: HeaderMap,
     Query(q): Query<CallbackQuery>,
 ) -> R<Response> {
@@ -462,6 +463,7 @@ pub async fn callback(
                 &user.id,
                 flow.next.as_deref(),
                 clear_state,
+                &ip,
             )
             .await
         }
