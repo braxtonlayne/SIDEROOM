@@ -527,7 +527,12 @@ impl DataRequestRepository for PgAdminRepo {
             held_rows,
             ..ErasureReport::default()
         };
-        match account_deletion::delete_account_in(&mut tx, r.account_id, self.next_id())
+        // D-1104: staff erase a suspended, deactivated or banned account too.
+        let by = account_deletion::DeletedBy::Staff {
+            actor_id: audit.actor_id,
+            ban_id: self.next_id(),
+        };
+        match account_deletion::delete_account_in(&mut tx, r.account_id, self.next_id(), by)
             .await
             .map_err(|e| AdminError::Storage(e.to_string()))?
         {
@@ -544,7 +549,7 @@ impl DataRequestRepository for PgAdminRepo {
                 report.bridge_deletions_queued = d.bridge_deletions_queued;
             }
             Err(Blocked::NotActive) => {
-                // Deleted by its owner in the meantime, or never active: finish the request only
+                // Deleted by its owner in the meantime, or no such account: finish the request only
                 // when the account really is deleted.
                 let state: Option<String> =
                     sqlx::query_scalar("SELECT state::text FROM accounts WHERE id = $1")
@@ -554,7 +559,7 @@ impl DataRequestRepository for PgAdminRepo {
                         .map_err(db)?;
                 if state.as_deref() != Some("deleted") {
                     return Err(AdminError::Conflict(
-                        "The account is not active, so there is nothing to erase".into(),
+                        "There is no account to erase".into(),
                     ));
                 }
                 report.already_deleted = true;
@@ -606,7 +611,10 @@ impl DataRequestRepository for PgAdminRepo {
             self.flag_held_holds_in(&mut tx, r.account_id, id, audit.actor_id, &mut report)
                 .await?;
         }
-        let outcome = erasure_outcome(&report, opts.invoice_years);
+        let outcome = format!(
+            "{} The archived email address is also used to refuse a new registration while a ban is in force.",
+            erasure_outcome(&report, opts.invoice_years)
+        );
         let done = sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE data_requests SET state = 'completed', outcome = $2, retained = $3, completed_at = {} \
              WHERE id = $1 AND state = 'verified'",

@@ -1,4 +1,4 @@
-//! User-initiated account deletion (LNG-USET-007, D-029, D-124, doc 09, doc 06 section 2).
+//! Account deletion: self-service (LNG-USET-007) and staff erasure (D-1104); D-029, D-124, doc 09, doc 06 section 2.
 //!
 //! The account row is never removed: messages keep their author and staff keep the full
 //! record. What goes is everything that makes the account usable or identifiable:
@@ -10,8 +10,13 @@
 //! * friendships, blocks, ignores, notes, server and group-DM memberships go;
 //! * open platform invites are revoked and the unspent invite credits are forfeited (a
 //!   negative row in the append-only ledger);
-//! * the original username, e-mail and display name are archived in `deleted_accounts`
+//! * the original username, e-mail and display name are archived in `deleted_accounts`, with whether
+//!   the address was verified (registration matches verified archived addresses, D-1104),
 //!   for staff, and the username stays reserved for 30 days;
+//! * every other row that only served the member goes too (D-1060): birthday, reminders, scheduled
+//!   messages, message bookmarks, push subscriptions, music favourites, recent list and personal
+//!   playlists, series follows, TV favourites and reminders, thread memberships, reading lists that
+//!   are not public;
 //! * Discord links (`external_identities`) stay, so the same Discord identity cannot be
 //!   used to register again (D-030);
 //! * personal state that only served the member goes (D-617): Cinema progress, reading
@@ -33,6 +38,17 @@ use crate::DbResult;
 
 /// Days a deleted account's username stays reserved.
 pub const USERNAME_HOLD_DAYS: i32 = 30;
+
+/// Who is deleting the account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeletedBy {
+    /// The member, self-service: the account must be active.
+    Member,
+    /// A staff erasure (D-1104): every state except `deleted`. A ban that exists only as the account's
+    /// state is written to `person_bans` (id `ban_id`, by `actor_id`) before the state changes, so the
+    /// Person stays refused at registration.
+    Staff { actor_id: i64, ban_id: i64 },
+}
 
 /// What the caller needs to tell clients and clean up media afterwards.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -69,7 +85,7 @@ pub struct DeletionReport {
 /// Why a deletion did not happen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Blocked {
-    /// The account does not exist or is not active.
+    /// The account does not exist, is already deleted, or (self-service) is not active.
     NotActive,
     /// The account owns servers; ownership must be transferred or the servers deleted first.
     OwnsGuilds(Vec<i64>),
@@ -86,7 +102,7 @@ pub async fn delete_account(
     credit_ledger_id: i64,
 ) -> DbResult<Result<DeletionReport, Blocked>> {
     let mut tx = pool.begin().await?;
-    let out = delete_account_in(&mut tx, id, credit_ledger_id).await?;
+    let out = delete_account_in(&mut tx, id, credit_ledger_id, DeletedBy::Member).await?;
     // A refused deletion changed nothing; dropping the transaction rolls it back.
     if out.is_ok() {
         tx.commit().await?;
@@ -100,10 +116,13 @@ pub async fn delete_account_in(
     tx: &mut PgConnection,
     id: i64,
     credit_ledger_id: i64,
+    by: DeletedBy,
 ) -> DbResult<Result<DeletionReport, Blocked>> {
     let Some(row) = sqlx::query(
         "SELECT state::text AS state, username::text AS username, email::text AS email, \
-         display_name, avatar_key, banner_key FROM accounts WHERE id = $1 FOR UPDATE",
+         display_name, avatar_key, banner_key, person_id, \
+         email_verified_at IS NOT NULL AS email_verified \
+         FROM accounts WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -112,10 +131,14 @@ pub async fn delete_account_in(
         return Ok(Err(Blocked::NotActive));
     };
     let state: String = row.try_get("state")?;
-    if state != "active" {
+    let erasable = match by {
+        DeletedBy::Member => state == "active",
+        DeletedBy::Staff { .. } => state != "deleted",
+    };
+    if !erasable {
         return Ok(Err(Blocked::NotActive));
     }
-    // D-194: staff and the Owner cannot delete their own account.
+    // D-194: staff and the Owner cannot delete their own account (nor be erased while appointed).
     let is_owner: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM guilds WHERE is_staff_guild AND owner_id = $1)",
     )
@@ -152,6 +175,26 @@ pub async fn delete_account_in(
     let username: String = row.try_get("username")?;
     let email: String = row.try_get("email")?;
     let display_name: Option<String> = row.try_get("display_name")?;
+    let email_verified: bool = row.try_get("email_verified")?;
+
+    // D-1104 (4): a ban held only as the account's state would vanish with the state.
+    if let DeletedBy::Staff { actor_id, ban_id } = by
+        && state == "platform_banned"
+    {
+        let person: i64 = row.try_get("person_id")?;
+        sqlx::query(
+            "INSERT INTO person_bans (id, person_id, category, note, banned_by) \
+             SELECT $1::bigint, $2::bigint, 'standard'::ban_category, $3::text, $4::bigint \
+             WHERE NOT EXISTS (SELECT 1 FROM person_bans WHERE person_id = $2::bigint AND lifted_at IS NULL) \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(ban_id)
+        .bind(person)
+        .bind("Recorded when the banned account was erased (D-1104)")
+        .bind(actor_id)
+        .execute(&mut *tx)
+        .await?;
+    }
 
     report.guilds_left = sqlx::query_scalar(
         "SELECT guild_id FROM guild_members WHERE user_id = $1 ORDER BY guild_id",
@@ -378,6 +421,30 @@ pub async fn delete_account_in(
         // Only claims on cards that have not started; a past card's list is purged by its own job.
         "DELETE FROM invite_card_claims WHERE user_id = $1 \
          AND card_id IN (SELECT id FROM invite_cards WHERE starts_at > now())",
+        // D-1060: the rest of what only served the member. Their account row stays, so no cascade fires.
+        "DELETE FROM user_birthdays WHERE user_id = $1",
+        "DELETE FROM reminders WHERE user_id = $1",
+        // Unsent text, whatever its status.
+        "DELETE FROM scheduled_messages WHERE author_id = $1",
+        "DELETE FROM message_bookmarks WHERE user_id = $1",
+        "DELETE FROM push_subscriptions WHERE user_id = $1",
+        "DELETE FROM music_favorites WHERE user_id = $1",
+        "DELETE FROM music_recent WHERE user_id = $1",
+        // Personal playlists only (a server playlist has no owner_user_id); items cascade.
+        "DELETE FROM music_playlists WHERE owner_user_id = $1",
+        "DELETE FROM reading_follows WHERE user_id = $1",
+        // Items cascade. Public lists stay, like public Cinema lists.
+        "DELETE FROM reading_lists WHERE owner_id = $1 AND visibility <> 'public'",
+        "DELETE FROM tv_favorites WHERE account_id = $1",
+        "DELETE FROM tv_reminders WHERE account_id = $1",
+        "DELETE FROM thread_members WHERE user_id = $1",
+        "DELETE FROM arcade_coming_soon_notify WHERE user_id = $1",
+        // "Now watching / reading", read markers and history settings.
+        "DELETE FROM cinema_watching WHERE user_id = $1",
+        "DELETE FROM cinema_user_state WHERE user_id = $1",
+        "DELETE FROM reading_presence WHERE user_id = $1",
+        "DELETE FROM reading_notification_state WHERE user_id = $1",
+        "DELETE FROM user_patron_notices WHERE user_id = $1",
     ] {
         personal += sqlx::query(sql)
             .bind(id)
@@ -408,8 +475,9 @@ pub async fn delete_account_in(
     // The archive, then the scrub.
     sqlx::query(
         "INSERT INTO deleted_accounts \
-           (account_id, username, email, display_name, username_release_at, credits_forfeited, invites_revoked) \
-         VALUES ($1, $2, $3, $4, now() + make_interval(days => $5), $6, $7)",
+           (account_id, username, email, display_name, username_release_at, credits_forfeited, invites_revoked, \
+            email_verified) \
+         VALUES ($1, $2, $3, $4, now() + make_interval(days => $5), $6, $7, $8)",
     )
     .bind(id)
     .bind(&username)
@@ -418,6 +486,7 @@ pub async fn delete_account_in(
     .bind(USERNAME_HOLD_DAYS)
     .bind(report.credits_forfeited)
     .bind(report.invites_revoked)
+    .bind(email_verified)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
