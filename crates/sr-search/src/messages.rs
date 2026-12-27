@@ -337,14 +337,16 @@ impl MessageIndex {
         Ok(())
     }
 
-    /// Add documents without deleting earlier versions and without committing (RDY-PERF-003, `search.reindex`).
-    /// For a rebuild into an emptied index only: the caller commits with [`Self::commit_bulk`] every few
+    /// Add documents without committing (RDY-PERF-003, `search.reindex`). An earlier version of a message is
+    /// removed first: one sent during the rebuild is indexed by its own job before the rebuild reaches it.
+    /// For a rebuild: the caller commits with [`Self::commit_bulk`] every few
     /// thousand documents instead of once per page, which is what made a 5 million message reindex spend its time
     /// writing segments.
     pub fn add_bulk(&self, events: &[MessageEvent]) -> SearchResult<()> {
         let w = self.lock()?;
         for e in events {
             if let MessageEvent::Created(m) | MessageEvent::Updated(m) = e {
+                w.delete_term(Term::from_field_u64(self.f.id, m.id.get()));
                 w.add_document(self.document(m))?;
             }
         }
@@ -705,6 +707,18 @@ mod tests {
         assert_eq!(run("before:1970-01-05"), vec![10]);
         assert_eq!(run("after:1970-01-05"), vec![12]);
         assert_eq!(run("lazy from:7"), Vec::<u64>::new());
+    }
+
+    /// A message indexed by its own job while a reindex is running is not added a second time.
+    #[test]
+    fn a_message_indexed_during_a_rebuild_is_found_once() {
+        let idx = seeded(None);
+        idx.rebuild(std::iter::empty()).unwrap();
+        let sent = MessageEvent::Created(msg(20, 100, 7, "sent in between", 6 * DAY));
+        idx.apply(&sent).unwrap();
+        idx.add_bulk(std::slice::from_ref(&sent)).unwrap();
+        idx.commit_bulk().unwrap();
+        assert_eq!(idx.num_docs(), 1);
     }
 
     #[test]

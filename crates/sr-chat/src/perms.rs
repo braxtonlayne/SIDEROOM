@@ -53,6 +53,7 @@ pub fn dm_permissions() -> Permissions {
         | P::USE_EXTERNAL_STICKERS
         | P::SEND_VOICE_MESSAGES
         | P::SEND_POLLS
+        | P::PIN_MESSAGES
         | P::CONNECT
         | P::SPEAK
         | P::STREAM

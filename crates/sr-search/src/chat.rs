@@ -88,8 +88,8 @@ impl From<&Message> for IndexedMessage {
             channel_id: m.channel_id,
             guild_id: m.guild_id,
             author_id: m.author_id,
-            // `webhook_id`/`application_id` are not stored on messages yet, so
-            // `authorType:` only distinguishes users until they are.
+            // A stored message does not say whether its author is a bot; the index job
+            // looks the account up and sets `Bot` (`search_jobs`).
             author_type: AuthorType::User,
             content: to_plain_text(&ast),
             has,
