@@ -2,7 +2,7 @@
 
 ## 1. One-paragraph pitch
 
-SIDE ROOM is a self-hosted, invitation-only "private corner of the internet." It combines a Discord-equivalent chat platform (**the Lounge**), a Netflix-style video library with a nostalgic retro TV guide (**the Cinema**), and a manga/comics/ebook library and reader (**the Library**). Since wave 41 the Cinema and the Library are rooms of **the Study**, and a third room, **the Arcade**, holds games and Activities (D-400). All of it sits behind one invite-gated front door (**the Entrance**). Members contribute media and reading material through a reviewed submission pipeline. Platform staff run everything from inside the product, through a special **Staff Server**. The backend is written in Rust.
+SIDE ROOM is a self-hosted, invitation-only "private corner of the internet." It combines a Discord-equivalent chat platform (**the Lounge**), a room of games and Activities (**the Arcade**), and **the Study**, a place to share your own shelves (D-400). In the Study, **the Cinema** (Media) has a nostalgic retro TV guide and watch parties, and **the Library** (Reading) is a manga/comics/ebook reader. All of it sits behind one invite-gated front door (**the Entrance**). Members contribute media and reading material through a reviewed submission pipeline. Platform staff run everything from inside the product, through a special **Staff Server**. The backend is written in Rust.
 
 ## 2. Who it's for
 
@@ -16,7 +16,7 @@ SIDE ROOM is a self-hosted, invitation-only "private corner of the internet." It
 |---|---|---|---|
 | Entrance (landing, login, register-with-invite, member profiles, guest game links; the only pages served without a login, D-385) | `/`, `/login`, `/join/:code`, `/invite/:code`, `/~:handle`, `/play/:token` | Side Room (dark, cream, muted gold, serif) | [entry-landing-and-login](specs/entry-landing-and-login.md) |
 | Lounge (chat, voice, video) | `/channels/...` | Discord look-alike | [lounge-chat](specs/lounge-chat.md), [lounge-voice-video](specs/lounge-voice-video.md) |
-| Cinema (movies, series, anime, Live TV) | `/cinema/...` | Side Room Cinema | [cinema-media](specs/cinema-media.md), [cinema-live-tv](specs/cinema-live-tv.md), [watch-parties](specs/watch-parties.md) |
+| Cinema (the Study's Media: shelves, Live TV, watch parties) | `/cinema/...` | Side Room Cinema | [cinema-media](specs/cinema-media.md), [cinema-live-tv](specs/cinema-live-tv.md), [watch-parties](specs/watch-parties.md) |
 | _Wave 41 (D-400): the Cinema and Library are rooms of The Study; the storefront surfaces (external metadata, Movies/Series/Anime categories, Global Trending, Requests, ingest review queues) are off by default behind platform switches._ | | | |
 | Library (manga, manhwa, comics, ebooks) | `/library/...` | Side Room Library | [library-reader](specs/library-reader.md) |
 | The Study (shelves by source: Media = the Cinema, Reading = the Library; wave 41, D-400) | `/study` | Side Room | [roadmap-p28](dev/roadmap-p28.md) |
