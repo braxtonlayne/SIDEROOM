@@ -23,7 +23,9 @@ use sr_api::routes::settings::{EventStartNotifier, EventWorld, SettingsDeps};
 use sr_api::routes::social::SocialDeps;
 use sr_chat::repo::ChatRepository;
 use sr_chat::settings::scheduled_events::{ScheduledEvent, VoiceView};
-use sr_core::{ChannelId, GuildId, UserId};
+use sr_chat::threads::access::guild_channel_permissions;
+use sr_core::permissions::Permissions;
+use sr_core::{ChannelId, Clock, GuildId, SystemClock, UserId};
 use sr_db::jobs::{self, Job};
 use sr_db::runner::{HandlerError, JobRunner};
 use sr_db::{DbResult, PgPool};
@@ -158,12 +160,58 @@ pub fn event_url(ev: &ScheduledEvent) -> String {
     }
 }
 
+/// The members of `interested` who may still hear about `ev`: they are still in the server and, when the
+/// event is tied to a channel, can still view it (D-602: with the channel gone it is guild-wide). Interest
+/// rows outlive a kick, a ban or a lost role. A failed read notifies nobody.
+async fn still_allowed(
+    chat: &dyn ChatRepository,
+    ev: &ScheduledEvent,
+    interested: &[UserId],
+    now_ms: i64,
+) -> Vec<UserId> {
+    let (Ok(Some(guild)), Ok(roles)) = (
+        chat.get_guild(ev.guild_id).await,
+        chat.list_roles(ev.guild_id).await,
+    ) else {
+        return Vec::new();
+    };
+    let channel = match ev.channel_id {
+        None => None,
+        Some(id) => match chat.get_channel(id).await {
+            Ok(c) => c,
+            Err(_) => return Vec::new(),
+        },
+    };
+    let mut out = Vec::with_capacity(interested.len());
+    for u in interested {
+        let Ok(Some(member)) = chat.get_member(ev.guild_id, *u).await else {
+            continue;
+        };
+        if let Some(ch) = &channel {
+            let perms =
+                guild_channel_permissions(chat, &guild, &member, &roles, ch, now_ms).await;
+            if !perms.is_ok_and(|p| p.has(Permissions::VIEW_CHANNEL)) {
+                continue;
+            }
+        }
+        out.push(*u);
+    }
+    out
+}
+
 #[async_trait]
 impl EventStartNotifier for EventStartPush {
     async fn event_started(&self, ev: &ScheduledEvent, interested: &[UserId]) {
+        let interested = still_allowed(
+            &*self.chat,
+            ev,
+            interested,
+            SystemClock.now_unix_ms(),
+        )
+        .await;
         // Members who muted new events of this server hear nothing.
         let mut users = Vec::with_capacity(interested.len());
-        for u in interested {
+        for u &interested {
             match self
                 .social
                 .service
@@ -262,7 +310,13 @@ impl EventStartNotifier for EventStartPush {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sr_chat::Member;
+    use sr_chat::guild_rules::plan_new_guild;
+    use sr_chat::memory::MemoryBackend;
+    use sr_chat::repo::GuildRepository;
     use sr_chat::settings::scheduled_events::{EntityType, EventStatus};
+    use sr_core::SnowflakeGenerator;
+    use sr_core::permissions::{Overwrite, OverwriteKind};
 
     fn ev(channel: Option<u64>) -> ScheduledEvent {
         ScheduledEvent {
@@ -288,5 +342,52 @@ mod tests {
     fn the_notification_opens_the_event() {
         assert_eq!(event_url(&ev(Some(5))), "/channels/1/5?event=9");
         assert_eq!(event_url(&ev(None)), "/channels/1?event=9");
+    }
+
+    #[tokio::test]
+    async fn only_members_who_can_still_view_the_channel_are_told() {
+        let backend = MemoryBackend::new();
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let ids = SnowflakeGenerator::new(clock, 9, 9).unwrap();
+        let bp = plan_new_guild(UserId::new(1), "Club", 0, || ids.generate()).unwrap();
+        let guild = bp.guild.id;
+        let general = bp.channels[2].id;
+        backend.insert_guild(&bp).await.unwrap();
+        backend.data().members.push(Member {
+            guild_id: guild,
+            user_id: UserId::new(2),
+            nick: None,
+            role_ids: vec![],
+            joined_at_ms: 0,
+            communication_disabled_until_ms: None,
+            pending: false,
+            avatar_key: None,
+            banner_key: None,
+            bio: None,
+            extras: Default::default(),
+        });
+        let mut event = ev(None);
+        event.guild_id = guild;
+        event.channel_id = Some(general);
+        // 3 marked interest and was then banned: no longer a member.
+        let interested = [UserId::new(1), UserId::new(2), UserId::new(3)];
+        assert_eq!(
+            still_allowed(&backend, &event, &interested, 0).await,
+            [UserId::new(1), UserId::new(2)]
+        );
+        // The channel turns private: only the owner still sees it.
+        backend.data().overwrites.insert(
+            general,
+            vec![Overwrite {
+                id: guild.snowflake(),
+                kind: OverwriteKind::Role,
+                allow: Permissions::empty(),
+                deny: Permissions::VIEW_CHANNEL,
+            }],
+        );
+        assert_eq!(
+            still_allowed(&backend, &event, &interested, 0).await,
+            [UserId::new(1)]
+        );
     }
 }
