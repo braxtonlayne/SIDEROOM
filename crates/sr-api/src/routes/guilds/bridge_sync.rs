@@ -16,10 +16,10 @@ use super::bridge::{Caller, bridge_admin, guild_owner, map_err};
 use crate::auth::SessionOnly;
 use crate::error::ApiResult;
 use crate::openapi::ErrorBody;
-use crate::routes::{Ext, MaybeExt};
 use crate::routes::guilds::safety::MfaGate;
 use crate::routes::messages::error::ApiJson;
 use crate::routes::settings::deps::{SettingsDeps, id, invalid};
+use crate::routes::{Ext, MaybeExt};
 use axum::{
     Json, Router,
     extract::Path,

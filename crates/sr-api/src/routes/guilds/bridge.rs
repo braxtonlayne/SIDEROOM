@@ -15,11 +15,11 @@
 use crate::auth::SessionOnly;
 use crate::error::ApiResult;
 use crate::openapi::ErrorBody;
-use crate::routes::{Ext, MaybeExt};
 use crate::routes::guilds::bridge_sync::{WholeServerSwitch, whole_server_allowed};
 use crate::routes::guilds::safety::MfaGate;
 use crate::routes::messages::error::ApiJson;
 use crate::routes::settings::deps::{GuildAccess, SettingsDeps, actor, id, invalid};
+use crate::routes::{Ext, MaybeExt};
 use crate::{HttpError, state::AppState};
 use axum::{
     Json, Router,
