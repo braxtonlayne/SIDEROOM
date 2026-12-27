@@ -55,6 +55,10 @@ struct Env {
 }
 
 async fn env() -> Env {
+    env_with(None).await
+}
+
+async fn env_with(gate: Option<Arc<crate::auth::RestrictionGate>>) -> Env {
     let sessions = Arc::new(MemorySessions::new());
     let t = SessionToken::generate().unwrap();
     sessions
@@ -89,11 +93,14 @@ async fn env() -> Env {
     };
     let mut settings = ApiSettings::default();
     settings.rate_limit.enabled = false;
-    let state = AppState::builder()
+    let mut state = AppState::builder()
         .settings(settings)
         .sessions(sessions)
-        .extension(Arc::new(deps))
-        .build();
+        .extension(Arc::new(deps));
+    if let Some(g) = gate {
+        state = state.extension(g);
+    }
+    let state = state.build();
     Env {
         app: build_router(state, router()),
         token: t.expose().to_owned(),
@@ -337,5 +344,36 @@ fn openapi_lists_every_path() {
             documented.iter().any(|d| matches(d, path)),
             "{path} is not documented"
         );
+    }
+}
+
+/// Holds everyone back from posting (a timeout or a case freeze, MOD-GRD-001).
+struct Frozen;
+
+#[async_trait::async_trait]
+impl crate::auth::AccountRestrictions for Frozen {
+    async fn restricted_from_posting(&self, _user_id: i64) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+/// D-1054: a restricted account schedules nothing, changes nothing scheduled, suggests nothing and posts no
+/// status ring. The gate answers before the handlers, so no database is needed.
+#[tokio::test]
+async fn a_restricted_account_cannot_publish_through_the_feature_modules() {
+    let e = env_with(Some(Arc::new(crate::auth::RestrictionGate(Arc::new(
+        Frozen,
+    )))))
+    .await;
+    for (method, path) in [
+        (Method::POST, "/channels/9/scheduled-messages"),
+        (Method::PATCH, "/users/@me/scheduled-messages/9"),
+        (Method::POST, "/guilds/9/suggestions"),
+        (Method::POST, "/users/@me/rings"),
+        (Method::POST, "/users/@me/rings/media"),
+    ] {
+        let (status, body) = e.call(true, method.clone(), path, Some(json!({}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {body}");
+        assert_eq!(body["code"], 900124, "{method} {path}");
     }
 }
