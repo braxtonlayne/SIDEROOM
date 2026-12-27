@@ -50,6 +50,7 @@ const moduleOn = () =>
   );
 
 const wireStatus = (mode: 'selective' | 'whole_guild') => ({
+  whole_server_available: true,
   platform_on: true,
   module_on: true,
   connected: true,
@@ -177,6 +178,21 @@ beforeEach(() => {
 });
 
 describe('mode card', () => {
+  it('is absent while the operator has not allowed the whole server (D-1096)', async () => {
+    seed({ perms: [MANAGE.guild], ...OWNER });
+    server.use(
+      moduleOn(),
+      http.get(`${B}/status`, () =>
+        HttpResponse.json({ ...wireStatus('selective'), whole_server_available: false }),
+      ),
+      http.get(`${B}/discord-channels`, () => HttpResponse.json([])),
+    );
+    await openSettings('bridge');
+    await screen.findByText(/^Connected to the Discord server/);
+    expect(screen.queryByTestId('bridge-mode-card')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Prepare the whole-server plan' })).toBeNull();
+  });
+
   it('lets a manager prepare a plan but not change the mode, and says who can', async () => {
     seed({ perms: [MANAGE.guild] });
     server.use(

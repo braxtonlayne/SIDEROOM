@@ -115,6 +115,7 @@ async function fakeBridge(page: Page, guildId: string, channelId: string, withPl
         platform_on: true,
         module_on: true,
         connected: true,
+        whole_server_available: true,
         bridge: {
           discord_guild_id: '1100000000000000001',
           discord_guild_name: 'p101-mod-friends',

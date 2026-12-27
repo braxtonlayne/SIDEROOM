@@ -2058,6 +2058,39 @@ async fn events_in_a_hidden_voice_channel_are_not_listed_got_or_rsvpable() {
         e.get(&format!("{path}/{xid}"), "bob").await.0,
         StatusCode::OK
     );
+    // Manage Events does not reach an event in a channel he cannot view (P2SET-5).
+    let events_role = RoleId::new(e.guild.get() + 1);
+    {
+        let mut d = e.backend.data();
+        d.roles.push(Role {
+            id: events_role,
+            guild_id: e.guild,
+            name: "events".into(),
+            color: 0,
+            secondary_color: None,
+            tertiary_color: None,
+            hoist: false,
+            position: 2,
+            permissions: Permissions::MANAGE_EVENTS,
+            mentionable: false,
+            managed: false,
+            unicode_emoji: None,
+            icon_key: None,
+        });
+        for m in d.members.iter_mut().filter(|m| m.user_id.get() == BOB) {
+            m.role_ids.push(events_role);
+        }
+    }
+    assert_eq!(
+        e.patch(&format!("{path}/{vid}"), "bob", json!({"name": "Taken over"}))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        e.delete(&format!("{path}/{vid}"), "bob").await.0,
+        StatusCode::NOT_FOUND
+    );
     // Someone who still sees the channel keeps the event.
     let (_, list) = e.get(&path, "owner").await;
     assert_eq!(names(&list), ["Movie night", "Park"]);

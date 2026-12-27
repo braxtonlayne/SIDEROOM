@@ -51,7 +51,6 @@ export function BridgeCard({
       <Notice variant="info" title={t('settings.bridge.card.noticeTitle')}>
         {t('settings.bridge.card.notice')}
       </Notice>
-      <p className="ss-sub">{t('settings.bridgeSync.card.wholeNote')}</p>
       {feature.platform_disabled && (
         <Notice variant="warning">{t('settings.features.platformOff')}</Notice>
       )}

@@ -834,6 +834,72 @@ async fn a_rearchived_message_cancels_its_own_pending_removal() {
     assert!(f.shelf.head(&x.objects[0].key).await.is_ok());
 }
 
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn a_removed_entry_stays_removed_until_somebody_sends_it_by_hand_again() {
+    let f = fx().await;
+    let m = message_with_file(&f, "not this one", "n.png", 3).await;
+    request(&f, m).await;
+    assert_eq!(f.worker.run_requests().await.unwrap(), 1);
+    let id = f
+        .store
+        .by_message(f.guild, m)
+        .await
+        .unwrap()
+        .unwrap()
+        .entry
+        .id;
+    f.archiver
+        .cascade(
+            DeleteScope::Entry {
+                guild_id: f.guild,
+                id,
+            },
+            0,
+        )
+        .await
+        .unwrap();
+
+    // The next reaction leaves a request again; it is dropped without copying anything.
+    request(&f, m).await;
+    assert_eq!(f.worker.run_requests().await.unwrap(), 0);
+    assert!(!entry_exists(&f, m).await);
+    assert!(
+        sr_db::scrapbook_repo::was_removed(&f.pool, f.guild, m)
+            .await
+            .unwrap()
+    );
+
+    // A manual "Send to Scrapbook" is a new decision: the entry comes back and the memory goes.
+    let src = sr_api::routes::guilds::scrapbook::load_source(
+        &*f.worker.chat,
+        &*f.worker.messages,
+        GuildId::new(f.guild as u64),
+        ChannelId::new(f.channel as u64),
+        sr_core::MessageId::new(m as u64),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    f.archiver
+        .archive(sr_storage::scrapbook::ArchiveRequest {
+            message: src,
+            by: Some(f.member),
+            via: sr_storage::scrapbook::Via::Manual,
+            tags: Vec::new(),
+            max_object_bytes: 1 << 20,
+            now_ms: 0,
+        })
+        .await
+        .unwrap();
+    assert!(entry_exists(&f, m).await);
+    assert!(
+        !sr_db::scrapbook_repo::was_removed(&f.pool, f.guild, m)
+            .await
+            .unwrap()
+    );
+}
+
 // ---- the service account --------------------------------------------------------------------------
 
 fn real_buckets(f: &Fx) -> PgScrapbookBuckets {

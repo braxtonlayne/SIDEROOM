@@ -31,8 +31,6 @@ export default {
   'settings.bridgeSync.privacy.body':
     'Everything in this server except direct messages and voice is mirrored to Discord server {name}. Who can read it there is decided by Discord’s role assignments.',
   'settings.bridgeSync.privacy.noName': 'the Discord server you chose',
-  'settings.bridgeSync.card.wholeNote':
-    'You can later choose to bridge the whole server instead. That has its own review and notice.',
 
   // ---- preflight
   'settings.bridgeSync.preflight.title': 'Checks before the plan',

@@ -16,10 +16,10 @@ use super::bridge::{Caller, bridge_admin, guild_owner, map_err};
 use crate::auth::SessionOnly;
 use crate::error::ApiResult;
 use crate::openapi::ErrorBody;
-use crate::routes::Ext;
 use crate::routes::guilds::safety::MfaGate;
 use crate::routes::messages::error::ApiJson;
 use crate::routes::settings::deps::{SettingsDeps, id, invalid};
+use crate::routes::{Ext, MaybeExt};
 use axum::{
     Json, Router,
     extract::Path,
@@ -29,7 +29,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use sr_bridge::sync::conflicts::{ConflictKind, Resolution};
 use sr_bridge::sync::{
-    Action, ItemKind, PlanEdit, PlanView, SyncEngine, TeardownPreview, holds, ops, store,
+    Action, ItemKind, PlanEdit, PlanView, SyncEngine, SyncState, TeardownPreview, holds, ops, store,
 };
 use sr_bridge::{BridgeService, TeardownOptions, TeardownReason};
 use sr_core::permissions::Permissions;
@@ -511,6 +511,52 @@ pub async fn edit_plan(
     Ok(Json(plan_object(&v)))
 }
 
+// ---- the operator's switch (D-1096) ------------------------------------------------------------------
+
+/// `[bridge] allow_whole_server`, registered on `AppState`. Whole-server mirroring is off unless the operator
+/// turns it on: a missing registration reads as off.
+#[derive(Debug, Clone, Copy)]
+pub struct WholeServerSwitch(pub bool);
+
+pub(super) fn whole_server_allowed(switch: Option<&WholeServerSwitch>) -> bool {
+    switch.is_some_and(|s| s.0)
+}
+
+/// The gate of every route that sets the whole-server mode, resumes it or writes to Discord for it.
+fn require_whole_server(switch: Option<&WholeServerSwitch>) -> ApiResult<()> {
+    if whole_server_allowed(switch) {
+        Ok(())
+    } else {
+        Err(invalid(
+            "mode",
+            "BRIDGE_MODE_UNAVAILABLE",
+            "Whole-server mirroring is not available yet. Only selective bridging (the channels you map) is supported.",
+        ))
+    }
+}
+
+/// With the switch off, pause every whole-server bridge that is seeding or live, so a restart resumes no seed
+/// and runs no sync pass. The server calls this before it starts the sync worker. Returns how many it paused.
+pub async fn hold_whole_server(engine: &SyncEngine) -> sr_bridge::BridgeResult<usize> {
+    let guilds = store::live_whole_guild(&engine.svc.pool).await?;
+    for guild in &guilds {
+        store::set_sync_state(&engine.svc.pool, *guild, SyncState::Paused).await?;
+    }
+    Ok(guilds.len())
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    #[test]
+    fn the_whole_server_mode_is_off_unless_the_operator_turns_it_on() {
+        assert!(require_whole_server(None).is_err());
+        assert!(require_whole_server(Some(&WholeServerSwitch(false))).is_err());
+        assert!(require_whole_server(Some(&WholeServerSwitch(true))).is_ok());
+    }
+}
+
 // ---- the mode (guild_owner) ------------------------------------------------------------------------
 
 /// Switch the mode (the server owner alone, with the second-factor step). `whole_guild` confirms a plan by its
@@ -530,6 +576,7 @@ pub async fn set_mode(
     Ext(deps): Ext<SettingsDeps>,
     Ext(bridge): Ext<BridgeService>,
     Ext(engine): Ext<SyncEngine>,
+    MaybeExt(switch): MaybeExt<WholeServerSwitch>,
     Path(guild_id): Path<String>,
     ApiJson(body): ApiJson<BridgeModeBody>,
 ) -> ApiResult<Json<BridgeModeObject>> {
@@ -537,6 +584,7 @@ pub async fn set_mode(
     super::bridge::switches(&bridge, c.gid).await?;
     match body.mode.as_str() {
         "whole_guild" => {
+            require_whole_server(switch.as_deref())?;
             let plan_id: i64 = id(
                 "plan_id",
                 body.plan_id.as_deref().ok_or_else(|| {
@@ -778,9 +826,11 @@ pub async fn reconcile_now(
     Ext(deps): Ext<SettingsDeps>,
     Ext(bridge): Ext<BridgeService>,
     Ext(engine): Ext<SyncEngine>,
+    MaybeExt(switch): MaybeExt<WholeServerSwitch>,
     Path(guild_id): Path<String>,
 ) -> ApiResult<StatusCode> {
     let c = bridge_admin(&p, &deps, &bridge, &guild_id).await?;
+    require_whole_server(switch.as_deref())?;
     engine.reconcile_now(c.gid).await.map_err(map_err)?;
     Ok(StatusCode::ACCEPTED)
 }
@@ -818,9 +868,11 @@ pub async fn resume(
     Ext(deps): Ext<SettingsDeps>,
     Ext(bridge): Ext<BridgeService>,
     Ext(engine): Ext<SyncEngine>,
+    MaybeExt(switch): MaybeExt<WholeServerSwitch>,
     Path(guild_id): Path<String>,
 ) -> ApiResult<StatusCode> {
     let c = bridge_admin(&p, &deps, &bridge, &guild_id).await?;
+    require_whole_server(switch.as_deref())?;
     engine.resume(c.gid).await.map_err(map_err)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -872,10 +924,12 @@ pub async fn restore_hold(
     Ext(deps): Ext<SettingsDeps>,
     Ext(bridge): Ext<BridgeService>,
     Ext(engine): Ext<SyncEngine>,
+    MaybeExt(switch): MaybeExt<WholeServerSwitch>,
     Path((guild_id, channel_id)): Path<(String, String)>,
 ) -> ApiResult<Json<BridgeRestoredObject>> {
     let c = bridge_admin(&p, &deps, &bridge, &guild_id).await?;
     needs_manage_channels(&c)?;
+    require_whole_server(switch.as_deref())?;
     let channel: i64 = id("channel_id", &channel_id)?;
     ensure_held_here(&bridge, c.gid, channel).await?;
     let d = engine.restore_held(c.gid, channel).await.map_err(map_err)?;

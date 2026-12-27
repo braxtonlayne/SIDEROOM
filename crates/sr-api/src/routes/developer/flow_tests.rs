@@ -751,6 +751,38 @@ async fn command_permissions_are_written_by_people_who_manage_the_server() {
     assert_eq!((s, v.as_array().map(Vec::len)), (StatusCode::OK, Some(1)));
 }
 
+#[tokio::test]
+async fn owning_an_application_does_not_write_permissions_in_a_server_one_has_no_part_in() {
+    let e = env().await;
+    let (id, bot, token, _) = e.new_app().await;
+    e.configure(&id).await;
+    e.install(&id, &bot, 0).await;
+    let (_, v) = e
+        .post(
+            Who::Bot(&token),
+            &format!("/applications/{id}/commands"),
+            json!({"name": "ping", "description": "x"}),
+        )
+        .await;
+    let cid = v["id"].as_str().unwrap().to_owned();
+    let path = format!(
+        "/applications/{id}/guilds/{}/commands/{cid}/permissions",
+        e.guild
+    );
+    // The server passes to BOB and the application's owner leaves it.
+    {
+        let mut data = e.backend.data();
+        data.guilds.get_mut(&e.guild).unwrap().owner_id = sr_core::UserId::new(BOB as u64);
+        data.members
+            .retain(|m| m.user_id != sr_core::UserId::new(OWNER as u64));
+    }
+    let body = json!({"permissions": [{"id": BOB.to_string(), "type": 2, "permission": false}]});
+    let (s, v) = e.put(Who::Session(OWNER), &path, body.clone()).await;
+    assert_eq!((s, code_of(&v)), (StatusCode::FORBIDDEN, 50001), "{v}");
+    let (s, v) = e.put(Who::Session(BOB), &path, body).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
 // ======================================================================= interactions
 
 struct Fx {
@@ -1475,6 +1507,172 @@ async fn modals_autocomplete_and_components() {
         )
         .await;
     assert_eq!((s, code_of(&v)), (StatusCode::BAD_REQUEST, 50035), "{v}");
+}
+
+/// PB-4, PB-7 and P2PA-7: a form nobody opened, a disabled button, a choice the menu never offered and a press by
+/// a timed-out member are all refused.
+#[tokio::test]
+async fn interactions_take_only_what_the_bot_offered() {
+    let f = fx().await;
+    let submit = |custom: &str| {
+        json!({"type": 5, "application_id": f.app, "channel_id": f.e.ch.to_string(),
+               "data": {"custom_id": custom, "components": [{"type": 1, "components": [
+                   {"type": 4, "custom_id": "name", "value": "Bob"}]}]}})
+    };
+    let (s, v) =
+        f.e.post(Who::Session(BOB), "/interactions", submit("m1"))
+            .await;
+    assert_eq!((s, code_of(&v)), (StatusCode::BAD_REQUEST, 50035), "{v}");
+
+    // Opened for BOB: nobody else's, and only once.
+    let (id, token) = start(&f, BOB).await;
+    let modal = json!({"custom_id": "m1", "title": "Tell me", "components": [{"type": 1, "components": [
+        {"type": 4, "custom_id": "name", "style": 1, "label": "Name"}]}]});
+    assert_eq!(
+        f.callback(&id, &token, json!({"type": 9, "data": modal}))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let (s, _) =
+        f.e.post(Who::Session(OWNER), "/interactions", submit("m1"))
+            .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) =
+        f.e.post(Who::Session(BOB), "/interactions", submit("m1"))
+            .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let (s, _) =
+        f.e.post(Who::Session(BOB), "/interactions", submit("m1"))
+            .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    let (s, v) =
+        f.e.post(
+            Who::Bot(&f.token),
+            &format!("/channels/{}/messages", f.e.ch),
+            json!({"content": "Pick", "components": [
+                {"type": 1, "components": [
+                    {"type": 2, "style": 1, "label": "Claimed", "custom_id": "claim", "disabled": true},
+                    {"type": 2, "style": 1, "label": "Go", "custom_id": "go"}]},
+                {"type": 1, "components": [
+                    {"type": 3, "custom_id": "color", "options": [{"label": "Red", "value": "red"}]}]}]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let mid = v["id"].as_str().unwrap().to_owned();
+    let press = |custom: &str, values: Value| {
+        let mut data = json!({"custom_id": custom, "component_type": 2});
+        if !values.is_null() {
+            data["values"] = values;
+        }
+        json!({"type": 3, "application_id": f.app, "channel_id": f.e.ch.to_string(), "message_id": mid,
+               "data": data})
+    };
+    for body in [
+        press("claim", Value::Null),
+        press("go", json!(["x"])),
+        press("color", Value::Null),
+        press("color", json!(["blue"])),
+        press("color", json!(["red", "red"])),
+    ] {
+        let (s, v) =
+            f.e.post(Who::Session(BOB), "/interactions", body.clone())
+                .await;
+        assert_eq!(
+            (s, code_of(&v)),
+            (StatusCode::BAD_REQUEST, 50035),
+            "{body}: {v}"
+        );
+    }
+    let mut bot_events = f.e.user_events(f.bot.parse().unwrap());
+    let (s, v) =
+        f.e.post(
+            Who::Session(BOB),
+            "/interactions",
+            press("color", json!(["red"])),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let ev = next_named(&mut bot_events, "INTERACTION_CREATE").await;
+    assert_eq!(
+        ev["data"]["component_type"], 3,
+        "the posted component's type"
+    );
+
+    for m in &mut f.e.backend.data().members {
+        if m.user_id.get() == BOB as u64 {
+            m.communication_disabled_until_ms = Some(i64::MAX);
+        }
+    }
+    let (s, v) =
+        f.e.post(Who::Session(BOB), "/interactions", press("go", Value::Null))
+            .await;
+    assert_eq!((s, code_of(&v)), (StatusCode::FORBIDDEN, 50013), "{v}");
+}
+
+/// Row 85b: the bot routes judge a thread like its parent, and a private one by membership too.
+#[tokio::test]
+async fn a_thread_id_opens_nothing_its_parent_or_membership_does_not() {
+    use sr_chat::{Channel, ChannelType, threads::model::ThreadMember};
+    use sr_core::{ChannelId, UserId};
+    let f = fx().await;
+    let (public, private, under_hidden, hidden) = (
+        ChannelId::new(9_000_001),
+        ChannelId::new(9_000_002),
+        ChannelId::new(9_000_003),
+        ChannelId::new(9_000_004),
+    );
+    {
+        let mut data = f.e.backend.data();
+        for (id, kind, parent) in [
+            (public, ChannelType::PublicThread, f.e.ch),
+            (private, ChannelType::PrivateThread, f.e.ch),
+            (under_hidden, ChannelType::PublicThread, hidden),
+        ] {
+            let mut t = Channel::new(id, Some(f.e.guild), kind);
+            t.parent_id = Some(parent);
+            data.channels.insert(id, t);
+        }
+        data.channels.insert(
+            hidden,
+            Channel::new(hidden, Some(f.e.guild), ChannelType::Text),
+        );
+        data.overwrites.insert(
+            hidden,
+            vec![sr_core::permissions::Overwrite {
+                id: f.e.guild.snowflake(),
+                kind: sr_core::permissions::OverwriteKind::Role,
+                allow: Permissions::empty(),
+                deny: Permissions::VIEW_CHANNEL,
+            }],
+        );
+    }
+    let index = |c: ChannelId| format!("/channels/{}/application-commands", c.get());
+    let (s, _) = f.e.get(Who::Session(BOB), &index(public)).await;
+    assert_eq!(s, StatusCode::OK);
+    for c in [private, under_hidden] {
+        let (s, v) = f.e.get(Who::Session(BOB), &index(c)).await;
+        assert_eq!((s, code_of(&v)), (StatusCode::NOT_FOUND, 10003), "{v}");
+        let mut body = f.invoke_body("x");
+        body["channel_id"] = json!(c.get().to_string());
+        let (s, _) = f.e.post(Who::Session(BOB), "/interactions", body).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+    f.e.backend.data().thread_members.push(ThreadMember {
+        thread_id: private,
+        user_id: UserId::new(BOB as u64),
+        joined_at_ms: 0,
+        flags: 0,
+    });
+    // BOB is in the thread, the bot is not: it has no permissions there.
+    let mut bot_events = f.e.user_events(f.bot.parse().unwrap());
+    let mut body = f.invoke_body("x");
+    body["channel_id"] = json!(private.get().to_string());
+    let (s, v) = f.e.post(Who::Session(BOB), "/interactions", body).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let ev = next_named(&mut bot_events, "INTERACTION_CREATE").await;
+    assert_eq!(ev["app_permissions"], "0");
 }
 
 #[tokio::test]

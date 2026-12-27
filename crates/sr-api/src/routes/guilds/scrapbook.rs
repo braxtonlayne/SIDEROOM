@@ -36,6 +36,9 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use sr_chat::repo::{ChatRepository, MessageStore};
+use sr_chat::threads::access::{
+    guild_channel_permissions, needs_thread_membership, permissions_with_overwrites,
+};
 use sr_chat::{ChannelType, MessageType, perms::channel_permissions};
 use sr_core::permissions::Permissions;
 use sr_core::{ApiError, ChannelId, ErrorCode, GuildId, MessageId, UserId};
@@ -505,7 +508,19 @@ async fn viewable_channels(
         }
     }
     for t in &threads {
-        if t.parent_id.and_then(|p| seen.get(&p).copied()) == Some(true) {
+        let Some(parent) = t.parent_id.filter(|p| seen.get(p) == Some(&true)) else {
+            continue;
+        };
+        // A private thread also needs membership or `MANAGE_THREADS`.
+        let joined = needs_thread_membership(t)
+            && chat
+                .is_thread_member(t.id, acc.member.user_id)
+                .await
+                .map_err(|e| internal("thread member", e.0))?;
+        let ow = overwrites.get(&parent).map(Vec::as_slice).unwrap_or(&[]);
+        if permissions_with_overwrites(&acc.guild, &acc.member, &acc.roles, t, ow, joined, now)
+            .contains(Permissions::VIEW_CHANNEL)
+        {
             out.push(t.id.get() as i64);
         }
     }
@@ -518,13 +533,17 @@ async fn may_view(deps: &SettingsDeps, acc: &GuildAccess, channel: i64) -> bool 
     let Ok(Some(c)) = deps.chat.get_channel(id).await else {
         return false;
     };
-    // A thread follows its parent.
-    let target = c.parent_id.filter(|_| c.thread.is_some()).unwrap_or(c.id);
-    let Ok(ow) = deps.chat.get_overwrites(target).await else {
-        return false;
-    };
-    channel_permissions(&acc.guild, &acc.member, &acc.roles, &ow, deps.now_ms())
-        .contains(Permissions::VIEW_CHANNEL)
+    // Thread aware: the parent's overwrites, and membership for a private thread.
+    guild_channel_permissions(
+        &*deps.chat,
+        &acc.guild,
+        &acc.member,
+        &acc.roles,
+        &c,
+        deps.now_ms(),
+    )
+    .await
+    .is_ok_and(|p| p.contains(Permissions::VIEW_CHANNEL))
 }
 
 /// Read a message and its attachments as the archiver wants them. `None` when the message is not there, is

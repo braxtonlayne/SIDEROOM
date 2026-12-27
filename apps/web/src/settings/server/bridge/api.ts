@@ -40,6 +40,8 @@ export interface ErasureLeftover {
 
 export interface BridgeStatus {
   state: BridgeState;
+  /** The operator allows the whole-server mode (D-1096). Absent means no. */
+  whole_server_available?: boolean;
   /** Wave 35b: `selective` ("Only bridge these") unless the owner switched to the whole server. */
   mode: BridgeMode;
   /** A sealed bot token is stored (the token itself never comes back). */
@@ -98,6 +100,7 @@ export interface WireStatus {
   dead_letters: number;
   leftovers: { webhook_id: string; discord_channel_id: string }[];
   erasure_leftovers?: ErasureLeftover[];
+  whole_server_available?: boolean;
   is_owner: boolean;
 }
 
@@ -122,10 +125,12 @@ export function toStatus(w: WireStatus): BridgeStatus {
     shared_on_instance: m.shared_on_instance === true,
   }));
   const erasure_leftovers = w.erasure_leftovers ?? [];
+  const whole_server_available = w.whole_server_available === true;
   if (!b)
     return {
       state: 'no_token',
       mode: 'selective',
+      whole_server_available,
       token_set: false,
       maps,
       leftovers: w.leftovers,
@@ -136,6 +141,7 @@ export function toStatus(w: WireStatus): BridgeStatus {
   return {
     state,
     mode: b.mode === 'whole_guild' ? 'whole_guild' : 'selective',
+    whole_server_available,
     token_set: true,
     discord_guild_id: b.discord_guild_id,
     discord_guild_name: b.discord_guild_name || null,

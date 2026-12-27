@@ -136,6 +136,18 @@ async fn with_objects(
         .collect())
 }
 
+/// Whether an entry for `message` was removed by hand (and nobody has sent it in by hand since): the
+/// reaction trigger must leave it out.
+pub async fn was_removed(pool: &PgPool, guild: i64, message: i64) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM scrapbook_removed WHERE guild_id = $1 AND message_id = $2)",
+    )
+    .bind(guild)
+    .bind(message)
+    .fetch_one(pool)
+    .await
+}
+
 /// Delete the entries `scope` names and queue one removal per copy, in one statement. Used inside the erasure
 /// transaction as well as by [`PgScrapbook`].
 pub async fn delete_in(
@@ -148,11 +160,22 @@ pub async fn delete_in(
         DeleteScope::Channel(c) => ("channel_id = $1 AND $2::bigint IS NOT NULL", c, 0),
         DeleteScope::Author(u) => ("author_id = $1 AND $2::bigint IS NOT NULL", u, 0),
     };
-    // `cond` is one of four literals above.
+    // Somebody removed this one entry: remember it, so reactions do not archive the message again. The
+    // cascades (message, channel, account) need no memory: what they delete cannot be copied again.
+    let remember = match scope {
+        DeleteScope::Entry { .. } => {
+            "r AS ( \
+                INSERT INTO scrapbook_removed (guild_id, message_id) \
+                SELECT guild_id, message_id FROM gone ON CONFLICT DO NOTHING \
+             ), "
+        }
+        _ => "",
+    };
+    // `cond` is one of four literals above, `remember` one of two.
     let sql = format!(
         "WITH gone AS ( \
             DELETE FROM scrapbook_entries WHERE {cond} RETURNING id, guild_id, message_id \
-         ), q AS ( \
+         ), {remember}q AS ( \
             INSERT INTO scrapbook_removals (id, guild_id, mount_id, key, message_id) \
             SELECT o.id, g.guild_id, o.mount_id, o.key, g.message_id \
             FROM scrapbook_objects o JOIN gone g ON g.id = o.entry_id \
@@ -245,6 +268,15 @@ impl ScrapbookStore for PgScrapbook {
         .map_err(se)?;
         if inserted.rows_affected() == 0 {
             return Ok(false);
+        }
+        // Sent in by hand: an earlier removal no longer applies.
+        if e.via == Via::Manual {
+            sqlx::query("DELETE FROM scrapbook_removed WHERE guild_id = $1 AND message_id = $2")
+                .bind(e.guild_id)
+                .bind(e.message_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(se)?;
         }
         for o in objects {
             sqlx::query(
