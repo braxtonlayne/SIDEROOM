@@ -162,9 +162,9 @@ export function MembersSection({ guildId, viewer }: SectionProps) {
                     nick: d.nick === undefined ? m.nick : d.nick,
                     // An explicit null is a lifted timeout, not a field left out.
                     communication_disabled_until:
-                      'communication_disabled_until' in d
-                        ? d.communication_disabled_until
-                        : m.communication_disabled_until,
+                      d.communication_disabled_until === undefined
+                        ? m.communication_disabled_until
+                        : d.communication_disabled_until,
                   }
                 : m,
             ),

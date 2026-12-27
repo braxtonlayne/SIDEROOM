@@ -51,6 +51,16 @@ export function useUploads(manager: UploadManager = getUploadManager()) {
   return { tasks, manager, total: manager.total() };
 }
 
+const numberText = (n: number | null) => (n === null ? '' : String(n));
+
+/** A typed chapter number: an empty box means none, anything else that is no number is not taken yet. */
+const chapterNumber = (text: string): number | null | undefined => {
+  const v = text.trim();
+  if (v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+};
+
 const pct = (n: number) => Math.round(Math.min(1, Math.max(0, n)) * 100);
 
 export function UploadDock({ manager }: { manager?: UploadManager }) {
