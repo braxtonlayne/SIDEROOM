@@ -1025,6 +1025,8 @@ export interface DataRequest {
   /** The last restriction notice could not be delivered by DM (D-343). */
   restriction_notice_failed?: boolean;
   restriction_notified_at_ms?: number | null;
+  /** D-1104: erasing this banned account frees its never-verified address for a new sign-up. */
+  address_free_after_erasure?: boolean;
   created_by: string;
 }
 export interface RetainedRecord {

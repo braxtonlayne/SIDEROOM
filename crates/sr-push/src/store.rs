@@ -34,12 +34,14 @@ pub trait PushStore: Send + Sync {
     /// Persist the sealed secret unless one exists. Returns `false` when another node
     /// won the race; the caller then re-reads.
     async fn put_vapid_secret(&self, sealed: &[u8]) -> Result<bool, StoreError>;
-    /// Add or replace (same endpoint) a subscription, then trim the user to `max` rows,
+    /// Add or replace (same endpoint) a subscription of the session `session_id` (D-1060: it is pushed
+    /// to only while that session is live), then trim the user to `max` rows,
     /// dropping the oldest.
     async fn upsert(
         &self,
         id: u64,
         user_id: u64,
+        session_id: u64,
         sub: &Subscription,
         device_name: &str,
         max: usize,
@@ -130,6 +132,7 @@ impl PushStore for MemoryPushStore {
         &self,
         id: u64,
         user_id: u64,
+        _session_id: u64,
         sub: &Subscription,
         device_name: &str,
         max: usize,
@@ -234,7 +237,7 @@ mod tests {
         let store = MemoryPushStore::default();
         for n in 0..4_u32 {
             store
-                .upsert(u64::from(n) + 1, 5, &sub(n), "d", 3)
+                .upsert(u64::from(n) + 1, 5, 1, &sub(n), "d", 3)
                 .await
                 .unwrap();
         }
@@ -242,7 +245,7 @@ mod tests {
         assert_eq!(mine.len(), 3);
         assert!(mine.iter().all(|s| s.sub.endpoint != sub(0).endpoint));
         // Re-subscribing the same endpoint replaces it (even for another user).
-        store.upsert(99, 6, &sub(3), "phone", 3).await.unwrap();
+        store.upsert(99, 6, 2, &sub(3), "phone", 3).await.unwrap();
         assert_eq!(store.for_users(&[5]).await.unwrap().len(), 2);
         assert_eq!(store.for_users(&[6]).await.unwrap().len(), 1);
         assert!(store.delete(6, &sub(3).endpoint).await.unwrap());

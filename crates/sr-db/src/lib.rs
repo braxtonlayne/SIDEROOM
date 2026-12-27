@@ -57,6 +57,7 @@ pub mod scrapbook_legal;
 pub mod scrapbook_repo;
 pub mod sealed;
 pub mod self_delete;
+pub mod session_purge;
 pub mod settings_repo;
 pub mod shelf_access_repo;
 pub mod shelf_repo;

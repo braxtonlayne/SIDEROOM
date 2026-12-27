@@ -1369,12 +1369,24 @@ impl Moderation {
 
     /// One pass of `moderation.restrictions`: restrictions that ran out become `expired`; a due freeze of an
     /// unactivated descendant that nobody cleared removes the account (deactivated, sessions revoked, an erasure
-    /// request queued under the system user), each with an audit entry. Returns `(expired, removed)`.
+    /// request queued under the system user and opened in the data-request queue), each with an audit entry. A
+    /// freeze with an unanswered appeal removes nothing and stays in force. Returns `(expired, removed)`.
     pub async fn sweep_restrictions(&self) -> ModResult<(i64, i64)> {
+        let deadline_days = i32::try_from(self.deadline_days().await).unwrap_or(30);
         let mut tx = self.pool.begin().await?;
+        // The sweep runs hourly: an open appeal keeps the end of its freeze ahead of the clock, so the
+        // restriction is still enforced while staff have not answered.
+        sqlx::query(
+            "UPDATE member_restrictions SET ends_at = now() + interval '2 days' \
+             WHERE state = 'active' AND removes_account AND appeal_state = 'open' \
+             AND ends_at <= now() + interval '1 day'",
+        )
+        .execute(&mut *tx)
+        .await?;
         let due = sqlx::query(
             "SELECT id, account_id, case_id FROM member_restrictions \
-             WHERE state = 'active' AND removes_account AND ends_at <= now() FOR UPDATE SKIP LOCKED LIMIT 500",
+             WHERE state = 'active' AND removes_account AND ends_at <= now() \
+             AND appeal_state IS DISTINCT FROM 'open' FOR UPDATE SKIP LOCKED LIMIT 500",
         )
         .fetch_all(&mut *tx)
         .await?;
@@ -1437,6 +1449,21 @@ impl Moderation {
             .bind(self.next_id())
             .bind(account)
             .bind("Unactivated account frozen by a safety case; 30 days passed without a staff clearance")
+            .bind(SYSTEM_ACTOR)
+            .execute(&mut *tx)
+            .await?;
+            // The queue staff work from; nothing reads `account_delete_requests` (D-421, D-1104).
+            sqlx::query(
+                "INSERT INTO data_requests (id, kind, person_id, account_id, state, note, received_at, due_at, \
+                 created_by) \
+                 SELECT $1, 'erasure', a.person_id, a.id, 'open', $3, now(), now() + make_interval(days => $4), s.id \
+                 FROM accounts a, accounts s WHERE a.id = $2 AND a.state <> 'deleted' AND s.id = $5 \
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(self.next_id())
+            .bind(account)
+            .bind("Unactivated account removed by a safety case after 30 days (D-421)")
+            .bind(deadline_days)
             .bind(SYSTEM_ACTOR)
             .execute(&mut *tx)
             .await?;

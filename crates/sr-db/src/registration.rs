@@ -5,10 +5,10 @@
 //! `FOR UPDATE`. The cap lock serialises all registrations, which also makes
 //! the username/email pre-checks race-free against other registrations.
 //!
-//! Person matching (open question 142): a Discord identity already linked to
-//! an account, or a verified email of an existing account, reuses that
-//! account's Person (D-030). If that Person has a platform-banned account the
-//! registration is refused with [`Rejection::PersonBanned`] and nothing is
+//! Person matching (open question 142, D-1104): a Discord identity already linked to
+//! an account, a verified email of an existing account, or a verified email in the
+//! `deleted_accounts` archive reuses that Person (D-030). If any matched Person is banned the
+//! registration is refused with [`Rejection::PersonBanned`] and nothing but the staff record is
 //! written.
 
 use sqlx::PgPool;
@@ -138,7 +138,7 @@ pub async fn register_with_invite(
         return Ok(Err(Rejection::UsernameTaken));
     }
     let email_taken: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM accounts WHERE email = $1)")
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM accounts WHERE email = $1::citext)")
             .bind(&r.email)
             .fetch_one(&mut *tx)
             .await?;
@@ -146,8 +146,9 @@ pub async fn register_with_invite(
         return Ok(Err(Rejection::EmailTaken));
     }
 
-    // Person matching (open question 142): Discord identity first, then a
-    // verified email of an existing account, across every account state.
+    // Person matching (open question 142, D-1104): Discord identity first, then a verified email of an
+    // existing account, then a verified address in the staff archive of erased accounts, across every
+    // account state. Each match is checked for a ban.
     let discord_known: Option<i64> = match &r.discord_id {
         Some(did) => {
             sqlx::query_scalar::<_, i64>(
@@ -161,59 +162,64 @@ pub async fn register_with_invite(
         }
         None => None,
     };
-    let matched_person = match discord_known {
-        Some(p) => Some(p),
-        None => {
-            sqlx::query_scalar::<_, i64>(
-                "SELECT person_id FROM accounts \
-                 WHERE email = $1 AND email_verified_at IS NOT NULL LIMIT 1",
+    let mut by_email: Vec<i64> = sqlx::query_scalar(
+        "SELECT person_id FROM accounts \
+         WHERE email = $1::citext AND email_verified_at IS NOT NULL LIMIT 1",
+    )
+    .bind(&r.email)
+    .fetch_all(&mut *tx)
+    .await?;
+    let archived: Vec<i64> = sqlx::query_scalar(
+        "SELECT a.person_id FROM deleted_accounts d JOIN accounts a ON a.id = d.account_id \
+         WHERE d.email = $1::citext AND d.email_verified \
+         ORDER BY d.deleted_at DESC, d.account_id DESC",
+    )
+    .bind(&r.email)
+    .fetch_all(&mut *tx)
+    .await?;
+    by_email.extend(archived);
+    let matches: Vec<(i64, &str)> = discord_known
+        .map(|p| (p, "discord"))
+        .into_iter()
+        .chain(by_email.into_iter().map(|p| (p, "email")))
+        .collect();
+
+    for &(p, key) in &matches {
+        let banned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM accounts \
+             WHERE person_id = $1 AND state = 'platform_banned') \
+             OR EXISTS(SELECT 1 FROM person_bans \
+             WHERE person_id = $1 AND lifted_at IS NULL)",
+        )
+        .bind(p)
+        .fetch_one(&mut *tx)
+        .await?;
+        if banned {
+            // D-348: a banned Person coming back is evidence, so the refusal is written down for staff on the
+            // banned Person (never the matching value) and the inviter is only named, never touched.
+            let inviter: Option<i64> =
+                sqlx::query_scalar("SELECT person_id FROM accounts WHERE id = $1")
+                    .bind(issuer_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            sqlx::query(
+                "INSERT INTO suspicion_events (id, person_id, delta, level_after, reason, kind) \
+                 SELECT $1, $2, 0, suspicion_level, $3, 'reregistration_refused' FROM persons WHERE id = $2",
             )
-            .bind(&r.email)
-            .fetch_optional(&mut *tx)
-            .await?
-        }
-    };
-    let person_id = match matched_person {
-        Some(p) => {
-            let banned: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM accounts \
-                 WHERE person_id = $1 AND state = 'platform_banned') \
-                 OR EXISTS(SELECT 1 FROM person_bans \
-                 WHERE person_id = $1 AND lifted_at IS NULL)",
-            )
+            .bind(r.identity_id)
             .bind(p)
-            .fetch_one(&mut *tx)
+            .bind(format!(
+                "registration refused: matched by {key}; invite from person {}",
+                inviter.map_or_else(|| "unknown".to_owned(), |i| i.to_string())
+            ))
+            .execute(&mut *tx)
             .await?;
-            if banned {
-                // D-348: a banned Person coming back is evidence, so the refusal is written down for staff on the
-                // banned Person (never the matching value) and the inviter is only named, never touched.
-                let key = if discord_known.is_some() {
-                    "discord"
-                } else {
-                    "email"
-                };
-                let inviter: Option<i64> =
-                    sqlx::query_scalar("SELECT person_id FROM accounts WHERE id = $1")
-                        .bind(issuer_id)
-                        .fetch_optional(&mut *tx)
-                        .await?;
-                sqlx::query(
-                    "INSERT INTO suspicion_events (id, person_id, delta, level_after, reason, kind) \
-                     SELECT $1, $2, 0, suspicion_level, $3, 'reregistration_refused' FROM persons WHERE id = $2",
-                )
-                .bind(r.identity_id)
-                .bind(p)
-                .bind(format!(
-                    "registration refused: matched by {key}; invite from person {}",
-                    inviter.map_or_else(|| "unknown".to_owned(), |i| i.to_string())
-                ))
-                .execute(&mut *tx)
-                .await?;
-                tx.commit().await?;
-                return Ok(Err(Rejection::PersonBanned));
-            }
-            p
+            tx.commit().await?;
+            return Ok(Err(Rejection::PersonBanned));
         }
+    }
+    let person_id = match matches.first() {
+        Some(&(p, _)) => p,
         None => {
             sqlx::query("INSERT INTO persons (id) VALUES ($1)")
                 .bind(r.person_id)
