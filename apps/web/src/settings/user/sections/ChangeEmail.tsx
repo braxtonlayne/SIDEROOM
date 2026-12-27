@@ -1,5 +1,6 @@
 import { Button, Modal, PasswordInput, TextInput, useToast } from '@sideroom/ui';
 import { useEffect, useState } from 'react';
+import { withSecondFactor } from '../../../admin/reauth';
 import { ApiError } from '../../../api/client';
 import { useT } from '../../../i18n';
 import { changeEmail, errorText } from '../api';
@@ -53,18 +54,22 @@ export function ChangeEmailDialog({
     setBusy(true);
     setErrors({});
     try {
-      await changeEmail({
-        new_email: email.trim(),
-        password,
-        ...(withCode && clean
-          ? {
-              mfa: {
-                method: /^\d{6}$/.test(clean) ? ('totp' as const) : ('recovery' as const),
-                code: clean,
-              },
-            }
-          : {}),
-      });
+      // A passkey-only account has no code box: the re-auth dialog collects its passkey, then the
+      // call is retried.
+      await withSecondFactor(() =>
+        changeEmail({
+          new_email: email.trim(),
+          password,
+          ...(withCode && clean
+            ? {
+                mfa: {
+                  method: /^\d{6}$/.test(clean) ? ('totp' as const) : ('recovery' as const),
+                  code: clean,
+                },
+              }
+            : {}),
+        }),
+      );
       onClose();
       toast.show({
         title: t('settings.changeEmail.sentTitle'),
