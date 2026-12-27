@@ -11,7 +11,8 @@ import {
   TextInput,
   type FileRejection,
 } from '@sideroom/ui';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { apiFetch } from '../../../api/client';
 import { resetDefaultPacks } from '../../../lounge/components/ExpressionPicker';
 import { t as translate, useT } from '../../../i18n';
 import { useGuild } from '../../../store';
@@ -45,6 +46,27 @@ export function emojiNameFromFile(filename: string): string {
 }
 
 export const validEmojiName = (n: string) => /^[A-Za-z0-9_]{2,32}$/.test(n);
+
+/** The picture behind a row, from its signed address. An empty box until it arrives (or if not). */
+function ExpressionImage({ path }: { path: string | null }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!path) return;
+    let live = true;
+    apiFetch<{ url: string }>(path, { retries: 0 })
+      .then((r) => live && setUrl(r.url))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [path]);
+  // The name stands beside it, so the picture is decorative.
+  return url ? (
+    <img className="ss-emoji-img" src={url} alt="" />
+  ) : (
+    <span className="ss-emoji-img" aria-hidden="true" />
+  );
+}
 
 const rejectText = (list: FileRejection[], maxBytes: number) =>
   list
@@ -258,8 +280,7 @@ function EmojiRow({
   return (
     <tr>
       <td>
-        {/* The image key uses a separate id, so the CDN URL cannot be derived from the emoji id. */}
-        <span className="ss-emoji-img" aria-hidden="true" />
+        <ExpressionImage path={`/guilds/${guildId}/emojis/${emoji.id}/url?size=64`} />
         {emoji.animated && (
           <Badge variant="accent">{t('settings.expressions.animatedBadge')}</Badge>
         )}
@@ -463,7 +484,12 @@ function StickerTab({
         <ul className="ss-list" aria-label={t('settings.expressions.tabStickers')}>
           {list.map((s) => (
             <li key={s.id} className="ss-row">
-              <span className="ss-emoji-img" aria-hidden="true" />
+              {/* A Lottie sticker (format 3) is JSON, not an image. */}
+              <ExpressionImage
+                path={
+                  s.format_type === 3 ? null : `/guilds/${guildId}/stickers/${s.id}/url?size=64`
+                }
+              />
               <div className="ss-grow">
                 <div className="ss-name">{s.name}</div>
                 <div className="ss-meta">

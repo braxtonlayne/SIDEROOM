@@ -146,6 +146,24 @@ describe('Emoji & Stickers', () => {
     expect(await screen.findByText(/image: Must be a PNG\./)).toBeInTheDocument();
   });
 
+  it('shows the picture of each emoji', async () => {
+    seed({ perms: [MANAGE.expressions] });
+    server.use(
+      http.get('*/api/v1/guilds/g1/emojis', () => HttpResponse.json([emoji])),
+      http.get('*/api/v1/guilds/g1/stickers', () => HttpResponse.json([])),
+      http.get('*/api/v1/guilds/g1/emojis/e1/url', () =>
+        HttpResponse.json({ url: '/cdn/emojis/e1.png?sig=x', expires_at: 1 }),
+      ),
+    );
+    const { container } = await openSettings('emoji');
+    await waitFor(() =>
+      expect(container.querySelector('img.ss-emoji-img')).toHaveAttribute(
+        'src',
+        '/cdn/emojis/e1.png?sig=x',
+      ),
+    );
+  });
+
   it('renames and validates', async () => {
     seed({ perms: [MANAGE.expressions] });
     const cap = capture();
