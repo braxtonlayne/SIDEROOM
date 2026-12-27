@@ -282,7 +282,11 @@ impl PaymentService {
                 "gap_limit must be between 1 and 1000".into(),
             ));
         }
-        let mut w = self.repo.active_wallet().await?.ok_or(PayError::NotFound)?;
+        let mut w = self
+            .repo
+            .active_wallet()
+            .await?
+            .ok_or_else(|| PayError::Conflict("no wallet is set yet".into()))?;
         let used = self.repo.gap_used(w.id).await?;
         if gap_limit < used {
             return Err(PayError::Invalid(format!(
@@ -733,9 +737,11 @@ impl PaymentService {
         } else {
             CreditPlan::default()
         };
+        // A payment is final at the depth the watcher stops looking at (`is_final`).
+        let final_at = cfg.finality_confirmations.max(cfg.confirmations);
         let out = self
             .repo
-            .resolve(invoice_id, kind, note, by, &plan, self.now())
+            .resolve(invoice_id, kind, note, by, &plan, final_at, self.now())
             .await?;
         self.after(&out).await;
         Ok(out)

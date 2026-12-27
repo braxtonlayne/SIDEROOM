@@ -505,6 +505,15 @@ describe('Invoice dialog live status', () => {
     expect(screen.queryByRole('button', { name: 'Cancel invoice' })).toBeNull();
   });
 
+  it('asks for the same raised figure everywhere when the shortfall is tiny', () => {
+    renderModal(
+      invoice({ state: 'underpaid', shortfall_sats: 100, due_sats: 546, due_btc: '0.00000546' }),
+    );
+    expect(screen.getByRole('img', { name: /QR code to pay 546 sats/ })).toBeInTheDocument();
+    expect(screen.getByText(/Send 546 sats more/)).toBeInTheDocument();
+    expect(screen.getByText('0.00000546 BTC')).toBeInTheDocument();
+  });
+
   it('shows no address for an invoice that is no longer watched', () => {
     renderModal(invoice({ state: 'resolved', resolution: 'refund_noted', payable: false }));
     expect(screen.queryByTestId('invoice-address')).toBeNull();

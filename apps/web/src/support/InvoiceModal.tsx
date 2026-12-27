@@ -318,7 +318,7 @@ export function InvoiceModal({
           <Notice variant="warning" title={t('support.invoice.underTitle')}>
             {t('support.invoice.underBody', {
               received: sats(invoice.received_sats),
-              shortfall: sats(invoice.shortfall_sats),
+              shortfall: sats(invoice.due_sats),
             })}
           </Notice>
         )}

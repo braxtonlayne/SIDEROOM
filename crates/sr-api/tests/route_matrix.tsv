@@ -1121,6 +1121,7 @@ PUT	/admin/cinema/titles/{title_id}/markers	authenticated	staff	deny	-	PUBLISH_M
 PUT	/admin/cinema/trailers/{trailer_id}	authenticated	staff	deny	-	PUBLISH_MEDIA
 PUT	/admin/cinema/variants/{variant_id}	authenticated	staff	deny	-	PUBLISH_MEDIA
 PUT	/admin/donations/wallet	authenticated	staff	deny	-	MANAGE_DONATIONS
+PUT	/admin/donations/wallet/gap-limit	authenticated	staff	deny	-	MANAGE_DONATIONS
 PUT	/admin/entrance/copy/{key}	authenticated	staff	deny	-	MANAGE_ENTRANCE
 PUT	/admin/entrance/hero	authenticated	staff	deny	-	MANAGE_ENTRANCE
 PUT	/admin/invites/lock	authenticated	staff	deny	-	MANAGE_FEATURES

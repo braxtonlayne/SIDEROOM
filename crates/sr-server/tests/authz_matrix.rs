@@ -4994,6 +4994,10 @@ fn path_overrides(r: &Route, world: &World) -> Vec<(&'static str, String)> {
 /// consulted before [`body_override`].
 fn write_body_override(method: &str, path: &str) -> Option<&'static str> {
     Some(match (method, path) {
+        // The schema sample (0) is out of range. No wallet is seeded, so the admitted call answers 409.
+        ("PUT", "/admin/donations/wallet/gap-limit") => {
+            r#"{"gap_limit":20,"reason":"authz matrix"}"#
+        }
         ("POST", "/admin/moderation/branch-action") => r#"{"request_id":"{branch_request_id}"}"#,
         ("POST", "/admin/moderation/members/{account_id}/timeout") => {
             r#"{"minutes":5,"reason":"authz matrix"}"#

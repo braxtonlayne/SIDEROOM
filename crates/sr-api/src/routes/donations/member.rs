@@ -103,8 +103,8 @@ pub async fn config(ctx: DonorCtx) -> ApiResult<Json<DonationConfigView>> {
 
 /// Create an invoice: a fresh address derived from the operator's watch-only wallet, the amount
 /// in satoshis locked at the current rate. 503 when the address gap limit is reached or no fresh
-/// price exists; 403 `SR_FEATURE_DISABLED` when donations are off; 429 over the open-invoice cap
-/// (default 3); 409 over the cap of unpaid invoices in 30 days (default 5).
+/// price exists; 403 `SR_FEATURE_DISABLED` when donations are off; 409 over the open-invoice cap
+/// (default 3) or the cap of unpaid invoices in 30 days (default 5).
 #[utoipa::path(
     post, path = "/donations/invoices", operation_id = "donations_create_invoice",
     request_body = CreateInvoiceBody,

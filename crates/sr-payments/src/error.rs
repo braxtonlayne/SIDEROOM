@@ -34,3 +34,12 @@ pub enum PayError {
     #[error("storage: {0}")]
     Storage(String),
 }
+
+impl PayError {
+    /// Dismiss refused: a credit is active and its payment can still be replaced.
+    pub fn not_final(confirmations: u32) -> Self {
+        Self::Conflict(format!(
+            "This payment is not final yet, so dismissing it would leave a credit that nothing could take back. Try again once it has {confirmations} confirmations."
+        ))
+    }
+}

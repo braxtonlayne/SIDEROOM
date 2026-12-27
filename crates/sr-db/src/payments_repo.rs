@@ -932,6 +932,7 @@ impl PaymentRepo for PgPaymentRepo {
         note: &str,
         by: i64,
         plan: &CreditPlan,
+        final_confirmations: u32,
         now_ms: i64,
     ) -> PayResult<SaveOutcome> {
         let mut tx = self.pool.begin().await.map_err(pe)?;
@@ -940,6 +941,14 @@ impl PaymentRepo for PgPaymentRepo {
             return Err(PayError::Conflict("the invoice is already closed".into()));
         }
         let active = Self::credit_active(&mut tx, invoice_id).await?;
+        // Under the invoice's row lock, which the watcher also takes. A dismissed invoice is no
+        // longer watched, so a credit whose payment can still be replaced could never be reversed.
+        if kind == ResolutionKind::Dismiss
+            && active
+            && inv.confirmations.unwrap_or(0) < final_confirmations
+        {
+            return Err(PayError::not_final(final_confirmations));
+        }
         let mut credit = CreditChange::None;
         match kind {
             ResolutionKind::MarkPaid if !active => {

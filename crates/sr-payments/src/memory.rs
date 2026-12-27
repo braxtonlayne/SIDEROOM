@@ -647,6 +647,7 @@ impl PaymentRepo for MemoryRepo {
         note: &str,
         by: i64,
         plan: &CreditPlan,
+        final_confirmations: u32,
         now_ms: i64,
     ) -> PayResult<SaveOutcome> {
         let mut m = self.m();
@@ -655,6 +656,12 @@ impl PaymentRepo for MemoryRepo {
             return Err(PayError::Conflict("the invoice is already closed".into()));
         }
         let active = m.credits.get(&invoice_id).copied().unwrap_or(false);
+        if kind == ResolutionKind::Dismiss
+            && active
+            && inv.confirmations.unwrap_or(0) < final_confirmations
+        {
+            return Err(PayError::not_final(final_confirmations));
+        }
         let mut credit = CreditChange::None;
         match kind {
             ResolutionKind::MarkPaid if !active => {

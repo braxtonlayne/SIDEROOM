@@ -268,8 +268,8 @@ pub(crate) fn map_pay(e: PayError) -> HttpError {
         )
         .into(),
         PayError::TooManyOpen => ApiError::with_message(
-            ErrorCode::TooManyRequests,
-            "You have too many unpaid invoices. Pay or cancel one first.",
+            ErrorCode::SrConflict,
+            "You have too many open invoices. Pay or cancel one first.",
         )
         .into(),
         PayError::Storage(m) => {

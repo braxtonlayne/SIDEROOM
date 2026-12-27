@@ -303,6 +303,9 @@ pub trait PaymentRepo: Send + Sync {
         next_check_ms: i64,
         now_ms: i64,
     ) -> PayResult<SaveOutcome>;
+    /// Refuses `Dismiss` while a credit is active on a payment below `final_confirmations`, under
+    /// the same lock as the write.
+    #[allow(clippy::too_many_arguments)]
     async fn resolve(
         &self,
         invoice_id: i64,
@@ -310,6 +313,7 @@ pub trait PaymentRepo: Send + Sync {
         note: &str,
         by: i64,
         plan: &CreditPlan,
+        final_confirmations: u32,
         now_ms: i64,
     ) -> PayResult<SaveOutcome>;
     async fn cancel(&self, invoice_id: i64, user_id: i64, now_ms: i64) -> PayResult<Invoice>;

@@ -3,13 +3,14 @@
 
 use crate::{
     chain::FakeChain,
+    config::DonationConfig,
     descriptor::{Network, tests::bip84_tpub},
     entitlements::{EntitlementService, Entitlements, GrantKind},
     error::PayError,
-    invoice::{InvoiceState, Purpose, ResolutionKind},
+    invoice::{InvoiceState, MIN_TOPUP_SATS, Purpose, ResolutionKind},
     memory::MemoryRepo,
     rates::{FakeRate, RateService, RateSettings},
-    repo::PaymentRepo,
+    repo::{GrantFilter, PaymentRepo},
     service::{InvoiceRequest, PaymentService, RecordingEvents},
 };
 use std::{
@@ -383,7 +384,7 @@ async fn dismissing_a_credited_invoice_keeps_the_credit() {
     let inv = r.invoice(1, patron(1)).await;
     r.chain
         .pay_confirmed(&inv.address, "t", inv.sats as u64 * 2, 101);
-    r.chain.set_tip(101);
+    r.chain.set_tip(106);
     assert_eq!(r.poll(inv.id).await.state, InvoiceState::Overpaid);
     let out = r
         .svc
@@ -393,6 +394,74 @@ async fn dismissing_a_credited_invoice_keeps_the_credit() {
     assert_eq!(out.invoice.state, InvoiceState::Resolved);
     assert!(out.invoice.credited_ms.is_some());
     assert_eq!(active_patron_grants(&r), 1);
+}
+
+#[tokio::test]
+async fn dismiss_waits_until_a_credited_payment_is_final() {
+    let r = Rig::new(20).await;
+    let cfg = DonationConfig {
+        confirmations: 0,
+        ..DonationConfig::default()
+    };
+    r.repo.set_config(&cfg, 1, 0).await.unwrap();
+    r.svc.entitlements().invalidate_config().await;
+    let inv = r.invoice(1, patron(1)).await;
+    // Credited from the mempool.
+    r.chain.pay(&inv.address, "t", inv.sats as u64 * 2);
+    assert_eq!(r.poll(inv.id).await.state, InvoiceState::Overpaid);
+    let dismiss = || r.svc.resolve(inv.id, ResolutionKind::Dismiss, "n", 9);
+    assert!(matches!(dismiss().await, Err(PayError::Conflict(_))));
+    r.chain.confirm("t", 101);
+    r.chain.set_tip(105);
+    r.poll(inv.id).await;
+    assert!(matches!(dismiss().await, Err(PayError::Conflict(_))));
+    r.chain.set_tip(106);
+    r.poll(inv.id).await;
+    assert_eq!(dismiss().await.unwrap().invoice.state, InvoiceState::Resolved);
+    assert_eq!(active_patron_grants(&r), 1);
+}
+
+#[tokio::test]
+async fn a_top_up_raised_to_the_dust_floor_is_not_an_overpayment() {
+    let r = Rig::new(20).await;
+    let inv = r.invoice(1, patron(1)).await;
+    r.chain
+        .pay_confirmed(&inv.address, "a", inv.sats as u64 - 100, 101);
+    r.chain.set_tip(101);
+    let u = r.poll(inv.id).await;
+    assert_eq!(u.state, InvoiceState::Underpaid);
+    assert_eq!(u.shortfall_sats, 100);
+    assert_eq!(u.due_sats(), MIN_TOPUP_SATS);
+    r.chain
+        .pay_confirmed(&inv.address, "b", u.due_sats() as u64, 101);
+    assert_eq!(r.poll(inv.id).await.state, InvoiceState::Confirmed);
+    assert_eq!(active_patron_grants(&r), 1);
+    // Only the short payment was reported to staff.
+    assert_eq!(r.events.alerts.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn only_active_leaves_out_an_expired_grant() {
+    let r = Rig::new(20).await;
+    let spec = crate::repo::GrantSpec {
+        kind: GrantKind::Patron,
+        user_id: Some(4),
+        guild_id: None,
+        days: None,
+        usd_cents: None,
+    };
+    r.repo
+        .grant(&spec, 9, false, Some(2_000), "lapsed", 1_000)
+        .await
+        .unwrap();
+    let list = |active_only| GrantFilter {
+        active_only,
+        now_ms: 3_000,
+        limit: 10,
+        ..Default::default()
+    };
+    assert!(r.repo.list_grants(&list(true)).await.unwrap().is_empty());
+    assert_eq!(r.repo.list_grants(&list(false)).await.unwrap().len(), 1);
 }
 
 #[tokio::test]

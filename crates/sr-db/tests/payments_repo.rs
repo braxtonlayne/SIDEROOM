@@ -526,6 +526,33 @@ async fn grants_config_prefs_and_constraints() {
         .await
         .unwrap();
     assert_eq!(listed.len(), 1);
+    // A lapsed grant is left out of "only active" and kept in the full list.
+    let lapsed = sr_payments::repo::GrantSpec {
+        kind: GrantKind::Patron,
+        user_id: Some(user),
+        guild_id: None,
+        days: None,
+        usd_cents: None,
+    };
+    let lapsed = r
+        .repo
+        .grant(&lapsed, staff, false, Some(2), "lapsed", 1)
+        .await
+        .unwrap();
+    for (active_only, expected) in [(true, false), (false, true)] {
+        let listed = r
+            .repo
+            .list_grants(&sr_payments::repo::GrantFilter {
+                user_id: Some(user),
+                active_only,
+                now_ms: 1_700_000_000_000,
+                limit: 10,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(listed.iter().any(|g| g.id == lapsed.id), expected);
+    }
     r.svc.admin_revoke(grant.id, staff, "oops").await.unwrap();
     assert!(matches!(
         r.svc.admin_revoke(grant.id, staff, "again").await,

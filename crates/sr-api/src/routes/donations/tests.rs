@@ -498,7 +498,7 @@ async fn invoice_validation() {
             json!({ "purpose": "donate", "usd_cents": 300 }),
         )
         .await;
-    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(s, StatusCode::CONFLICT);
 }
 
 #[tokio::test]
