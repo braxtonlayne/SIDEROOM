@@ -333,6 +333,7 @@ impl Moderation {
         .await?;
         let v = self.restriction_by_id(&mut tx, id, false).await?;
         tx.commit().await?;
+        self.notice_published().await;
         self.tell_member(
             account,
             &format!(
@@ -391,6 +392,7 @@ impl Moderation {
         .await?;
         let v = self.restriction_by_id(&mut tx, id, false).await?;
         tx.commit().await?;
+        self.notice_published().await;
         Ok(v)
     }
 
@@ -513,6 +515,7 @@ impl Moderation {
         .await?;
         let v = self.restriction_by_id(&mut tx, id, false).await?;
         tx.commit().await?;
+        self.notice_published().await;
         Ok(v)
     }
 
@@ -649,6 +652,9 @@ impl Moderation {
         .await?;
         let v = self.restriction_by_id(&mut tx, id, false).await?;
         tx.commit().await?;
+        if decision == AppealDecision::Overturned {
+            self.notice_published().await;
+        }
         Ok(v)
     }
 

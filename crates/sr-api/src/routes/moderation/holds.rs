@@ -92,6 +92,13 @@ pub async fn place(
             )));
         }
     };
+    // D-1063: no holds from a case about the caller.
+    if ctx.caller.permissions.has(P::MANAGE_CASES) {
+        a.svc()
+            .refuse_own_case(&Who::Staff(&ctx.caller), cid)
+            .await
+            .map_err(map_err)?;
+    }
     let r = a
         .svc()
         .place_hold(&Who::Staff(&ctx.caller), cid, scope, b.reason.as_deref())
@@ -134,9 +141,14 @@ pub async fn list(a: Actor, Query(p): Query<HoldParams>) -> ApiResult<Json<Vec<H
             p.limit.unwrap_or(100),
         )
         .await;
-    staff_result(ctx, "moderation.hold.list", None, r)
+    let mut holds = staff_result(ctx, "moderation.hold.list", None, r).await?;
+    let own = a
+        .svc()
+        .own_case_ids(ctx.caller.user_id)
         .await
-        .map(Json)
+        .map_err(map_err)?;
+    holds.retain(|h| h.case_id.is_none_or(|c| !own.contains(&c)));
+    Ok(Json(holds))
 }
 
 /// Body of a release.
@@ -172,6 +184,12 @@ pub async fn release(
 ) -> ApiResult<Json<HoldReleased>> {
     let hid = id(&hold_id, "hold")?;
     let ctx = a.staff_only()?;
+    if ctx.caller.permissions.has(P::MANAGE_CASES) {
+        a.svc()
+            .refuse_own_hold(&Who::Staff(&ctx.caller), hid)
+            .await
+            .map_err(map_err)?;
+    }
     let r = a
         .svc()
         .release_hold(&Who::Staff(&ctx.caller), hid, b.reason.as_deref())
@@ -199,6 +217,12 @@ pub async fn release(
 pub async fn reviewed(a: Actor, Path(hold_id): Path<String>) -> ApiResult<StatusCode> {
     let hid = id(&hold_id, "hold")?;
     let ctx = a.staff_only()?;
+    if ctx.caller.permissions.has(P::MANAGE_CASES) {
+        a.svc()
+            .refuse_own_hold(&Who::Staff(&ctx.caller), hid)
+            .await
+            .map_err(map_err)?;
+    }
     let r = a
         .svc()
         .mark_hold_reviewed(&Who::Staff(&ctx.caller), hid)
@@ -423,6 +447,12 @@ pub async fn retain(
 ) -> ApiResult<StatusCode> {
     let hid = id(&hold_id, "hold")?;
     let ctx = a.staff_only()?;
+    if ctx.caller.permissions.has(P::MANAGE_CASES) {
+        a.svc()
+            .refuse_own_hold(&Who::Staff(&ctx.caller), hid)
+            .await
+            .map_err(map_err)?;
+    }
     let r = a
         .svc()
         .retain_hold_after_erasure(&Who::Staff(&ctx.caller), hid, b.basis.as_deref())

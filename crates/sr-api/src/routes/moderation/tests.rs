@@ -9,6 +9,10 @@ use crate::{
     auth::{csrf, memory::MemorySessions},
     build_router,
     routes::admin::AdminDeps,
+    routes::auth::{
+        AccountRecord, AccountState as AuthState, AuthService, mail::MemoryMailer,
+        memory::MemoryAuthStore,
+    },
 };
 use axum::{
     Router,
@@ -50,6 +54,11 @@ struct Env {
 }
 
 async fn env(pool: sqlx::PgPool) -> Env {
+    env_with(pool, false).await
+}
+
+/// `reauth`: demand the second-factor window; CASE_STAFF has an account with no second factor behind it.
+async fn env_with(pool: sqlx::PgPool, reauth: bool) -> Env {
     let admin = Arc::new(MemoryAdminRepo::default());
     admin.add_account(
         SYSTEM_USER_ID,
@@ -142,14 +151,38 @@ async fn env(pool: sqlx::PgPool) -> Env {
     .with_case_actions(actions.clone());
     let mut settings = ApiSettings::default();
     settings.rate_limit.enabled = false;
-    let state = AppState::builder()
+    let auth = Arc::new(MemoryAuthStore::new(sessions.clone()));
+    auth.add_account(AccountRecord {
+        id: CASE_STAFF,
+        person_id: CASE_STAFF,
+        username: "casestaff".into(),
+        display_name: None,
+        email: "casestaff@x.test".into(),
+        email_verified: true,
+        password_hash: "x".into(),
+        state: AuthState::Active,
+        age_confirmed: None,
+        age_confirmed_at: None,
+        locale: "en-US".into(),
+        flags: 0,
+    });
+    let next = std::sync::atomic::AtomicI64::new(50_000);
+    let auth_svc = Arc::new(AuthService::new(
+        auth,
+        Arc::new(MemoryMailer::new()),
+        Arc::new(move || next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)),
+    ));
+    let mut builder = AppState::builder()
         .settings(settings)
         .sessions(sessions)
-        .extension(Arc::new(AdminDeps::new(svc)))
+        .extension(Arc::new(AdminDeps::new(svc).with_reauth(reauth)))
         .extension(Arc::new(
             ModerationDeps::new(moderation).with_features(features.clone()),
-        ))
-        .build();
+        ));
+    if reauth {
+        builder = builder.extension(auth_svc);
+    }
+    let state = builder.build();
     Env {
         app: build_router(state, router()),
         admin,
@@ -1927,4 +1960,38 @@ async fn age_tools_and_the_hold_decision_over_http() {
         )
         .await;
     assert_eq!(s, StatusCode::CONFLICT, "{b}");
+}
+
+/// p116 #80: suspending an account from a case asks for the second factor, like every other way to do it.
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn suspending_from_a_case_asks_for_the_second_factor() {
+    let db = sr_db::testing::TestDb::new().await.expect("test db");
+    let pool = db.pool().clone();
+    for (id, name) in [(CASE_STAFF, "casestaff"), (TARGET, "target")] {
+        pg_account(&pool, id, name).await;
+    }
+    let e = env_with(pool, true).await;
+    let (st, case) = e
+        .call(
+            Some(CASE_STAFF),
+            Method::POST,
+            "/moderation/cases",
+            Some(json!({"category": "harassment", "target_kind": "user",
+                        "target_id": TARGET.to_string(), "subject_account_id": TARGET.to_string()})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{case}");
+    let id = case["id"].as_str().unwrap().to_owned();
+    let (s, b) = e
+        .call(
+            Some(CASE_STAFF),
+            Method::POST,
+            &format!("/moderation/cases/{id}/actions"),
+            Some(json!({"action": "suspend_account", "perform": true, "note": "because"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(b["code"], 900004, "{b}");
+    assert!(e.actions.0.lock().unwrap().is_empty());
 }

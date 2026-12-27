@@ -184,13 +184,23 @@ pub const RECORDABLE_ACTIONS: &[&str] = &[
 ];
 
 impl Moderation {
-    /// The summary of a case the caller can see; 404 for one they cannot, including one about them.
-    pub async fn case_summary_for(&self, who: &Who<'_>, id: i64) -> ModResult<CaseSummary> {
+    /// The summary of a case the caller can see (after an action changed it).
+    pub(crate) async fn case_summary_for(&self, who: &Who<'_>, id: i64) -> ModResult<CaseSummary> {
         let mut conn = self.pool.acquire().await?;
         Ok(load(&mut conn, who, id, Access::Read, false).await?.summary)
     }
 
     // ---- reading --------------------------------------------------------------------------------------------
+
+    /// The channel the case's target is in, when it has one (for the route's D-1065 check). Reveals nothing
+    /// else; the real checks happen in each call.
+    pub async fn case_channel(&self, id: i64) -> ModResult<Option<i64>> {
+        sqlx::query_scalar("SELECT target_channel_id FROM moderation_cases WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(ModError::NotFound("case"))
+    }
 
     /// The routing facts of a case, for choosing who is acting ([`rules::pick_who`]). Reveals nothing but
     /// where the case belongs; the real checks happen in each call.

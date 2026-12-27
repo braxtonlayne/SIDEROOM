@@ -3,7 +3,7 @@
 //! found to be under 18, and suspend one found to be under the minimum age; lift the lock again. Platform staff
 //! only. The rules and the SQL live in `sr_moderation::age`.
 
-use super::{Actor, id, staff_result};
+use super::{Actor, id, map_err, staff_result};
 use crate::{error::ApiResult, openapi::ErrorBody};
 use axum::{Json, extract::Path, http::StatusCode};
 use serde::Deserialize;
@@ -38,6 +38,12 @@ pub async fn restrict(a: Actor, Json(b): Json<RestrictionBody>) -> ApiResult<Jso
     let ctx = a.staff_only()?;
     let target = id(&b.id, "target")?;
     let case = b.case_id.as_deref().map(|c| id(c, "case")).transpose()?;
+    if let Some(c) = case {
+        a.svc()
+            .refuse_own_case(&Who::Staff(&ctx.caller), c)
+            .await
+            .map_err(map_err)?;
+    }
     let r = a
         .svc()
         .set_age_restricted(
@@ -86,6 +92,12 @@ pub async fn underage(a: Actor, Json(b): Json<UnderageBody>) -> ApiResult<Json<U
     let ctx = a.staff_only()?;
     let account = id(&b.account_id, "account")?;
     let case = b.case_id.as_deref().map(|c| id(c, "case")).transpose()?;
+    if let Some(c) = case {
+        a.svc()
+            .refuse_own_case(&Who::Staff(&ctx.caller), c)
+            .await
+            .map_err(map_err)?;
+    }
     let r = a
         .svc()
         .handle_underage(
