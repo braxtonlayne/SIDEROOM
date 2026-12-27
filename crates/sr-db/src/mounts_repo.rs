@@ -335,4 +335,23 @@ impl MountRepo for PgMountRepo {
         .map_err(repo_err)?;
         Ok(res.rows_affected() > 0)
     }
+
+    async fn swap_sealed(
+        &self,
+        id: i64,
+        old: &SealedSecret,
+        sealed: SealedSecret,
+    ) -> MountResult<bool> {
+        let res = sqlx::query(
+            "UPDATE storage_mounts SET secret_key_enc = $2, updated_at = now()
+             WHERE id = $1 AND deleted_at IS NULL AND secret_key_enc = $3",
+        )
+        .bind(id)
+        .bind(sealed.as_bytes())
+        .bind(old.as_bytes())
+        .execute(&self.pool)
+        .await
+        .map_err(repo_err)?;
+        Ok(res.rows_affected() > 0)
+    }
 }

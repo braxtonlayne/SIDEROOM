@@ -1966,6 +1966,24 @@ fn the_documented_recovery_can_run() {
     let page = read("deploy/BACKUP.md");
     assert!(page.contains("dc=\"docker compose -f prod.yml --env-file .env.prod\""));
     assert!(page.contains("postgres chown postgres:postgres /recovered"));
+    // Old base backups are handed over before they are listed or read.
+    let at = |s: &str| {
+        page.find(s)
+            .unwrap_or_else(|| panic!("BACKUP.md lacks {s:?}"))
+    };
+    assert!(at("chown -R postgres:postgres /var/backups/sideroom/base") < at("pitr-restore.sh /var/backups"));
+    // The switch-over writes where the postgres service really mounts its data and reads its archive.
+    let mounts = compose().services["postgres"].section("volumes").join("\n");
+    for path in [
+        "/var/lib/postgresql/data",
+        "/var/lib/postgresql/wal-archive",
+        "/var/backups/sideroom",
+    ] {
+        assert!(mounts.contains(&format!(":{path}")), "prod.yml mounts nothing at {path}");
+        assert!(page.contains(path), "BACKUP.md does not use {path}");
+    }
+    assert!(at("pitr-restore.sh /var/backups") < at("cp -a /recovered/data/. /var/lib/postgresql/data/"));
+    assert!(at("cp -a /var/lib/postgresql/data/. /recovered/old/") < at("find /var/lib/postgresql/data -mindepth 1 -delete"));
     let unit = read("deploy/systemd/sideroom-basebackup.service");
     assert!(unit_values(&unit, "ExecStart")[0].contains(" exec -T -u postgres postgres "));
     assert!(unit_values(&unit, "ExecStartPre")[0].contains("chown -R postgres:postgres"));

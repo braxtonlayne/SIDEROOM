@@ -60,8 +60,8 @@ pub enum Command {
     /// Live TV administration.
     #[command(subcommand)]
     Tv(TvCmd),
-    /// Re-encrypt every stored TOTP secret under `server.secret_key`. Run after
-    /// moving the old key into `server.secret_key_previous` (open question 40).
+    /// Re-encrypt every value sealed with `server.secret_key` under the current one. Restart the server with
+    /// the new key, and the old one in `server.secret_key_previous`, before running this (deploy/RUNBOOK.md).
     RotateSecretKey,
     /// Object storage administration.
     #[command(subcommand)]

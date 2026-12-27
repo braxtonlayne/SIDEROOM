@@ -25,7 +25,7 @@ use sr_db::{
     testing::TestDb,
 };
 use sr_server::app::key_rotation::{
-    SEALED_COLUMNS, arcade_seed_aad, bridge_bot_aad, bridge_webhook_aad, load_vapid,
+    SEALED_COLUMNS, arcade_seed_aad, bridge_bot_aad, bridge_webhook_aad, load_vapid, stale,
 };
 use sr_storage::mounts::{SealedSecret, Secret};
 
@@ -649,6 +649,26 @@ async fn rotating_the_secret_key_covers_every_sealed_column() {
     .execute(d.pool())
     .await
     .unwrap();
+    // So are one TOTP secret and one mount: neither may stop the other rows.
+    let bob = d.account("bob").await;
+    enrol(&d.store(key(KEY_C), vec![]), bob, &totp_secret(60)).await;
+    let lost_mount = (d.ids)();
+    let lost = SealedSecret::seal(
+        &SecretBox::new(key(KEY_C)),
+        lost_mount,
+        &Secret::new("other-secret"),
+    )
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO storage_mounts (id, owner_kind, owner_id, label, provider, endpoint, bucket, access_key_id, \
+         secret_key_enc) VALUES ($1, 'user', $3, 'mine', 'garage', 'http://127.0.0.1:1', 'other', 'GKTEST', $2)",
+    )
+    .bind(lost_mount)
+    .bind(lost.as_bytes())
+    .bind(bob)
+    .execute(d.pool())
+    .await
+    .unwrap();
     let signing = (d.ids)();
     sqlx::query("INSERT INTO arcade_signing_keys (id, verify_key, seed_sealed) VALUES ($1, $2, $3)")
         .bind(signing)
@@ -679,6 +699,18 @@ async fn rotating_the_secret_key_covers_every_sealed_column() {
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains(&format!("map {forgotten}")), "{err}");
+    assert!(err.contains(&format!("account {bob}")), "{err}");
+    assert!(err.contains(&format!("mount {lost_mount}")), "{err}");
+    // The good rows of the same tables were done all the same.
+    assert_eq!(
+        d.store(key(KEY_B), vec![])
+            .totp_get(alice)
+            .await
+            .unwrap()
+            .unwrap()
+            .secret,
+        totp_secret(3)
+    );
     load_vapid(d.pool(), &key(KEY_B), &[]).await.unwrap();
     d.ok(KEY_B, &[KEY_A, KEY_C], &["rotate-secret-key"]);
 
@@ -713,7 +745,12 @@ async fn rotating_the_secret_key_covers_every_sealed_column() {
     }
     let seed = blobs(&d, "arcade_signing_keys", "seed_sealed").await.remove(0);
     assert_eq!(b.open(&arcade_seed_aad(signing), &seed).unwrap(), [9_u8; 32]);
-    let stored = blobs(&d, "storage_mounts", "secret_key_enc").await.remove(0);
+    let stored: Vec<u8> =
+        sqlx::query_scalar("SELECT secret_key_enc FROM storage_mounts WHERE id = $1")
+            .bind(mount)
+            .fetch_one(d.pool())
+            .await
+            .unwrap();
     assert_eq!(
         SealedSecret::from_bytes(stored)
             .open(&b, mount)
@@ -727,5 +764,25 @@ async fn rotating_the_secret_key_covers_every_sealed_column() {
         .await
         .unwrap();
     assert!(target.is_some(), "the signing seed opens under key B alone");
+
+    // A server still on the old key writes after the rotation: it is found, and the next run re-seals it.
+    assert!(
+        stale(d.pool(), key(KEY_B), &[key(KEY_A)])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let late = bridge_map(&d, guild, key(KEY_A)).await;
+    let found = stale(d.pool(), key(KEY_B), &[key(KEY_A)]).await.unwrap();
+    assert_eq!(
+        found,
+        [format!(
+            "bridge_channel_maps.webhook_token_enc of map {late}"
+        )]
+    );
+    let out = d.ok(KEY_B, &[KEY_A], &["rotate-secret-key"]);
+    assert!(out.contains("1 value(s) were still sealed with a previous key"), "{out}");
+    let out = d.ok(KEY_B, &[KEY_A], &["rotate-secret-key"]);
+    assert!(out.contains("0 value(s) were still sealed with a previous key"), "{out}");
     d.done().await;
 }

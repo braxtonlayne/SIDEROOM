@@ -37,6 +37,9 @@ $dc stop sr-server postgres
 # 1. A new, empty volume for the recovered data, owned by postgres.
 $dc run --rm --no-deps --user root -v sideroom_recovered:/recovered postgres chown postgres:postgres /recovered
 
+# Base backups made by an older unit file belong to root; the restore runs as postgres and needs them.
+$dc run --rm --no-deps --user root postgres chown -R postgres:postgres /var/backups/sideroom/base
+
 # 2. List the base backups; pick the newest one that is older than the moment you want.
 $dc run --rm --no-deps --user postgres postgres ls /var/backups/sideroom/base
 
@@ -61,7 +64,7 @@ $dc up -d sr-server
 $dc run --rm --no-deps --entrypoint /usr/local/bin/sr-cli sr-server reindex
 ```
 
-Then take a new base backup (`systemctl start sideroom-basebackup.service`). Once you no longer need the old data, `docker volume rm sideroom_recovered`. Base backups taken by a unit file from before this release belong to root: copy the new `sideroom-basebackup.service` and start it once, which hands them to postgres. On the plain-binary route run `pitr-restore.sh` as the Postgres user into an empty directory and start that directory with `pg_ctl`.
+Then take a new base backup (`systemctl start sideroom-basebackup.service`). Once you no longer need the old data, `docker volume rm sideroom_recovered`. Copy the new `sideroom-basebackup.service` if you have an older one. On the plain-binary route run `pitr-restore.sh` as the Postgres user into an empty directory and start that directory with `pg_ctl`.
 
 The base backups and the archive live on the same host as the database: copy both off the machine (rustic or restic over the `pg-backups` and `wal-archive` volumes) or a dead disk takes the backups with it.
 

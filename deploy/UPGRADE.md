@@ -58,6 +58,14 @@ Everything written after the backup is lost; the restored database is exactly th
 
 Upgrading across several releases: step through each release in order, running `sr-cli migrate` at each, unless the release notes say a jump is safe.
 
+## Release notes: text settings from the environment are kept exactly as given
+
+A number, `true` or a leading zero in a text setting (a Discord client id, a password) is now kept as typed. So are quotes and outer spaces, which were removed before. This matters where nothing else removes them: `docker run -e` and `--env-file`, and Kubernetes values. There `SR_SERVER__SECRET_KEY="..."` now includes the quotes and stops the server, and a quoted password fails to sign in. Remove them. Compose env files and systemd `EnvironmentFile=` remove quotes themselves, so nothing changes there.
+
+## Release notes: the base backup unit runs as postgres
+
+Copy the new `deploy/systemd/sideroom-basebackup.service` to `/etc/systemd/system/` and run `systemctl daemon-reload`. It hands older, root-owned base backups to the postgres user before it writes a new one.
+
 ## Release notes: release builds refuse test-only settings; metrics stay on loopback (wave 54, SEC-AUD-028, SEC-AUD-031)
 
 - A release build of `sr-server` (the image, the release binaries) now refuses to start, naming the key, when it finds: an empty `server.secret_key`; `unfurl.allow_private_for_tests`; `storage.endpoint = "memory:"`; `activities.origin_mode = "same_host_sandboxed"`; `SR_PAYMENTS_ALLOW_PRIVATE_HOSTS` while `SR_PAYMENTS_ESPLORA_URL` is not a private service (a one-label name such as `http://electrs:3000`, or a private IP address); or a `server.metrics_bind` that is not loopback while `server.metrics_token` is empty (the check is `crates/sr-server/src/release_guard.rs`). A debug build (`cargo build`, the e2e stack and the tunnel test of `docs/ops/test-deploy-quick-tunnel.md`) still only warns. The private-host opt-in now covers the Esplora endpoint only; the price sources always use the strict policy.
