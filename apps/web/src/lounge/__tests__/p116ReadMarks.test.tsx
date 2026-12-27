@@ -93,5 +93,8 @@ describe('automatic read marks', () => {
     }));
     at('/channels/g1/c1');
     await vi.waitFor(() => expect(sent).toEqual(['100']));
+    act(() => useStore.getState().applyDispatch('MESSAGE_CREATE', msg('101', { content: 'new' })));
+    // The second mark waits out the one-second throttle.
+    await vi.waitFor(() => expect(sent).toEqual(['100', '101']), { timeout: 3000 });
   });
 });
