@@ -79,6 +79,60 @@ describe('G-59 pdf.js integration', () => {
     expect(screen.getByRole('button', { name: 'Previous page' })).toBeEnabled();
   });
 
+  it('cancels the drawing under way when the page is turned (WEBMEDIA-5)', async () => {
+    // Like pdf.js: a second render() on a canvas still being drawn fails, and cancel() frees it at once.
+    let inUse = false;
+    const started: number[] = [];
+    const drawn: number[] = [];
+    const cancelled: number[] = [];
+    const base = fakePdfjs(3);
+    __setPdfjsForTests(() =>
+      Promise.resolve({
+        getDocument: (src) => ({
+          promise: base.getDocument(src).promise.then((doc) => ({
+            ...doc,
+            getPage: (n: number) =>
+              doc.getPage(n).then((page) => ({
+                ...page,
+                render: () => {
+                  if (inUse)
+                    return { promise: Promise.reject(new Error('Cannot use the same canvas')) };
+                  inUse = true;
+                  started.push(n);
+                  let stop: (e: Error) => void = () => undefined;
+                  const promise = new Promise<void>((resolve, reject) => {
+                    stop = reject;
+                    if (n === 1) return; // page 1 is still drawing
+                    inUse = false;
+                    drawn.push(n);
+                    resolve();
+                  });
+                  return {
+                    promise,
+                    cancel: () => {
+                      inUse = false;
+                      cancelled.push(n);
+                      stop(new Error('Rendering cancelled'));
+                    },
+                  };
+                },
+              })),
+          })),
+        }),
+      }),
+    );
+    useLibraryApi();
+    server.use(
+      http.get('*/api/v1/library/chapters/:id/pages', () => HttpResponse.json(pdfManifest())),
+    );
+    renderAt('/library/r/c1');
+    await waitFor(() => expect(started).toContain(1));
+    await userEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await waitFor(() => expect(drawn).toEqual([2]));
+    expect(cancelled).toContain(1);
+    expect(screen.queryByText('This PDF could not be opened')).not.toBeInTheDocument();
+  });
+
   it('saves the page index as reading progress and reopens there (G-78)', async () => {
     __setPdfjsForTests(() => Promise.resolve(fakePdfjs(5)));
     const saves: unknown[] = [];

@@ -71,15 +71,15 @@ export function PdfReader({
   const current = count ? Math.min(page, count) : page;
   useEffect(() => {
     if (state.kind !== 'ready' || !canvas.current) return;
-    let live = true;
+    // Turning the page cancels the drawing still under way: pdf.js refuses two on one canvas (WEBMEDIA-5).
+    const abort = new AbortController();
     setBusy(true);
     const width = Math.min(1100, Math.max(320, canvas.current.parentElement?.clientWidth ?? 800));
-    renderPdfPage(state.doc, current, canvas.current, width)
-      .catch(() => live && setState({ kind: 'failed' }))
-      .finally(() => live && setBusy(false));
-    return () => {
-      live = false;
-    };
+    renderPdfPage(state.doc, current, canvas.current, width, abort.signal)
+      // A cancelled page is not an error.
+      .catch(() => !abort.signal.aborted && setState({ kind: 'failed' }))
+      .finally(() => !abort.signal.aborted && setBusy(false));
+    return () => abort.abort();
   }, [state, current]);
 
   // Save the page (debounced, and when the tab is hidden) once the document is open and the person moved.
