@@ -8,7 +8,7 @@ button. The integrator adds the new wave's section at the top from that wave's h
 Write for people who use the place, not for people who build it: what they can now do, what behaves differently, and
 what the operator now has to know. Keep each wave to a handful of lines.
 
-## Phase 116, round 2 - 2026-12-27
+## Phase 116b - 2026-12-27
 
 - Calls: rejoining after a reload no longer leaves you silent, joining on a second device moves the call there, a reconnect keeps your mute and stage role, a moderator's mute now lasts until it is lifted, a DM call already running shows up when you connect, and new joiners hear the call within about 5 seconds.
 - Messages and threads: message links open on the linked message, "Mark as read" works for channels you have not opened, and messages are no longer lost or marked read unseen. Threads and forum posts can be closed, reopened, pinned and retagged, their owners can save settings again, and a file dropped on a thread is attached. Announcements can be published by hand or automatically, and pins work in direct messages and show for everyone at once.

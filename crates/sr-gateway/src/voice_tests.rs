@@ -961,7 +961,10 @@ async fn moderators_mute_deafen_move_and_disconnect() {
             .await,
         Err(ModError::MissingPermissions)
     );
-    let out = e.gw.moderate_voice(u(MOD), G, u(MEMBER), lift).await.unwrap();
+    let out =
+        e.gw.moderate_voice(u(MOD), G, u(MEMBER), lift)
+            .await
+            .unwrap();
     assert_eq!(
         out.actions,
         vec![ModAction::Muted(false), ModAction::Deafened(false)]
@@ -1697,7 +1700,7 @@ async fn someone_who_connects_during_a_call_is_told_who_is_in_it() {
     let mut saw_caller = false;
     loop {
         let v = late.recv().await;
-        if v["t"] == "VOICE_STATE_UPDATE" && v["d"]["user_id"] == MEMBER.to_string() {
+        if v["t"] == "VOICE_STATE_UPDATE" && v["d"]["user_id"] == json!(MEMBER.to_string()) {
             saw_caller = true;
         }
         if v["t"] == "VOICE_SERVER_UPDATE" {
@@ -1790,7 +1793,9 @@ async fn a_mute_toggle_racing_a_disconnect_does_not_bring_the_member_back() {
         channel: Some(None),
         ..ModPatch::default()
     };
-    e.gw.moderate_voice(u(MOD), G, u(MEMBER), out).await.unwrap();
+    e.gw.moderate_voice(u(MOD), G, u(MEMBER), out)
+        .await
+        .unwrap();
     stall.resume.notify_one();
 
     assert_eq!(a.event("SR_VOICE_ERROR").await["code"], "not_in_voice");

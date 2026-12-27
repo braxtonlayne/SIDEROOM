@@ -1206,9 +1206,7 @@ impl Actor {
                     video_full,
                 };
                 let key = (channel, user);
-                if self.last_flags.len() < MAX_PENDING_KEYED
-                    || self.last_flags.contains_key(&key)
-                {
+                if self.last_flags.len() < MAX_PENDING_KEYED || self.last_flags.contains_key(&key) {
                     let unix = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_secs());

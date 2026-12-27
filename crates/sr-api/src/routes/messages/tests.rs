@@ -3216,8 +3216,7 @@ async fn pins_work_in_dms_and_respect_a_block() {
             (dm, sr_chat::ChannelType::Dm),
             (group, sr_chat::ChannelType::GroupDm),
         ] {
-            d.channels
-                .insert(id, sr_chat::Channel::new(id, None, kind));
+            d.channels.insert(id, sr_chat::Channel::new(id, None, kind));
             d.recipients.insert((id, UserId::new(OWNER)));
             d.recipients.insert((id, UserId::new(BOB)));
         }

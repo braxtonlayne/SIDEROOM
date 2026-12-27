@@ -248,12 +248,7 @@ pub trait PaymentRepo: Send + Sync {
     async fn wallets(&self) -> PayResult<Vec<Wallet>>;
     /// Makes a saved wallet the active one again, keeping its index counter. Its network label
     /// becomes `network` unless another row already holds that pair.
-    async fn reactivate_wallet(
-        &self,
-        id: i64,
-        network: &str,
-        gap_limit: u32,
-    ) -> PayResult<Wallet>;
+    async fn reactivate_wallet(&self, id: i64, network: &str, gap_limit: u32) -> PayResult<Wallet>;
     /// Who holds the unused addresses at the end of the allocated range: `(user, how many)`,
     /// most first. User 0 is a detached invoice.
     async fn gap_holders(&self, wallet_id: i64) -> PayResult<Vec<(i64, u32)>>;

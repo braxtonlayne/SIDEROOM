@@ -256,12 +256,7 @@ impl PaymentRepo for MemoryRepo {
         Ok(self.m().wallets.clone())
     }
 
-    async fn reactivate_wallet(
-        &self,
-        id: i64,
-        network: &str,
-        gap_limit: u32,
-    ) -> PayResult<Wallet> {
+    async fn reactivate_wallet(&self, id: i64, network: &str, gap_limit: u32) -> PayResult<Wallet> {
         let mut m = self.m();
         let fingerprint = m
             .wallets
@@ -845,8 +840,7 @@ impl PaymentRepo for MemoryRepo {
             .filter(|g| f.user_id.is_none_or(|u| g.user_id == Some(u)))
             .filter(|g| f.guild_id.is_none_or(|u| g.guild_id == Some(u)))
             .filter(|g| {
-                !f.active_only
-                    || (g.revoked_ms.is_none() && g.ends_ms.is_none_or(|e| e > f.now_ms))
+                !f.active_only || (g.revoked_ms.is_none() && g.ends_ms.is_none_or(|e| e > f.now_ms))
             })
             .filter(|g| f.before_id.is_none_or(|b| g.id < b))
             .cloned()

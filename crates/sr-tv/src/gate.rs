@@ -37,13 +37,10 @@ impl PlayGate for TvService {
             user_id: user,
             adult,
         };
-        let tune = self
-            .tune(viewer, channel_id)
-            .await
-            .map_err(|e| match e {
-                TvError::AgeConfirmationRequired => GateError::AgeConfirmationRequired,
-                _ => GateError::NotFound,
-            })?;
+        let tune = self.tune(viewer, channel_id).await.map_err(|e| match e {
+            TvError::AgeConfirmationRequired => GateError::AgeConfirmationRequired,
+            _ => GateError::NotFound,
+        })?;
         if tune.state != TuneState::Live {
             return Err(GateError::NotFound);
         }

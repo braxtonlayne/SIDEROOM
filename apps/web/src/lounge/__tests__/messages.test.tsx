@@ -417,8 +417,13 @@ describe('message rendering', () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
-  it('opens the lightbox and moves between images', async () => {
+  it('opens the lightbox and moves between images, without the covered ones', async () => {
     at('/channels/g1/c1');
+    await userEvent.click(await screen.findByRole('button', { name: 'Open image cat.png' }));
+    const alone = await screen.findByRole('dialog', { name: 'cat.png' });
+    expect(within(alone).getByText('1 / 1')).toBeInTheDocument();
+    await userEvent.click(within(alone).getByRole('button', { name: 'Close' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Reveal spoiler image' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Open image cat.png' }));
     const dialog = await screen.findByRole('dialog', { name: 'cat.png' });
     expect(within(dialog).getByText('1 / 2')).toBeInTheDocument();

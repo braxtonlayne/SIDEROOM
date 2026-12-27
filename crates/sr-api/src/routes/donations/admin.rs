@@ -185,7 +185,11 @@ pub async fn set_gap_limit(
 ) -> ApiResult<axum::http::StatusCode> {
     ctx.require("donations.wallet.gap_limit").await?;
     let reason = MoneyCtx::reason(b.reason.as_deref())?;
-    let (wallet, used) = ctx.svc().set_gap_limit(b.gap_limit).await.map_err(map_pay)?;
+    let (wallet, used) = ctx
+        .svc()
+        .set_gap_limit(b.gap_limit)
+        .await
+        .map_err(map_pay)?;
     ctx.log(
         "donations.wallet.gap_limit",
         Some(("wallet", wallet.id)),

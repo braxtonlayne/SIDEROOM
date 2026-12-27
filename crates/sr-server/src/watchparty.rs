@@ -154,9 +154,7 @@ impl PlayGate for CatalogAndLiveGate {
         guild: Option<i64>,
         channel_id: i64,
     ) -> Result<Resolved, GateError> {
-        self.live
-            .resolve_live(user, adult, guild, channel_id)
-            .await
+        self.live.resolve_live(user, adult, guild, channel_id).await
     }
 }
 
