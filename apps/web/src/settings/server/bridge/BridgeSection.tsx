@@ -22,6 +22,11 @@ const MAPPABLE = new Set([0, 5]);
 
 const DIRECTIONS: api.BridgeDirection[] = ['both', 'to_discord', 'from_discord'];
 
+/** D-1096: no mode card unless the operator allows the whole server. A bridge already in that mode keeps it,
+ *  for the way back. */
+const offersMode = (status: api.BridgeStatus) =>
+  status.whole_server_available === true || status.mode === 'whole_guild';
+
 export function BridgeSection({ guildId, viewer }: SectionProps) {
   const t = useT();
   const res = useResource(`bridge-${guildId}`, () => api.getBridge(guildId));
@@ -59,7 +64,7 @@ export function BridgeSection({ guildId, viewer }: SectionProps) {
                   })}
                 </Notice>
               )}
-              {status.token_set && (
+              {status.token_set && offersMode(status) && (
                 <ModeCard
                   guildId={guildId}
                   isOwner={viewer.isOwner}
@@ -71,7 +76,7 @@ export function BridgeSection({ guildId, viewer }: SectionProps) {
                   }}
                 />
               )}
-              {planning && status.mode === 'selective' && (
+              {planning && status.whole_server_available && status.mode === 'selective' && (
                 <PlanView
                   guildId={guildId}
                   isOwner={viewer.isOwner}

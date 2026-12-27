@@ -31,11 +31,11 @@ export default {
 
   'help.handbook.bridge.title': 'The Discord bridge',
   'help.handbook.bridge.body1':
-    'A server owner can connect a server, or some of its channels, to a Discord server. It is off for every server until the owner switches it on under Server Settings > Modules > Discord bridge: the owner makes a bot in Discord’s developer portal, pastes its token there, and chooses a mode. Only the owner can switch it on or off.',
+    'A server owner can connect some of a server’s channels to a Discord server. It is off for every server until the owner switches it on under Server Settings > Modules > Discord bridge: the owner makes a bot in Discord’s developer portal, pastes its token there, and picks the channels. Only the owner can switch it on or off.',
   'help.handbook.bridge.body2':
-    'Only bridge these: the channels the owner maps are mirrored in both directions, with names, avatars and messages. Bridge the whole server: roles, categories, channels and threads are created and kept in step on both sides, permissions are set here and never on Discord, and the owner reviews a plan before anything is written. Direct messages, voice and encrypted content are never mirrored.',
+    'Only bridge these: the channels the owner maps are mirrored in both directions, with names, avatars and messages. Direct messages, voice and encrypted content are never mirrored.',
   'help.handbook.bridge.body3':
-    'The owner switches it off on the same card. The webhooks it made on Discord and its records here are deleted, and messages already mirrored stay on both sides. In whole-server mode the owner can also choose to remove what the bridge created on Discord and to put Discord’s permissions back. The privacy section lists which of your channels are mirrored.',
+    'The owner switches it off on the same card. The webhooks it made on Discord and its records here are deleted, and messages already mirrored stay on both sides. The privacy section lists which of your channels are mirrored.',
   'help.handbook.bridge.link': 'Open the Lounge',
 
   'help.handbook.activities.title': 'Activities',
