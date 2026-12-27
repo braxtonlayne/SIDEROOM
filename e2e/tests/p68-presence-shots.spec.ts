@@ -377,8 +377,8 @@ test('a reaction on my message raises one notification, and Settings has no dige
       await sp.getByText('Notify me about reactions to my messages').scrollIntoViewIfNeeded();
       await sp.waitForTimeout(500);
       await sp.screenshot({ path: resolve(OUT, `settings-notifications-${vp}-${theme}.png`) });
-      // The card after the removal: the push select and its note, with no digest switch.
-      await sp.getByText(/doesn't deliver Web Push yet/).scrollIntoViewIfNeeded();
+      // The push card: this device's switch, with no minutes choice and no digest switch.
+      await sp.getByText(/notifications can go to your phone/).scrollIntoViewIfNeeded();
       await sp.waitForTimeout(300);
       await sp.screenshot({ path: resolve(OUT, `settings-push-card-${vp}-${theme}.png`) });
       await sc.close();

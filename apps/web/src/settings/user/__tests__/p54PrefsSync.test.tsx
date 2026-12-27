@@ -128,7 +128,7 @@ describe('Activity Privacy switches', () => {
           : HttpResponse.json({ version: 2, settings: { activity: { share_cinema: false } } }),
       ),
     );
-    render(<ActivitySection prefs={DEFAULT_PREFS} setPrefs={() => undefined} />);
+    render(<ActivitySection />);
     const notice = (await screen.findByText(/sharing choices could not be loaded/)).closest(
       '[role="alert"]',
     ) as HTMLElement;
