@@ -19,10 +19,10 @@
   flex-wrap: wrap;
   gap: 8px;
 }
-/* The player and the reader have no page to sit in. */
+/* The player and the reader have no page to sit in. It starts below their top bar, which holds Close and the title. */
 .activity-notice-floating {
   position: fixed;
-  inset-block-start: 12px;
+  inset-block-start: 76px;
   inset-inline: 12px;
   margin: 0;
   z-index: 70;
