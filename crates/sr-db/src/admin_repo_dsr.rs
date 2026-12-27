@@ -537,17 +537,16 @@ impl DataRequestRepository for PgAdminRepo {
             held_rows,
             ..ErasureReport::default()
         };
-        // Whether the archived address will block a new registration (D-1104); the outcome says which.
-        let address_verified;
         // D-1104: staff erase a suspended, deactivated or banned account too.
         let by = account_deletion::DeletedBy::Staff {
             actor_id: audit.actor_id,
             ban_id: self.next_id(),
         };
-        match account_deletion::delete_account_in(&mut tx, r.account_id, self.next_id(), by)
+        let erased = account_deletion::delete_account_in(&mut tx, r.account_id, self.next_id(), by)
             .await
-            .map_err(|e| AdminError::Storage(e.to_string()))?
-        {
+            .map_err(|e| AdminError::Storage(e.to_string()))?;
+        // Whether the archived address will block a new registration (D-1104); the outcome says which.
+        let address_verified = match erased {
             Ok(d) => {
                 report.guilds_left = d.guilds_left;
                 report.friends = d.friends;
@@ -559,7 +558,7 @@ impl DataRequestRepository for PgAdminRepo {
                 report.profile_media_keys = d.profile_media_keys;
                 report.mounts_erased = d.mounts_erased;
                 report.bridge_deletions_queued = d.bridge_deletions_queued;
-                address_verified = d.email_verified;
+                d.email_verified
             }
             Err(Blocked::NotActive) => {
                 // Deleted by its owner in the meantime, or no such account: finish the request only
@@ -574,14 +573,14 @@ impl DataRequestRepository for PgAdminRepo {
                     return Err(AdminError::Conflict("There is no account to erase".into()));
                 }
                 report.already_deleted = true;
-                address_verified = sqlx::query_scalar(
+                sqlx::query_scalar(
                     "SELECT email_verified FROM deleted_accounts WHERE account_id = $1",
                 )
                 .bind(r.account_id)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(db)?
-                .unwrap_or(false);
+                .unwrap_or(false)
             }
             Err(Blocked::OwnsGuilds(g)) => {
                 return Err(AdminError::Conflict(format!(
@@ -599,7 +598,7 @@ impl DataRequestRepository for PgAdminRepo {
                     "The account is the platform Owner".into(),
                 ));
             }
-        }
+        };
         // N-06: the member also asked for their messages. Queued after the account is erased, so a
         // blocked erasure leaves everything as it was; the job finds the messages by author id.
         if opts.delete_messages {

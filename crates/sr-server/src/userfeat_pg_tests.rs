@@ -1102,7 +1102,7 @@ async fn a_scheduled_message_is_checked_again_when_it_falls_due() {
     f.db.cleanup().await.unwrap();
 }
 
-async fn run_sql(f: &Fx, sql: &str) {
+async fn run_sql(f: &Fx, sql: &'static str) {
     sqlx::query(sql).execute(&f.pool).await.unwrap();
 }
 

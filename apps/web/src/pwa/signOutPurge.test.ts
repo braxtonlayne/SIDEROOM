@@ -12,6 +12,7 @@ vi.mock('./shareFiles', () => ({
 import { OFFLINE_CACHE, REGISTRY_KEY } from '../library/reader/offlineCache';
 import { claimTypedText, drafts, SEARCH_HISTORY_KEY } from '../lounge/drafts';
 import { NOTES_PURGE_EVENT } from './notesKeys';
+import { setPushOwner } from './pushLocal';
 import { purgeOnSignOut } from './signOutPurge';
 
 describe('purgeOnSignOut', () => {
@@ -118,6 +119,7 @@ describe('purgeOnSignOut, typed text and push', () => {
           }),
       },
     });
+    setPushOwner('1');
     drafts.set('c1', 'not sent yet');
     localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(['secret']));
     await purgeOnSignOut();

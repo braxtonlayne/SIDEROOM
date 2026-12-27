@@ -98,6 +98,14 @@ describe('push and the session', () => {
     expect(requestPermission).not.toHaveBeenCalled();
   });
 
+  it('sign-out does not ask a browser where nobody turned notifications on', async () => {
+    browser('default');
+    const getRegistration = vi.spyOn(navigator.serviceWorker, 'getRegistration');
+    await purgeOnSignOut();
+    expect(getRegistration).not.toHaveBeenCalled();
+    expect(unsubscribe).not.toHaveBeenCalled();
+  });
+
   it('sign-out unsubscribes and keeps whose device it was', async () => {
     browser('granted');
     serverAnswers(204);

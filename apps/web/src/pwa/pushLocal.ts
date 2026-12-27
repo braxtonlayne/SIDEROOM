@@ -38,11 +38,14 @@ export async function dropLocalPush(): Promise<void> {
 
 /**
  * Sign-out: unsubscribe, keeping who had notifications on so their next sign-in registers again. An unrecorded
- * owner is forgotten, so another account is never subscribed in their place. A slow browser is not waited for.
+ * owner is forgotten, so another account is never subscribed in their place. A slow browser is not waited for, and
+ * one where nobody turned notifications on is not asked at all.
  */
 export function endPushSession(): Promise<void> {
   ended = true;
-  if (pushOwner() === '1') setPushOwner(null);
+  const owner = pushOwner();
+  if (!owner) return Promise.resolve();
+  if (owner === '1') setPushOwner(null);
   return Promise.race([dropLocalPush(), new Promise<void>((done) => setTimeout(done, 2000))]);
 }
 
