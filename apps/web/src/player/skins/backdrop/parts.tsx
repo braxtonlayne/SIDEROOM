@@ -5,6 +5,7 @@
 import { useEffect, type KeyboardEvent, type ReactNode } from 'react';
 import { useT } from '../../../i18n';
 import { formatTime, playIndex } from '../../controls';
+import { isIosDevice } from '../../platform';
 import { openPlayerLibrary } from '../../presence';
 import {
   seek,
@@ -101,6 +102,8 @@ export function EqSwitch({
 }) {
   const t = useT();
   const on = usePlayerStore((s) => s.eqEnabled);
+  // D-1077: iPhone and iPad have no equaliser.
+  if (isIosDevice()) return null;
   return (
     <button
       type="button"

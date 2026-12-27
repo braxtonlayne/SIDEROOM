@@ -11,6 +11,7 @@ import {
   enqueue,
   pause,
   play,
+  removeAt,
   setCrossfade,
   setEq,
   usePlayerStore,
@@ -245,6 +246,24 @@ describe('gapless engine', () => {
     enqueue(track(9), { next: true });
     await flush();
     expect(b.src).toBe('/t9.mp3');
+  });
+
+  it('removing an earlier row leaves the deck playing and lines up what follows (P2PA-8)', async () => {
+    play([track(1), track(2), track(3)], 1);
+    await flush();
+    a.currentTime = 11;
+    removeAt(0);
+    await flush();
+    expect(state().index).toBe(0);
+    expect(a.currentTime).toBe(11);
+    expect(a.playCalls).toBe(1);
+    expect(b.src).toBe('/t3.mp3');
+    nearEnd(a, 30, 0.01);
+    ctx.currentTime += 0.05;
+    tick();
+    await flush();
+    expect(state().index).toBe(1);
+    expect(engine.activeAudio()).toBe(b);
   });
 
   it('pause and resume act on the deck that plays', async () => {

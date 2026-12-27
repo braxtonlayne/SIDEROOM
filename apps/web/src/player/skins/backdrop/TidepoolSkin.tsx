@@ -35,6 +35,7 @@ import {
 import { currentTrack, cycleRepeat, setSkin, setSleep, stop, usePlayerStore } from '../../store';
 import { PLAYER_SKINS } from '../../types';
 import { Art, BackdropFrame, LedMeter } from './frame';
+import { isIosDevice } from '../../platform';
 import { EqSwitch, LibraryButton, QueueButtons, ShuffleButton, useQueueCount } from './parts';
 import './tidepool.css';
 
@@ -439,10 +440,13 @@ export function TidepoolSkin() {
             <RepeatChip />
             <StopChip />
             <SleepPill />
-            <span className="tp-chip tp-chip-meter" aria-hidden="true">
-              <span className="tp-chip-label">{t('player.skinx.tidepool.level')}</span>
-              <LedMeter className="tp-meter" segments={12} />
-            </span>
+            {/* D-1077: no level meter on iPhone and iPad. */}
+            {!isIosDevice() && (
+              <span className="tp-chip tp-chip-meter" aria-hidden="true">
+                <span className="tp-chip-label">{t('player.skinx.tidepool.level')}</span>
+                <LedMeter className="tp-meter" segments={12} />
+              </span>
+            )}
           </div>
         </div>
 

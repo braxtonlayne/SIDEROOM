@@ -6,9 +6,15 @@ interface RoomsState {
   rooms: Record<string, RoomUpdate>;
   /** Channel id of the room the member joined, or null. */
   listening: string | null;
+  /** The room whose next track could not be started, so listening stopped (SEC-AUD-036). */
+  failed: string | null;
 }
 
-export const useListeningRooms = create<RoomsState>(() => ({ rooms: {}, listening: null }));
+export const useListeningRooms = create<RoomsState>(() => ({
+  rooms: {},
+  listening: null,
+  failed: null,
+}));
 
 /** Apply a `LISTENING_ROOM_UPDATE` payload. Malformed and stale updates are ignored. Returns the stored update. */
 export function ingestRoomUpdate(raw: unknown): RoomUpdate | null {
@@ -43,5 +49,5 @@ export function setListening(channelId: string | null): void {
 }
 
 export function __resetListeningRooms(): void {
-  useListeningRooms.setState({ rooms: {}, listening: null });
+  useListeningRooms.setState({ rooms: {}, listening: null, failed: null });
 }
