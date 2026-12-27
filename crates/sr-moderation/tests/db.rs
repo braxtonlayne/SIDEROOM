@@ -1037,12 +1037,29 @@ async fn holds_are_platform_staff_only_and_release_makes_old_rows_purgeable() {
             .unwrap();
     assert_eq!((out.messages, out.attachments), (1, 1));
     let hold = out.hold_id.unwrap();
-    assert!(matches!(
-        w.m.place_hold(&who, case.id, HoldScope::Message(target), Some("again"))
-            .await,
-        Err(ModError::Conflict(_))
-    ));
-    assert_eq!(log_count(w.pool(), "moderation.hold.place").await, 1);
+    // Holds stack: a second hold on frozen content is kept although it freezes nothing new.
+    let second = w
+        .m
+        .place_hold(&who, case.id, HoldScope::Message(target), Some("again"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (second.messages, second.attachments, second.already_held),
+        (0, 0, 2)
+    );
+    let second = second.hold_id.unwrap();
+    assert_eq!(log_count(w.pool(), "moderation.hold.place").await, 2);
+    // Releasing the first hands the rows to the second.
+    w.m.release_hold(&who, hold, Some("first matter closed"))
+        .await
+        .unwrap();
+    let still: Option<i64> = sqlx::query_scalar("SELECT hold_id FROM messages WHERE id = $1")
+        .bind(target)
+        .fetch_one(w.pool())
+        .await
+        .unwrap();
+    assert_eq!(still, Some(second));
+    let hold = second;
 
     // The author deleting a held message clears purge_after (D-122); the hold stays.
     sqlx::query("UPDATE messages SET visibility = 'user_deleted', deleted_at = now() - interval '60 days', purge_after = NULL WHERE id = $1")
@@ -1107,9 +1124,9 @@ async fn holds_are_platform_staff_only_and_release_makes_old_rows_purgeable() {
         w.m.release_hold(&who, hold, Some("again")).await,
         Err(ModError::Conflict(_))
     ));
-    assert_eq!(log_count(w.pool(), "moderation.hold.release").await, 1);
+    assert_eq!(log_count(w.pool(), "moderation.hold.release").await, 2);
     assert!(w.m.list_holds(&who, true, 50).await.unwrap().is_empty());
-    assert_eq!(w.m.list_holds(&who, false, 50).await.unwrap().len(), 1);
+    assert_eq!(w.m.list_holds(&who, false, 50).await.unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -2002,17 +2019,20 @@ async fn releasing_the_last_hold_deletes_an_empty_group_dm() {
         .await
         .unwrap();
     assert!(channel_exists(empty).await);
-    // The last one goes: the empty group is deleted with its messages, in the same transaction.
+    // The last one goes: the empty group is retired in the same transaction; its messages wait out the 30 days.
     w.m.release_hold(&who, holds[1], Some("done"))
         .await
         .unwrap();
     assert!(!channel_exists(empty).await);
-    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM messages WHERE channel_id = $1")
-        .bind(empty)
-        .fetch_one(w.pool())
-        .await
-        .unwrap();
-    assert_eq!(left, 0);
+    let left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM messages WHERE channel_id = $1 AND visibility = 'user_deleted' \
+         AND purge_after IS NOT NULL",
+    )
+    .bind(empty)
+    .fetch_one(w.pool())
+    .await
+    .unwrap();
+    assert_eq!(left, 2);
     // A group somebody is still in, and the guild channel, are never touched.
     w.m.release_hold(&who, holds[2], Some("done"))
         .await
