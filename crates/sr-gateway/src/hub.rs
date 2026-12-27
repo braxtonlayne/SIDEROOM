@@ -1,7 +1,7 @@
 //! The gateway hub: session registry, per-guild subscriber sets, EventBus
 //! driven fan-out with per-recipient permission filtering, presence, typing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,6 +29,12 @@ pub const LARGE_THRESHOLD_MAX: u64 = 250;
 
 /// GUILD_CREATE bodies built at once while a session identifies (each is a dozen or more directory reads).
 pub(crate) const GUILD_CREATE_CONCURRENCY: usize = 4;
+
+/// Most gateway sessions one account holds, disconnected ones in the resume window included (D-1058).
+pub(crate) const MAX_SESSIONS_PER_USER: usize = 25;
+/// Most IDENTIFYs one account sends per [`IDENTIFY_WINDOW`] (D-1058). RESUME does not count.
+pub(crate) const IDENTIFY_LIMIT: usize = 30;
+pub(crate) const IDENTIFY_WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct GatewayConfig {
@@ -159,6 +165,12 @@ pub(crate) struct State {
     pub(crate) list_dirty: HashMap<GuildId, bool>,
     /// Per guild: bumped for every event that changes what a GUILD_CREATE carries (D-646, the snapshot race).
     pub(crate) snapshot_epoch: HashMap<GuildId, u64>,
+    /// Per guild: bumped for member, role, channel and guild events, so a session built across one rebuilds.
+    structure_epoch: HashMap<GuildId, u64>,
+    /// When each account's recent IDENTIFYs were accepted (D-1058).
+    identifies: HashMap<UserId, VecDeque<Instant>>,
+    /// Sessions being built, which count against the account's session limit.
+    identifying: HashMap<UserId, usize>,
     pub(crate) vx: crate::voice::VoiceExtra,
     background: Vec<JoinHandle<()>>,
 }
@@ -223,6 +235,37 @@ impl Drop for UnidentifiedSlot {
 #[derive(Clone)]
 pub struct Gateway {
     pub(crate) inner: Arc<Inner>,
+}
+
+/// A place under [`MAX_SESSIONS_PER_USER`] held while a session is built. Given back when the session is
+/// registered, or on drop.
+struct Reservation {
+    gw: Gateway,
+    user: UserId,
+    held: bool,
+}
+
+impl Reservation {
+    fn release(&mut self, st: &mut State) {
+        if !std::mem::take(&mut self.held) {
+            return;
+        }
+        if let Some(n) = st.identifying.get_mut(&self.user) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                st.identifying.remove(&self.user);
+            }
+        }
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if self.held {
+            let gw = self.gw.clone();
+            self.release(&mut gw.st());
+        }
+    }
 }
 
 /// A dispatch derived from a domain event.
@@ -662,7 +705,8 @@ fn to_dispatch(ev: &DomainEvent) -> Option<Dispatch> {
         | DomainEvent::PresenceChanged { .. }
         | DomainEvent::UserScoped { .. }
         // Handled by `Gateway::on_user_event`: never sent to a client.
-        | DomainEvent::SessionsRevoked { .. } => return None,
+        | DomainEvent::SessionsRevoked { .. }
+        | DomainEvent::CallRestricted { .. } => return None,
     })
 }
 
@@ -836,10 +880,51 @@ impl Gateway {
         b.iter().map(|x| format!("{x:02x}")).collect()
     }
 
+    /// Count an IDENTIFY of `user` and hold a session place for it (D-1058). At the limit the longest
+    /// disconnected session makes room; with every one connected, or over the rate, it is refused.
+    fn reserve_session(&self, user: UserId) -> Result<Reservation, &'static str> {
+        let now = Instant::now();
+        let mut st = self.st();
+        let recent = st.identifies.entry(user).or_default();
+        while recent
+            .front()
+            .is_some_and(|at| now.duration_since(*at) >= IDENTIFY_WINDOW)
+        {
+            recent.pop_front();
+        }
+        if recent.len() >= IDENTIFY_LIMIT {
+            return Err("identify rate limited");
+        }
+        recent.push_back(now);
+        loop {
+            let held = st.sessions.values().filter(|s| s.user == user).count()
+                + st.identifying.get(&user).copied().unwrap_or(0);
+            if held < MAX_SESSIONS_PER_USER {
+                break;
+            }
+            let oldest = st
+                .sessions
+                .values()
+                .filter(|s| s.user == user)
+                .filter_map(|s| s.detached_for(now).map(|d| (d, s.clone())))
+                .max_by_key(|(d, _)| *d);
+            let Some((_, s)) = oldest else {
+                return Err("too many sessions");
+            };
+            Self::remove_locked(&mut st, &s);
+        }
+        *st.identifying.entry(user).or_default() += 1;
+        Ok(Reservation {
+            gw: self.clone(),
+            user,
+            held: true,
+        })
+    }
+
     /// Create a session wired to `tx`, deliver READY and one GUILD_CREATE per
     /// guild (in that order), then register for fan-out. The client's platform and the IDENTIFY presence
     /// (if one came) are recorded before the session is announced, so others see ONE `PRESENCE_UPDATE`
-    /// with the final `client_status` (SEC-AUD-231).
+    /// with the final `client_status` (SEC-AUD-231). `Err` (the close reason): over a D-1058 limit.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn create_session(
         &self,
@@ -850,13 +935,21 @@ impl Gateway {
         shard: Option<(u32, u32)>,
         platform: &'static str,
         presence: Option<PresenceUpdate>,
-    ) -> Arc<Session> {
+    ) -> Result<Arc<Session>, &'static str> {
+        let mut reservation = self.reserve_session(user.user_id)?;
         let cfg = &self.inner.cfg;
         let mut guilds = self.inner.dir.guilds_for_user(user.user_id).await;
         // A shard is only told about the servers it owns (DEV-BOT-002).
         if let Some((id, n)) = shard {
             guilds.retain(|g| (g.get() >> 22) % u64::from(n.max(1)) == u64::from(id));
         }
+        let epochs: Vec<u64> = {
+            let st = self.st();
+            guilds
+                .iter()
+                .map(|g| st.structure_epoch.get(g).copied().unwrap_or(0))
+                .collect()
+        };
         // A few guilds at a time, in order (RDY-PERF-002: one after the other, READY of a member of 60
         // servers waited for every GUILD_CREATE to be read in turn).
         let built: Vec<(Value, Option<Value>)> = futures::stream::iter(guilds.iter().copied())
@@ -908,6 +1001,7 @@ impl Gateway {
             let mut st = self.st();
             Self::record_session_presence(&mut st, &session, platform, presence);
             st.sessions.insert(session.id.clone(), session.clone());
+            reservation.release(&mut st);
             for g in &guilds {
                 st.by_guild
                     .entry(*g)
@@ -917,9 +1011,60 @@ impl Gateway {
             }
             self.ensure_user_task(&mut st, user.user_id);
         }
+        self.recheck_memberships(&session, &guilds, &epochs).await;
+        // The status chosen over REST, read after the user topic is subscribed so that a change made now is
+        // not lost; a change that arrived meanwhile wins.
+        if let Some(mut stored) = self.inner.dir.stored_presence(user.user_id).await {
+            stored.activities = sanitize_activities(&stored.activities);
+            self.st().presence.entry(user.user_id).or_insert(stored);
+        }
         // A presence sent at IDENTIFY is announced (as op 3 is); without one, only when it changes what others see.
         self.refresh_presence(user.user_id, announce_forced).await;
-        session
+        Ok(session)
+    }
+
+    /// What happened while `session` was being built reached no session of it yet: leave the guilds the user
+    /// was removed from, join those gained, and send a guild that changed again.
+    async fn recheck_memberships(&self, session: &Arc<Session>, built: &[GuildId], epochs: &[u64]) {
+        let user = session.user;
+        let current: HashSet<GuildId> = self
+            .inner
+            .dir
+            .guilds_for_user(user)
+            .await
+            .into_iter()
+            .filter(|g| session.owns_guild(*g))
+            .collect();
+        for (&guild, &epoch) in built.iter().zip(epochs) {
+            if !current.contains(&guild) {
+                self.leave_user(user, guild);
+                self.voice_member_left(guild, user).await;
+                continue;
+            }
+            if self.st().structure_epoch.get(&guild).copied().unwrap_or(0) == epoch {
+                continue;
+            }
+            // A second GUILD_CREATE reads as a re-join to a bot library (D-646): bots get the channel changes.
+            if session.bot {
+                self.sync_channels(guild, Some(user)).await;
+                continue;
+            }
+            let body = self.guild_create_body(user, guild).await;
+            let sync = self.inner.dir.thread_list_sync(user, guild).await;
+            if session.guilds().contains(&guild) {
+                session.deliver("GUILD_CREATE", body);
+                if let Some(sy) = sync
+                    && session.wants("THREAD_LIST_SYNC")
+                {
+                    session.deliver("THREAD_LIST_SYNC", sy);
+                }
+            }
+        }
+        for guild in current {
+            if !built.contains(&guild) {
+                self.join_user(user, guild).await;
+            }
+        }
     }
 
     /// The user object of the account's OWN READY: the directory's object, plus `sr_platform_staff: true` when the
@@ -994,6 +1139,14 @@ impl Gateway {
             obj.insert("voice_states".into(), Value::Array(voice_states));
             obj.insert("stage_instances".into(), Value::Array(stages));
             obj.insert("soundboard_sounds".into(), Value::Array(sounds));
+        }
+        // Past the default threshold `members` holds only the viewer (D-1056), so it says nothing about who
+        // is online.
+        let count = body.get("member_count").and_then(Value::as_u64);
+        let listed = body.get("members").and_then(Value::as_array);
+        if count.is_some_and(|n| n > LARGE_THRESHOLD_DEFAULT) && listed.is_some_and(|m| m.len() <= 1)
+        {
+            return body;
         }
         let threshold = self.inner.cfg.large_threshold.min(LARGE_THRESHOLD_MAX);
         let members: Vec<UserId> = match body.get("members").and_then(Value::as_array) {
@@ -1110,6 +1263,18 @@ impl Gateway {
             self.schedule_list_refresh(guild, true);
         }
         self.voice_on_guild_event(guild, &ev).await;
+        if crate::lists::changes_members(&ev) || matches!(ev, DomainEvent::ChannelCreated { .. }) {
+            *self.st().structure_epoch.entry(guild).or_default() += 1;
+        }
+        let access = crate::channel_sync::scope(&ev);
+        // Before an edited channel's CHANNEL_UPDATE, so that a member who gained it gets the CHANNEL_CREATE
+        // first. Every other event goes out first, so the client has the new roles when the channel arrives.
+        let sync_first = matches!(ev, DomainEvent::ChannelUpdated { .. });
+        if let Some(only) = access
+            && sync_first
+        {
+            self.sync_channels(guild, only).await;
+        }
         if let Some(mut d) = to_dispatch(&ev) {
             // The Discord bridge banner rides on the channel object (BRG-COR-001).
             if matches!(d.name, "CHANNEL_CREATE" | "CHANNEL_UPDATE")
@@ -1148,6 +1313,11 @@ impl Gateway {
                 d.age_channel,
             )
             .await;
+        }
+        if let Some(only) = access
+            && !sync_first
+        {
+            self.sync_channels(guild, only).await;
         }
     }
 
@@ -1189,6 +1359,11 @@ impl Gateway {
             for s in self.user_sessions(user) {
                 s.send_recheck();
             }
+            return;
+        }
+        // D-1102: a timeout or case freeze was just imposed.
+        if let DomainEvent::CallRestricted { .. } = &ev {
+            self.voice_end_restricted(user).await;
             return;
         }
         if let DomainEvent::PresenceChanged {
@@ -1246,6 +1421,7 @@ impl Gateway {
         if st.by_guild.get(&g).is_some_and(HashSet::is_empty) {
             st.by_guild.remove(&g);
             st.snapshot_epoch.remove(&g);
+            st.structure_epoch.remove(&g);
             if let Some(h) = st.guild_tasks.remove(&g) {
                 h.abort();
             }
@@ -1261,26 +1437,28 @@ impl Gateway {
             .collect()
     }
 
-    /// Remove a session and update presence; used by expiry.
-    async fn remove_session(&self, s: &Arc<Session>) {
-        {
-            let mut st = self.st();
-            st.sessions.remove(&s.id);
-            Self::drop_list_subs(&mut st, &s.id, None);
-            for g in s.guilds() {
-                if let Some(set) = st.by_guild.get_mut(&g) {
-                    set.remove(&s.id);
-                }
-                Self::drop_guild_if_empty(&mut st, g);
+    /// Take a session out of every registry.
+    fn remove_locked(st: &mut State, s: &Session) {
+        st.sessions.remove(&s.id);
+        Self::drop_list_subs(st, &s.id, None);
+        for g in s.guilds() {
+            if let Some(set) = st.by_guild.get_mut(&g) {
+                set.remove(&s.id);
             }
-            st.session_presence.remove(&s.id);
-            if !st.sessions.values().any(|o| o.user == s.user) {
-                st.presence.remove(&s.user);
-                if let Some(h) = st.user_tasks.remove(&s.user) {
-                    h.abort();
-                }
+            Self::drop_guild_if_empty(st, g);
+        }
+        st.session_presence.remove(&s.id);
+        if !st.sessions.values().any(|o| o.user == s.user) {
+            st.presence.remove(&s.user);
+            if let Some(h) = st.user_tasks.remove(&s.user) {
+                h.abort();
             }
         }
+    }
+
+    /// Remove a session and update presence; used by expiry.
+    async fn remove_session(&self, s: &Arc<Session>) {
+        Self::remove_locked(&mut self.st(), s);
         // Expiry only follows a detach, so the user was already marked offline.
         self.refresh_presence(s.user, false).await;
     }
@@ -1300,9 +1478,12 @@ impl Gateway {
         self.voice_sweep().await;
         let ttl = self.inner.cfg.typing_ttl;
         let now = Instant::now();
-        self.st()
-            .typing
-            .retain(|_, at| now.duration_since(*at) <= ttl);
+        let mut st = self.st();
+        st.typing.retain(|_, at| now.duration_since(*at) <= ttl);
+        st.identifies.retain(|_, at| {
+            at.back()
+                .is_some_and(|last| now.duration_since(*last) < IDENTIFY_WINDOW)
+        });
     }
 
     /// Ask every live client to reconnect (op 7). Sessions stay resumable.
@@ -1575,6 +1756,7 @@ impl Gateway {
         let mut st = self.st();
         let ids = st.by_guild.remove(&guild).unwrap_or_default();
         st.snapshot_epoch.remove(&guild);
+        st.structure_epoch.remove(&guild);
         st.lists.retain(|k, _| k.0 != guild);
         for id in ids {
             if let Some(s) = st.sessions.get(&id) {

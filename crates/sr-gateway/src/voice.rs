@@ -1041,6 +1041,34 @@ impl Gateway {
         Some(old)
     }
 
+    /// A timeout or case freeze is in force on `user`: end the call they are in, wherever it is, and tell
+    /// that session why (D-1102). Nothing rejoins them when it ends.
+    pub(crate) async fn voice_end_restricted(&self, user: UserId) {
+        let Some(old) = self.voice_leave(user).await else {
+            return;
+        };
+        let session = self.st().sessions.get(&old.session_id).cloned();
+        if let Some(s) = session {
+            self.voice_error_with(
+                &s,
+                old.guild_id,
+                Some(old.channel_id),
+                JoinDenied::AccountRestricted,
+                json!({ "message": "You were removed from the call because your account is restricted." }),
+            );
+        }
+    }
+
+    /// The credential of session `session_id` was revoked: end its call now (D-1102).
+    pub(crate) async fn voice_session_revoked(&self, user: UserId, session_id: &str) {
+        if self
+            .voice_state(user)
+            .is_some_and(|s| s.session_id == session_id)
+        {
+            self.voice_leave(user).await;
+        }
+    }
+
     /// Everything that hangs off a member being in a channel: their stream or the stream they
     /// watch, an otherwise empty stage, a call nobody is in any more.
     pub(crate) async fn voice_after_removal(&self, old: &VoiceState) {
@@ -1274,6 +1302,13 @@ impl Gateway {
         };
         for u in stale {
             self.voice_leave(u).await;
+        }
+        // D-1102: the backstop for a restriction whose `CallRestricted` event never came.
+        let connected: Vec<UserId> = self.st().voice.keys().copied().collect();
+        for u in connected {
+            if self.inner.dir.account_restricted(u).await {
+                self.voice_end_restricted(u).await;
+            }
         }
         self.voice_afk_sweep(now).await;
         self.call_sweep(now).await;

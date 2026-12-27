@@ -153,6 +153,9 @@ pub(crate) async fn run_admitted(
         }
         Stop::Gone => tracing::debug!(conn = id, ?user, "gateway connection closed by the client"),
     }
+    // A revoked credential (ban, suspension, logout): its call ends now, not after the reconnect grace
+    // (D-1102).
+    let revoked = matches!(stop, Stop::Close(close::AUTHENTICATION_FAILED, _));
     if let Stop::Close(code, reason) = stop {
         let _ = c
             .out
@@ -163,6 +166,9 @@ pub(crate) async fn run_admitted(
             .await;
     }
     if let Some(s) = c.session.clone() {
+        if revoked {
+            c.gw.voice_session_revoked(s.user, &s.id).await;
+        }
         s.detach(c.id);
         c.gw.session_detached(&s).await;
     }
@@ -457,7 +463,8 @@ impl Conn {
                 crate::presence::platform_of(&id.properties),
                 id.presence,
             )
-            .await;
+            .await
+            .map_err(|reason| Stop::Close(close::RATE_LIMITED, reason))?;
         self.session = Some(session.clone());
         self.authenticated_with(&id.token);
         self.touch_seen();
