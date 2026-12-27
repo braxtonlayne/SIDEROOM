@@ -1,7 +1,7 @@
 // Imported-guide channels (TV-ADM-003, TV-ADM-004): the weekly grid editor and the guide import with its
 // mapping report. The grid is saved whole (`PUT /admin/tv/channels/{id}/slots`); an import changes nothing
 // until it is confirmed. Times are in the channel's time zone. Spec: docs/specs/cinema-live-tv.md sections 4, 6.
-import { Badge, Button, EmptyState, Notice, Select, TextInput } from '@sideroom/ui';
+import { Badge, Button, DraftInput, EmptyState, Notice, Select, TextInput } from '@sideroom/ui';
 import { useMemo, useState } from 'react';
 import { type MessageKey, useT } from '../../../i18n';
 import { listTitles } from '../api';
@@ -228,6 +228,17 @@ function GridEditor({ channel }: { channel: tv.AdminChannel }) {
   );
 }
 
+const slotMinutes = (text: string) => {
+  const n = Number(text);
+  return Number.isInteger(n) && n >= 1 && n <= 1440 ? n : undefined;
+};
+const heldSlotMinutes = (text: string) => {
+  const n = Number(text);
+  return text.trim() === '' || !Number.isFinite(n)
+    ? undefined
+    : Math.min(1440, Math.max(1, Math.round(n)));
+};
+
 function SlotForm({
   slot,
   onChange,
@@ -280,14 +291,23 @@ function SlotForm({
           value={slot.start}
           onChange={(e) => e.target.value && onChange({ start: e.target.value })}
         />
-        <TextInput
-          label={t('admin.guide.duration')}
-          type="number"
-          min={1}
-          max={1440}
+        <DraftInput
           value={slot.duration_min}
-          onChange={(e) => onChange({ duration_min: Math.max(1, Number(e.target.value) || 1) })}
-        />
+          format={String}
+          parse={slotMinutes}
+          finish={heldSlotMinutes}
+          onCommit={(duration_min) => onChange({ duration_min })}
+        >
+          {(box) => (
+            <TextInput
+              label={t('admin.guide.duration')}
+              type="number"
+              min={1}
+              max={1440}
+              {...box}
+            />
+          )}
+        </DraftInput>
         <TextInput
           label={t('admin.guide.show')}
           value={slot.show_name}

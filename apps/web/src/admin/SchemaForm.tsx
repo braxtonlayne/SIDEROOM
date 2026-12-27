@@ -4,7 +4,7 @@
 // and lists of enum options are a set of checkboxes. When the caller passes the server's channels and roles,
 // pickers are real choosers instead of id text boxes.
 // The server validates every value; this form only keeps the shape right and shows the schema's own limits.
-import { Button, Checkbox, MultiSelect, Select, TextInput } from '@sideroom/ui';
+import { Button, Checkbox, DraftInput, MultiSelect, Select, TextInput } from '@sideroom/ui';
 import type { ReactNode } from 'react';
 import { useT } from '../i18n';
 import './admin.css';
@@ -98,6 +98,15 @@ export function overridesOf(fields: SchemaField[], values: SettingsValues): Sett
 }
 
 const textList = (v: unknown) => (Array.isArray(v) ? v.join(', ') : '');
+const textValue = (v: unknown) => (typeof v === 'string' ? v : '');
+const splitList = (text: string) =>
+  text
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean);
+/** A part that is not a number is kept as typed: the server says so, instead of the box losing it. */
+const splitInts = (text: string) =>
+  splitList(text).map((x) => (Number.isFinite(Number(x)) ? Number(x) : x));
 
 /**
  * Lets a screen draw a plain text field its own way (for example a message picker for an id field). Return
@@ -127,23 +136,15 @@ export function SchemaForm({
 
   /** Plain text box for ids (and for pickers when the server's choices are not known). */
   const idInput = (f: SchemaField, v: unknown) => (
-    <TextInput
+    <DraftInput
       key={f.key}
-      label={f.label}
-      hint={t('admin.schemaForm.idHint')}
-      value={f.multi ? textList(v) : typeof v === 'string' ? v : ''}
-      onChange={(e) =>
-        set(
-          f.key,
-          f.multi
-            ? e.target.value
-                .split(',')
-                .map((x) => x.trim())
-                .filter(Boolean)
-            : e.target.value.trim(),
-        )
-      }
-    />
+      value={v}
+      format={f.multi ? textList : textValue}
+      parse={(text): unknown => (f.multi ? splitList(text) : text.trim())}
+      onCommit={(next) => set(f.key, next)}
+    >
+      {(box) => <TextInput label={f.label} hint={t('admin.schemaForm.idHint')} {...box} />}
+    </DraftInput>
   );
 
   return (
@@ -282,26 +283,27 @@ export function SchemaForm({
               );
             }
             return (
-              <TextInput
+              <DraftInput
                 key={f.key}
-                label={f.label}
-                hint={
-                  hint
-                    ? `${hint} ${t('admin.schemaForm.commaHint')}`
-                    : t('admin.schemaForm.commaHint')
+                value={v}
+                format={textList}
+                parse={(text): unknown =>
+                  f.item?.type === 'int' ? splitInts(text) : splitList(text)
                 }
-                value={textList(v)}
-                onChange={(e) =>
-                  set(
-                    f.key,
-                    e.target.value
-                      .split(',')
-                      .map((x) => x.trim())
-                      .filter(Boolean)
-                      .map((x) => (f.item?.type === 'int' ? Number(x) : x)),
-                  )
-                }
-              />
+                onCommit={(next) => set(f.key, next)}
+              >
+                {(box) => (
+                  <TextInput
+                    label={f.label}
+                    hint={
+                      hint
+                        ? `${hint} ${t('admin.schemaForm.commaHint')}`
+                        : t('admin.schemaForm.commaHint')
+                    }
+                    {...box}
+                  />
+                )}
+              </DraftInput>
             );
           }
           case 'group':

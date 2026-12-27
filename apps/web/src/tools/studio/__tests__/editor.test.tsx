@@ -33,6 +33,16 @@ afterEach(() => {
 const label = (w: number, h: number) => `Image preview, ${w} by ${h} pixels`;
 
 describe('the image studio editor (UTL-IMG-001)', () => {
+  it('takes a size typed key by key', async () => {
+    render(<StudioEditor bitmap={createBitmap(100, 50, [20, 40, 60, 255])} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Resize' }));
+    const width = screen.getByLabelText('Width in pixels');
+    await userEvent.clear(width);
+    await userEvent.type(width, '800');
+    expect(width).toHaveValue(800);
+    expect(screen.getByLabelText('Height in pixels')).toHaveValue(400);
+  });
+
   it('resizes keeping the proportions, and undoes it', async () => {
     render(<StudioEditor bitmap={createBitmap(100, 50, [20, 40, 60, 255])} />);
     expect(screen.getByRole('img', { name: label(100, 50) })).toBeInTheDocument();

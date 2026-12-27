@@ -1,7 +1,7 @@
 // UTL-AUD-001: the audio trimmer and normalizer. Used as a drawer tool (pick a file, export WAV or Opus) and
 // embedded where an upload has limits (voice message, soundboard): then `limits` caps the length and the size and
 // `onUse` receives the finished file.
-import { Button } from '@sideroom/ui';
+import { Button, DraftInput } from '@sideroom/ui';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useT } from '../../i18n';
 import { decodeAudioFile, durationOf, peaks, type PcmSource } from './pcm';
@@ -86,6 +86,13 @@ function download(blob: Blob, name: string) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
+
+/** A fade length in seconds, or `undefined` while the box holds none (empty, or half a decimal). */
+const fadeSeconds = (text: string) => {
+  const n = Number(text);
+  return text.trim() === '' || !Number.isFinite(n) || n < 0 ? undefined : n;
+};
+const heldFade = (text: string) => Math.max(0, Number(text) || 0);
 
 export function AudioTool({ file: initial, limits, onUse, onCancel, hideCancel }: AudioToolProps) {
   const t = useT();
@@ -295,25 +302,27 @@ export function AudioTool({ file: initial, limits, onUse, onCancel, hideCancel }
           <div className="utl-aud-row">
             <label className="utl-aud-field">
               <span>{t('tools.audio.fadeIn')}</span>
-              <input
-                type="number"
-                min={0}
-                max={end - start}
-                step={0.1}
+              <DraftInput
                 value={fadeIn}
-                onChange={(e) => setFadeIn(Math.max(0, Number(e.target.value) || 0))}
-              />
+                format={String}
+                parse={fadeSeconds}
+                finish={heldFade}
+                onCommit={setFadeIn}
+              >
+                {(box) => <input type="number" min={0} max={end - start} step={0.1} {...box} />}
+              </DraftInput>
             </label>
             <label className="utl-aud-field">
               <span>{t('tools.audio.fadeOut')}</span>
-              <input
-                type="number"
-                min={0}
-                max={end - start}
-                step={0.1}
+              <DraftInput
                 value={fadeOut}
-                onChange={(e) => setFadeOut(Math.max(0, Number(e.target.value) || 0))}
-              />
+                format={String}
+                parse={fadeSeconds}
+                finish={heldFade}
+                onCommit={setFadeOut}
+              >
+                {(box) => <input type="number" min={0} max={end - start} step={0.1} {...box} />}
+              </DraftInput>
             </label>
           </div>
           <label className="utl-aud-check">

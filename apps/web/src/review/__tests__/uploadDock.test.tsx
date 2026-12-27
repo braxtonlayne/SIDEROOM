@@ -141,6 +141,10 @@ describe('folder import', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Two files share chapter number 1.');
     expect(screen.getByRole('button', { name: /Create 2 chapters/ })).toBeDisabled();
     // Number the unplaced file, title the first, leave the third out.
+    // Typed key by key: the decimal point stays.
+    await user.type(screen.getByLabelText('Chapter number of S/b.cbz'), '12.5');
+    expect(screen.getByLabelText('Chapter number of S/b.cbz')).toHaveValue('12.5');
+    await user.clear(screen.getByLabelText('Chapter number of S/b.cbz'));
     await user.type(screen.getByLabelText('Chapter number of S/b.cbz'), '2');
     await user.type(screen.getByLabelText('Title of S/a.cbz'), 'Start');
     await user.click(screen.getByLabelText('Include S/c.cbz'));
