@@ -834,6 +834,31 @@ async fn disable_item(
     Ok(prior)
 }
 
+/// Whether another notice still has this item's target disabled (moderation-admin-server-4). That notice then
+/// takes over what there is to put back: it found the item already unavailable, so only the first notice knows
+/// it was published or visible.
+async fn hand_to_other_notice(conn: &mut PgConnection, item: &ItemRow) -> ModResult<bool> {
+    let restore: serde_json::Map<String, Value> = item
+        .prior
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, v)| v.as_bool() == Some(true))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let others = sqlx::query(
+        "UPDATE takedown_items o SET prior = o.prior || $2 FROM takedown_items me \
+         WHERE me.id = $1 AND o.id <> me.id AND o.kind = me.kind AND o.target_id = me.target_id \
+           AND me.kind <> 'storage_object' AND o.state = 'disabled'",
+    )
+    .bind(item.id)
+    .bind(Value::Object(restore))
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    Ok(others > 0)
+}
+
 /// Put an item back the way it was and lift its holds. The blocks of the whole notice are lifted by the caller.
 async fn enable_item(
     conn: &mut PgConnection,
@@ -843,18 +868,21 @@ async fn enable_item(
     reason: &str,
 ) -> ModResult<()> {
     let id = item.target_id;
-    let was_published = item
-        .prior
-        .get("published")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let elsewhere = hand_to_other_notice(conn, item).await?;
+    let was_published = !elsewhere
+        && item
+            .prior
+            .get("published")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
     match item.kind {
         ItemKind::Message => {
-            if item
-                .prior
-                .get("was_visible")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
+            if !elsewhere
+                && item
+                    .prior
+                    .get("was_visible")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
             {
                 let channel: Option<i64> = sqlx::query_scalar(
                     "UPDATE messages SET visibility = 'visible', deleted_at = NULL, purge_after = NULL \
