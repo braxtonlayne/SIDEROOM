@@ -281,6 +281,18 @@ pub async fn create_channel(
     refuse_region(&body.rtc_region)?;
     input.video_quality_mode = body.video_quality_mode;
     input.forum = forum_patch(&body.forum, body.flags)?;
+    input.copy_from = body
+        .copy_from_channel_id
+        .as_deref()
+        .map(|s| id::<ChannelId>("copy_from_channel_id", s))
+        .transpose()?;
+    if input.copy_from.is_some() && room.is_some() {
+        return Err(invalid(
+            "copy_from_channel_id",
+            "BASE_TYPE_INVALID",
+            "A watch party room cannot be a copy.",
+        ));
+    }
     let mut overwrites = Vec::with_capacity(body.permission_overwrites.len());
     for (n, o) in body.permission_overwrites.iter().enumerate() {
         let raw = o.id.as_deref().ok_or_else(|| {

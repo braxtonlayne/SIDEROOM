@@ -1,6 +1,8 @@
 // REST wrappers used by the shell and sidebar modules (leave, DMs, friends, presence). Mutations use
 // retries: 0 so failures surface to the person instead of being replayed.
+import { withReauth } from '../../admin/reauth';
 import { apiFetch } from '../../api/client';
+import type { Channel } from '../../store/types';
 import { useIgnores } from './ignores';
 
 const send = <T>(path: string, method: string, json?: unknown) =>
@@ -122,3 +124,12 @@ export const reorderChannelsRequest = (
 ) => send<void>(`/guilds/${encodeURIComponent(guildId)}/channels`, 'PATCH', moves);
 export const deleteChannelRequest = (channelId: string) =>
   send<unknown>(`/channels/${encodeURIComponent(channelId)}`, 'DELETE');
+
+/** What a duplicate sends; the server takes type, permissions and settings from the source (D-1105). */
+export interface DuplicateChannelBody {
+  name: string;
+  copy_from_channel_id: string;
+  parent_id?: string;
+}
+export const duplicateChannelRequest = (guildId: string, body: DuplicateChannelBody) =>
+  withReauth(() => send<Channel>(`/guilds/${encodeURIComponent(guildId)}/channels`, 'POST', body));
