@@ -189,7 +189,7 @@ test.describe('Lounge gaps', () => {
     await page.getByRole('button', { name: 'Open sticker picker' }).click();
     await expect(page.getByText('This server has no stickers yet.')).toBeVisible();
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: 'Open GIF picker' }).click();
-    await expect(page.getByText(/GIFs are not set up/)).toBeVisible();
+    // No working GIF provider (D-1055): the composer has no GIF button.
+    await expect(page.getByRole('button', { name: 'Open GIF picker' })).toHaveCount(0);
   });
 });

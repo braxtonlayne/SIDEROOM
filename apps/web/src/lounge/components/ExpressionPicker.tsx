@@ -5,7 +5,7 @@ import { stickerUrl } from '../msg/Sticker';
 import { useGuilds } from '../data';
 import { EmojiPicker, type GuildEmoji } from './EmojiPicker';
 import { useMyExpressions } from './myExpressions';
-import { GifPicker, type Gif } from './GifPicker';
+import { GifPicker, useGifsEnabled, type Gif } from './GifPicker';
 
 export type ExpressionTab = 'gifs' | 'stickers' | 'emoji';
 
@@ -256,8 +256,8 @@ export function StickerPicker({
 }
 
 /**
- * GIF, sticker and emoji tabs in one popover (LNG-EXP-010). The GIF tab needs the server's GIF provider
- * proxy (LNG-EXP-005), which does not exist yet, so it says so instead of showing an empty grid.
+ * GIF, sticker and emoji tabs in one popover (LNG-EXP-010). The GIF tab is only drawn when the
+ * server has a working GIF provider (D-1055).
  */
 export function ExpressionPicker({
   initial = 'emoji',
@@ -280,9 +280,13 @@ export function ExpressionPicker({
   externalStickers?: boolean;
 }) {
   const t = useT();
-  const [tab, setTab] = useState<ExpressionTab>(initial);
+  const gifsOn = useGifsEnabled();
+  const [picked, setTab] = useState<ExpressionTab>(initial);
+  const tab = picked === 'gifs' && !gifsOn ? 'emoji' : picked;
   const tabs: [ExpressionTab, string][] = [
-    ['gifs', t('lounge.expressionPicker.tabGifs')],
+    ...(gifsOn
+      ? [['gifs', t('lounge.expressionPicker.tabGifs')] satisfies [ExpressionTab, string]]
+      : []),
     ['stickers', t('lounge.expressionPicker.tabStickers')],
     ['emoji', t('lounge.expressionPicker.tabEmoji')],
   ];

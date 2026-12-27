@@ -1,0 +1,11 @@
+/* "Message #channel" stays on one line and ends in an ellipsis, in threads and on phones too. */
+.lng-composer-field > .lng-textarea:placeholder-shown {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.lng-composer-field > .lng-textarea::placeholder {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

@@ -1375,7 +1375,11 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> anyhow::Res
             .with_live_region(live_policy.gif.clone()),
         ))
     } else {
-        if !gif_cfg.provider.is_empty() {
+        if gif_cfg.provider.eq_ignore_ascii_case("tenor") {
+            tracing::warn!(
+                "GIF search is off: the Tenor API has been discontinued. Remove [gif] provider."
+            );
+        } else if !gif_cfg.provider.is_empty() {
             tracing::warn!(
                 "gif.provider is set but unsupported or missing gif.api_key; the GIF picker stays off"
             );
