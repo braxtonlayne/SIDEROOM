@@ -395,7 +395,11 @@ pub(super) async fn guild_owner(
 /// Manage Server does not open a channel its holder cannot view: mapping it, or turning an existing map
 /// around, would carry its messages out to Discord (P3ACCOUNT-2). A channel that is not this server's is left
 /// to the service, which refuses it.
-async fn require_channel_view(deps: &SettingsDeps, acc: &GuildAccess, channel: i64) -> ApiResult<()> {
+async fn require_channel_view(
+    deps: &SettingsDeps,
+    acc: &GuildAccess,
+    channel: i64,
+) -> ApiResult<()> {
     let Ok(raw) = u64::try_from(channel) else {
         return Ok(());
     };

@@ -491,7 +491,10 @@ async fn a_timed_out_member_is_read_only_for_suggestions() {
     assert!(!read_only(&access, user, T0));
     access.member.communication_disabled_until_ms = Some(T0 + 60_000);
     assert!(read_only(&access, user, T0));
-    assert!(!read_only(&access, user, T0 + 120_000), "the timeout ran out");
+    assert!(
+        !read_only(&access, user, T0 + 120_000),
+        "the timeout ran out"
+    );
     access.member.communication_disabled_until_ms = None;
     access.member.pending = true;
     assert!(read_only(&access, user, T0));

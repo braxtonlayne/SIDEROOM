@@ -89,10 +89,7 @@ async fn password_sign_ins_and_refusals_are_recorded_for_known_accounts_only() {
 async fn a_blocked_account_signing_in_is_recorded_as_refused() {
     let h = harness();
     h.add_account(1, "alice", "alice@x.test", AccountState::PlatformBanned);
-    assert_ne!(
-        password_login(&h, "alice", PW).await.status,
-        StatusCode::OK
-    );
+    assert_ne!(password_login(&h, "alice", PW).await.status, StatusCode::OK);
     assert_eq!(history_of(&h, 1, 1).await, vec![(at(HOME), false)]);
 }
 

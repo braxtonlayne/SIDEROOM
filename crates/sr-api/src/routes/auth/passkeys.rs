@@ -856,12 +856,7 @@ pub async fn login_finish(
         AccountState::Deleted => return Err(no_match()),
     }
     let (_, cookie) = svc
-        .start_session_mfa(
-            &state,
-            account.id,
-            super::common::user_agent(&headers),
-            &ip,
-        )
+        .start_session_mfa(&state, account.id, super::common::user_agent(&headers), &ip)
         .await?;
     let secure = state.settings().secure_cookies;
     Ok((

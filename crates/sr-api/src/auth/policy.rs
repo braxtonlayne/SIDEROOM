@@ -395,7 +395,10 @@ mod restriction_tests {
             &Method::DELETE,
             "/users/@me/scheduled-messages/{id}"
         ));
-        assert!(!posting_route(&Method::GET, "/guilds/{guild_id}/suggestions"));
+        assert!(!posting_route(
+            &Method::GET,
+            "/guilds/{guild_id}/suggestions"
+        ));
         assert!(!posting_route(&Method::POST, "/guilds/{guild_id}/tickets"));
         assert!(!posting_route(&Method::POST, "/moderation/appeals"));
         assert!(!posting_route(

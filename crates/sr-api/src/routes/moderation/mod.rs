@@ -28,7 +28,9 @@ use crate::{
     auth::UserOnly,
     error::{ApiResult, HttpError},
     openapi::ErrorBody,
-    routes::{Ext, MaybeExt, admin::StaffCtx, messages::MessagesDeps, settings::deps::SettingsDeps},
+    routes::{
+        Ext, MaybeExt, admin::StaffCtx, messages::MessagesDeps, settings::deps::SettingsDeps,
+    },
     state::AppState,
 };
 use axum::{
@@ -201,10 +203,12 @@ impl Actor {
         let Some(messages) = &self.messages else {
             return Ok(true);
         };
-        Ok(match messages.access(UserId::new(u), ChannelId::new(c)).await {
-            Ok(a) => a.require(Permissions::READ_MESSAGE_HISTORY).is_err(),
-            Err(_) => true,
-        })
+        Ok(
+            match messages.access(UserId::new(u), ChannelId::new(c)).await {
+                Ok(a) => a.require(Permissions::READ_MESSAGE_HISTORY).is_err(),
+                Err(_) => true,
+            },
+        )
     }
 
     /// [`Self::who_for`] for a route that works the case: a moderator who cannot see its channel may only read

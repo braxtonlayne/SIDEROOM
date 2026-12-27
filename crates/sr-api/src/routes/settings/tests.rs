@@ -2082,9 +2082,13 @@ async fn events_in_a_hidden_voice_channel_are_not_listed_got_or_rsvpable() {
         }
     }
     assert_eq!(
-        e.patch(&format!("{path}/{vid}"), "bob", json!({"name": "Taken over"}))
-            .await
-            .0,
+        e.patch(
+            &format!("{path}/{vid}"),
+            "bob",
+            json!({"name": "Taken over"})
+        )
+        .await
+        .0,
         StatusCode::NOT_FOUND
     );
     assert_eq!(

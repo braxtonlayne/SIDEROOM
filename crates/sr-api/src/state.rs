@@ -246,7 +246,10 @@ mod origin_tests {
         for (written, sent) in [
             ("https://Chat.Example.ORG", "https://chat.example.org"),
             ("HTTPS://chat.example.org:443/", "https://chat.example.org"),
-            ("https://chat.example.org:8443", "https://chat.example.org:8443"),
+            (
+                "https://chat.example.org:8443",
+                "https://chat.example.org:8443",
+            ),
             ("http://localhost:8080/", "http://localhost:8080"),
             ("http://[::1]:8080", "http://[::1]:8080"),
         ] {

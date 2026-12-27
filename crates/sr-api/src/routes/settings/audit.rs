@@ -224,8 +224,14 @@ mod tests {
 
 /// Whether the entry names a moderation case (a case outcome, or an action taken from one).
 fn names_a_case(entry: &AuditEntry) -> bool {
-    entry.options.as_ref().is_some_and(|o| o.get("case_id").is_some())
-        || entry.reason.as_deref().is_some_and(|r| r.starts_with("case:"))
+    entry
+        .options
+        .as_ref()
+        .is_some_and(|o| o.get("case_id").is_some())
+        || entry
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.starts_with("case:"))
 }
 
 /// An audit observer that announces each stored entry on the bus as

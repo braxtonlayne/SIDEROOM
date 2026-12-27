@@ -595,7 +595,12 @@ impl AuthStore for MemoryAuthStore {
                 req.expires_at,
                 req.new_email,
             ),
-            (undo_purpose, req.undo_hash, req.undo_expires_at, req.old_email),
+            (
+                undo_purpose,
+                req.undo_hash,
+                req.undo_expires_at,
+                req.old_email,
+            ),
         ] {
             g.tokens.push(MemToken {
                 user_id: req.user_id,
@@ -679,82 +684,83 @@ impl AuthStore for MemoryAuthStore {
     }
 
     async fn email_revert(&self, hash: &TokenHash, now: i64) -> StoreResult<Option<EmailRevert>> {
-        let (account_id, locale, outcome, sign_out) = {
-            let mut g = self.lock();
-            let revert = EmailTokenPurpose::RevertEmailChange;
-            // Position in the list is the issue order.
-            let Some(at) = g.tokens.iter().position(|t| {
-                t.purpose == revert && t.hash.ct_eq(hash) && !t.consumed && t.expires_at > now
-            }) else {
-                return Ok(None);
-            };
-            let (account_id, made) = (g.tokens[at].user_id, g.tokens[at].made);
-            let Some(old) = g.tokens[at].email.clone() else {
-                return Ok(None);
-            };
-            let Some(account) = g.accounts.get(&account_id).filter(|a| {
-                matches!(a.state, AccountState::Active | AccountState::Deactivated)
-            }) else {
-                return Ok(None);
-            };
-            let (current, locale) = (account.email.clone(), account.locale.clone());
-            for (i, t) in g.tokens.iter_mut().enumerate() {
-                if i >= at && t.user_id == account_id && t.purpose == revert {
-                    t.consumed = true;
-                }
-            }
-            let before = g.tokens.len();
-            g.tokens.retain(|t| {
-                !(t.user_id == account_id
-                    && t.purpose == EmailTokenPurpose::ChangeEmail
-                    && !t.consumed)
-            });
-            let pending = g.tokens.len() != before;
-            let unchanged = current.eq_ignore_ascii_case(&old);
-            let (outcome, sign_out) = if unchanged && pending {
-                (EmailRevertOutcome::Cancelled, false)
-            } else if unchanged {
-                (EmailRevertOutcome::SignedOut, true)
-            } else {
-                let taken = g
-                    .accounts
-                    .values()
-                    .any(|a| a.id != account_id && a.email.eq_ignore_ascii_case(&old));
-                let Some(a) = g.accounts.get_mut(&account_id) else {
-                    return Err(StoreError("account missing".into()));
+        let (account_id, locale, outcome, sign_out) =
+            {
+                let mut g = self.lock();
+                let revert = EmailTokenPurpose::RevertEmailChange;
+                // Position in the list is the issue order.
+                let Some(at) = g.tokens.iter().position(|t| {
+                    t.purpose == revert && t.hash.ct_eq(hash) && !t.consumed && t.expires_at > now
+                }) else {
+                    return Ok(None);
                 };
-                a.password_hash = "!".to_owned();
-                if taken {
-                    a.email = held_address(account_id);
-                } else {
-                    a.email.clone_from(&old);
-                }
-                a.email_verified = !taken;
-                g.remove_sign_in_methods(account_id, made);
-                for t in &mut g.tokens {
-                    if t.user_id == account_id
-                        && matches!(
-                            t.purpose,
-                            EmailTokenPurpose::ResetPassword
-                                | EmailTokenPurpose::LoginLink
-                                | EmailTokenPurpose::VerifyEmail
-                        )
-                    {
+                let (account_id, made) = (g.tokens[at].user_id, g.tokens[at].made);
+                let Some(old) = g.tokens[at].email.clone() else {
+                    return Ok(None);
+                };
+                let Some(account) = g.accounts.get(&account_id).filter(|a| {
+                    matches!(a.state, AccountState::Active | AccountState::Deactivated)
+                }) else {
+                    return Ok(None);
+                };
+                let (current, locale) = (account.email.clone(), account.locale.clone());
+                for (i, t) in g.tokens.iter_mut().enumerate() {
+                    if i >= at && t.user_id == account_id && t.purpose == revert {
                         t.consumed = true;
                     }
                 }
-                if taken {
-                    (EmailRevertOutcome::AddressTaken, true)
+                let before = g.tokens.len();
+                g.tokens.retain(|t| {
+                    !(t.user_id == account_id
+                        && t.purpose == EmailTokenPurpose::ChangeEmail
+                        && !t.consumed)
+                });
+                let pending = g.tokens.len() != before;
+                let unchanged = current.eq_ignore_ascii_case(&old);
+                let (outcome, sign_out) = if unchanged && pending {
+                    (EmailRevertOutcome::Cancelled, false)
+                } else if unchanged {
+                    (EmailRevertOutcome::SignedOut, true)
                 } else {
-                    let outcome = EmailRevertOutcome::Restored {
-                        removed: current,
-                        restored: old,
+                    let taken = g
+                        .accounts
+                        .values()
+                        .any(|a| a.id != account_id && a.email.eq_ignore_ascii_case(&old));
+                    let Some(a) = g.accounts.get_mut(&account_id) else {
+                        return Err(StoreError("account missing".into()));
                     };
-                    (outcome, true)
-                }
+                    a.password_hash = "!".to_owned();
+                    if taken {
+                        a.email = held_address(account_id);
+                    } else {
+                        a.email.clone_from(&old);
+                    }
+                    a.email_verified = !taken;
+                    g.remove_sign_in_methods(account_id, made);
+                    for t in &mut g.tokens {
+                        if t.user_id == account_id
+                            && matches!(
+                                t.purpose,
+                                EmailTokenPurpose::ResetPassword
+                                    | EmailTokenPurpose::LoginLink
+                                    | EmailTokenPurpose::VerifyEmail
+                            )
+                        {
+                            t.consumed = true;
+                        }
+                    }
+                    if taken {
+                        (EmailRevertOutcome::AddressTaken, true)
+                    } else {
+                        let outcome = EmailRevertOutcome::Restored {
+                            removed: current,
+                            restored: old,
+                        };
+                        (outcome, true)
+                    }
+                };
+                (account_id, locale, outcome, sign_out)
             };
-            (account_id, locale, outcome, sign_out)
-        };
         if sign_out {
             self.revoke_sessions_except(account_id, None).await?;
             self.trusted_devices_revoke_all(account_id).await?;

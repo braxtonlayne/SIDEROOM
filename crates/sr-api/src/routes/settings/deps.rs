@@ -435,7 +435,10 @@ mod thread_access_tests {
             (ChannelType::PrivateThread, general),
             (ChannelType::PublicThread, hidden),
             // The parent is gone.
-            (ChannelType::PublicThread, ChannelId::new(ids.generate().get())),
+            (
+                ChannelType::PublicThread,
+                ChannelId::new(ids.generate().get()),
+            ),
         ] {
             let id = ChannelId::new(ids.generate().get());
             let mut t = Channel::new(id, Some(guild), kind);
