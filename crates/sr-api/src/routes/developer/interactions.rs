@@ -45,9 +45,13 @@ use sr_chat::{
     message_rules::EditMessageInput,
     repo::MessageRepository,
 };
-use sr_core::{ApiError, ChannelId, ErrorCode, GuildId, MessageId, UserId};
+use sr_core::{ApiError, ChannelId, ErrorCode, GuildId, MessageId, Permissions, UserId};
 use sr_events::DomainEvent;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 fn uid(i: i64) -> UserId {
     UserId::new(i as u64)
@@ -69,11 +73,99 @@ fn forbidden(m: &str) -> MsgError {
     ))
 }
 
-/// Does any component (at any depth) of `msg` carry this `custom_id`?
-fn has_custom_id(components: &[Component], id: &str) -> bool {
-    components
-        .iter()
-        .any(|c| c.custom_id.as_deref() == Some(id) || has_custom_id(&c.components, id))
+/// The component of `components` (at any depth) that carries this `custom_id`.
+fn find_component<'a>(components: &'a [Component], id: &str) -> Option<&'a Component> {
+    components.iter().find_map(|c| {
+        if c.custom_id.as_deref() == Some(id) {
+            Some(c)
+        } else {
+            find_component(&c.components, id)
+        }
+    })
+}
+
+async fn is_member(deps: &DevDeps, guild: GuildId, user: u64) -> MsgResult<bool> {
+    deps.chat()
+        .get_member(guild, UserId::new(user))
+        .await
+        .map(|m| m.is_some())
+        .map_err(super::re)
+}
+
+/// The values a press of `component` carries, checked against what the menu offered: none for a button, one for
+/// a select menu (the only kind of menu a posted message keeps here).
+async fn component_values(
+    deps: &DevDeps,
+    acc: &super::GuildAccess,
+    user: i64,
+    component: &Component,
+    submitted: Option<&Value>,
+) -> MsgResult<Option<Value>> {
+    let bad = || {
+        invalid(
+            "data.values",
+            "BASE_TYPE_CHOICES",
+            "That is not a choice of this menu.",
+        )
+    };
+    let values: &[Value] = match submitted {
+        None => &[],
+        Some(v) => v.as_array().ok_or_else(bad)?,
+    };
+    if component.kind == 2 {
+        return if values.is_empty() {
+            Ok(None)
+        } else {
+            Err(bad())
+        };
+    }
+    let [value] = values else {
+        return Err(bad());
+    };
+    let chosen = value.as_str().ok_or_else(bad)?;
+    let guild = acc.guild.id;
+    let snowflake = chosen.parse::<u64>().ok().filter(|v| *v > 0);
+    let is_role = |v: u64| v != guild.get() && acc.roles.iter().any(|r| r.id.get() == v);
+    let offered = match (component.kind, snowflake) {
+        (3, _) => component.options.iter().any(|o| o.value == chosen),
+        (5, Some(v)) => is_member(deps, guild, v).await?,
+        (6, Some(v)) => is_role(v),
+        (7, Some(v)) => is_role(v) || is_member(deps, guild, v).await?,
+        (8, Some(v)) => deps
+            .channel_access(user, i64::try_from(v).unwrap_or(0))
+            .await?
+            .is_some_and(|(a, _, _)| a.guild.id == guild),
+        _ => false,
+    };
+    if !offered {
+        return Err(bad());
+    }
+    Ok(Some(json!([chosen])))
+}
+
+/// How long a modal a bot opened can still be submitted.
+const MODAL_LIFETIME_MS: i64 = 60 * 60 * 1000;
+
+/// (application, user, channel, the modal's `custom_id`).
+type ModalKey = (i64, i64, i64, String);
+
+/// The modals bots have opened and nobody has submitted yet, with their expiry. A submit is accepted only for
+/// one of these, and uses it up: otherwise anybody who can see a channel could send a bot the form that only an
+/// admin command opens (PB-4). Held in memory, so a restart forgets them and the member opens the modal again.
+#[derive(Default)]
+pub(super) struct OpenModals(Mutex<HashMap<ModalKey, i64>>);
+
+impl OpenModals {
+    fn open(&self, key: ModalKey, now_ms: i64) {
+        let mut open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        open.retain(|_, until| *until > now_ms);
+        open.insert(key, now_ms.saturating_add(MODAL_LIFETIME_MS));
+    }
+
+    fn take(&self, key: &ModalKey, now_ms: i64) -> bool {
+        let mut open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        open.remove(key).is_some_and(|until| until > now_ms)
+    }
 }
 
 // ---------------------------------------------------------------- creating
@@ -162,6 +254,15 @@ pub async fn create(
         permissions: perms,
     };
 
+    // A timed-out member reads and nothing else: no button, menu or form reaches a bot (P2PA-7). Commands are
+    // already refused by the permissions the timeout strips.
+    if matches!(kind, itype::MESSAGE_COMPONENT | itype::MODAL_SUBMIT)
+        && acc.member.is_timed_out(deps.now_ms())
+        && !acc.perms.contains(Permissions::ADMINISTRATOR)
+    {
+        return Err(MsgError::Api(ApiError::new(ErrorCode::MissingPermissions)));
+    }
+
     let mut data = json!({});
     let mut command_id = None;
     let mut source_message = None;
@@ -241,43 +342,27 @@ pub async fn create(
                 .get("custom_id")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if custom_id.is_empty()
-                || custom_id.chars().count() > 100
-                || !has_custom_id(&msg.components, custom_id)
-            {
+            let component = (!custom_id.is_empty() && custom_id.chars().count() <= 100)
+                .then(|| find_component(&msg.components, custom_id))
+                .flatten()
+                .filter(|c| matches!(c.kind, 2 | 3 | 5..=8))
+                .ok_or_else(|| {
+                    invalid("data.custom_id", "BASE_TYPE_CHOICES", "Unknown component.")
+                })?;
+            if component.disabled == Some(true) {
                 return Err(invalid(
                     "data.custom_id",
                     "BASE_TYPE_CHOICES",
-                    "Unknown component.",
+                    "That component is disabled.",
                 ));
             }
-            let component_type = body
-                .data
-                .get("component_type")
-                .and_then(Value::as_i64)
-                .unwrap_or(2);
-            if !(2..=8).contains(&component_type) {
-                return Err(invalid(
-                    "data.component_type",
-                    "BASE_TYPE_CHOICES",
-                    "Not a component type.",
-                ));
-            }
-            data = json!({"custom_id": custom_id, "component_type": component_type});
-            if let Some(vals) = body.data.get("values") {
-                let ok = vals.as_array().is_some_and(|a| {
-                    a.len() <= 25
-                        && a.iter()
-                            .all(|v| v.as_str().is_some_and(|s| s.chars().count() <= 100))
-                });
-                if !ok {
-                    return Err(invalid(
-                        "data.values",
-                        "BASE_TYPE_MAX_LENGTH",
-                        "At most 25 values of 100 characters.",
-                    ));
-                }
-                data["values"] = vals.clone();
+            // The type is the posted component's, whatever the client says it pressed.
+            data = json!({"custom_id": custom_id, "component_type": component.kind});
+            let submitted = body.data.get("values");
+            if let Some(values) =
+                component_values(&deps, &acc, p.user_id, component, submitted).await?
+            {
+                data["values"] = values;
             }
             source_message = Some(mid);
             message_obj = Some(
@@ -322,6 +407,14 @@ pub async fn create(
                     "data.components",
                     "BASE_TYPE_BAD_LENGTH",
                     "Invalid modal submission.",
+                ));
+            }
+            let key = (app_id, p.user_id, channel_id, custom_id.to_owned());
+            if !deps.modals.take(&key, deps.now_ms()) {
+                return Err(invalid(
+                    "data.custom_id",
+                    "BASE_TYPE_CHOICES",
+                    "This form is no longer open. Open it again.",
                 ));
             }
             data = json!({"custom_id": custom_id, "components": body.data["components"]});
@@ -910,6 +1003,15 @@ pub(super) async fn apply_callback(
                 .acknowledge(&row, "responded", ty, false)
                 .await
                 .map_err(app_err)?;
+            if let Some(custom_id) = modal.get("custom_id").and_then(Value::as_str) {
+                let key = (
+                    row.application_id,
+                    row.user_id,
+                    row.channel_id,
+                    custom_id.to_owned(),
+                );
+                deps.modals.open(key, deps.now_ms());
+            }
             let mut payload = json!({
                 "id": row.id.to_string(),
                 "nonce": row.nonce,

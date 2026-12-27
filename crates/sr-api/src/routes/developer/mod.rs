@@ -165,6 +165,7 @@ pub struct DevDeps {
     ack_window: std::time::Duration,
     endpoint: Option<Arc<dyn EndpointClient>>,
     system_dm: std::sync::OnceLock<Arc<dyn SystemDm>>,
+    modals: interactions::OpenModals,
 }
 
 impl DevDeps {
@@ -188,6 +189,7 @@ impl DevDeps {
             ack_window: std::time::Duration::from_millis(3_100),
             endpoint: None,
             system_dm: std::sync::OnceLock::new(),
+            modals: interactions::OpenModals::default(),
         }
     }
 

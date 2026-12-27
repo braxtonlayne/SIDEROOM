@@ -1509,6 +1509,108 @@ async fn modals_autocomplete_and_components() {
     assert_eq!((s, code_of(&v)), (StatusCode::BAD_REQUEST, 50035), "{v}");
 }
 
+/// PB-4, PB-7 and P2PA-7: a form nobody opened, a disabled button, a choice the menu never offered and a press by
+/// a timed-out member are all refused.
+#[tokio::test]
+async fn interactions_take_only_what_the_bot_offered() {
+    let f = fx().await;
+    let submit = |custom: &str| {
+        json!({"type": 5, "application_id": f.app, "channel_id": f.e.ch.to_string(),
+               "data": {"custom_id": custom, "components": [{"type": 1, "components": [
+                   {"type": 4, "custom_id": "name", "value": "Bob"}]}]}})
+    };
+    let (s, v) =
+        f.e.post(Who::Session(BOB), "/interactions", submit("m1"))
+            .await;
+    assert_eq!((s, code_of(&v)), (StatusCode::BAD_REQUEST, 50035), "{v}");
+
+    // Opened for BOB: nobody else's, and only once.
+    let (id, token) = start(&f, BOB).await;
+    let modal = json!({"custom_id": "m1", "title": "Tell me", "components": [{"type": 1, "components": [
+        {"type": 4, "custom_id": "name", "style": 1, "label": "Name"}]}]});
+    assert_eq!(
+        f.callback(&id, &token, json!({"type": 9, "data": modal}))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let (s, _) =
+        f.e.post(Who::Session(OWNER), "/interactions", submit("m1"))
+            .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) =
+        f.e.post(Who::Session(BOB), "/interactions", submit("m1"))
+            .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let (s, _) =
+        f.e.post(Who::Session(BOB), "/interactions", submit("m1"))
+            .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    let (s, v) =
+        f.e.post(
+            Who::Bot(&f.token),
+            &format!("/channels/{}/messages", f.e.ch),
+            json!({"content": "Pick", "components": [
+                {"type": 1, "components": [
+                    {"type": 2, "style": 1, "label": "Claimed", "custom_id": "claim", "disabled": true},
+                    {"type": 2, "style": 1, "label": "Go", "custom_id": "go"}]},
+                {"type": 1, "components": [
+                    {"type": 3, "custom_id": "color", "options": [{"label": "Red", "value": "red"}]}]}]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let mid = v["id"].as_str().unwrap().to_owned();
+    let press = |custom: &str, values: Value| {
+        let mut data = json!({"custom_id": custom, "component_type": 2});
+        if !values.is_null() {
+            data["values"] = values;
+        }
+        json!({"type": 3, "application_id": f.app, "channel_id": f.e.ch.to_string(), "message_id": mid,
+               "data": data})
+    };
+    for body in [
+        press("claim", Value::Null),
+        press("go", json!(["x"])),
+        press("color", Value::Null),
+        press("color", json!(["blue"])),
+        press("color", json!(["red", "red"])),
+    ] {
+        let (s, v) =
+            f.e.post(Who::Session(BOB), "/interactions", body.clone())
+                .await;
+        assert_eq!(
+            (s, code_of(&v)),
+            (StatusCode::BAD_REQUEST, 50035),
+            "{body}: {v}"
+        );
+    }
+    let mut bot_events = f.e.user_events(f.bot.parse().unwrap());
+    let (s, v) =
+        f.e.post(
+            Who::Session(BOB),
+            "/interactions",
+            press("color", json!(["red"])),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let ev = next_named(&mut bot_events, "INTERACTION_CREATE").await;
+    assert_eq!(
+        ev["data"]["component_type"], 3,
+        "the posted component's type"
+    );
+
+    for m in &mut f.e.backend.data().members {
+        if m.user_id.get() == BOB as u64 {
+            m.communication_disabled_until_ms = Some(i64::MAX);
+        }
+    }
+    let (s, v) =
+        f.e.post(Who::Session(BOB), "/interactions", press("go", Value::Null))
+            .await;
+    assert_eq!((s, code_of(&v)), (StatusCode::FORBIDDEN, 50013), "{v}");
+}
+
 #[tokio::test]
 async fn responses_with_secrets_are_not_cacheable() {
     let e = env().await;
