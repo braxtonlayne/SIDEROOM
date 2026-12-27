@@ -54,6 +54,12 @@ export function spreadIndexOf(spreads: readonly Spread[], index: number): number
   return at < 0 ? 0 : at;
 }
 
+/** The last page on screen when page `index` is shown: in double-page mode, the second page of its spread. */
+export function lastShownPage(spreads: readonly Spread[], index: number): number {
+  const s = spreads[spreadIndexOf(spreads, index)];
+  return s?.[s.length - 1] ?? index;
+}
+
 /**
  * Where an arrow key goes. In RTL the right arrow goes back, in LTR the left arrow does; the returned value
  * is the step in reading order (+1 forward, -1 back).
