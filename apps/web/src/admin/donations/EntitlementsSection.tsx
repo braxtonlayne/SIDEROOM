@@ -19,6 +19,8 @@ function describe(g: api.Grant): string {
   return t('admin.entitlements.serverPool', { amount: usd(g.usd_cents ?? 0) });
 }
 
+const expired = (g: api.Grant) => g.ends_at_ms !== null && g.ends_at_ms <= Date.now();
+
 export function EntitlementsSection() {
   const t = useT();
   const [kind, setKind] = useState<'' | 'patron' | 'server_pool'>('');
@@ -109,10 +111,12 @@ export function EntitlementsSection() {
               <div className="ss-grow">
                 <div className="ss-name">
                   {describe(g)}{' '}
-                  <Badge variant={g.revoked_at_ms ? 'neutral' : 'success'}>
+                  <Badge variant={g.revoked_at_ms || expired(g) ? 'neutral' : 'success'}>
                     {g.revoked_at_ms
                       ? t('admin.entitlements.revoked')
-                      : t('admin.entitlements.active')}
+                      : expired(g)
+                        ? t('admin.entitlements.expired')
+                        : t('admin.entitlements.active')}
                   </Badge>{' '}
                   <Badge variant="neutral">{g.source}</Badge>
                 </div>

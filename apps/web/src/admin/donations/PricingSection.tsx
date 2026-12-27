@@ -29,6 +29,11 @@ const FIELDS: { key: NumKey; label: MessageKey; hint?: MessageKey }[] = [
     hint: 'admin.donations.pricing.fieldConfirmationsHint',
   },
   { key: 'finality_confirmations', label: 'admin.donations.pricing.fieldFinality' },
+  {
+    key: 'max_unpaid_invoices_per_30_days',
+    label: 'admin.donations.pricing.fieldUnpaidCap',
+    hint: 'admin.donations.pricing.fieldUnpaidCapHint',
+  },
   { key: 'invoice_expiry_minutes', label: 'admin.donations.pricing.fieldExpiry' },
   {
     key: 'tolerance_bps',
@@ -61,11 +66,19 @@ const PERK_FIELDS: {
   { key: 'downloads_per_day', label: 'admin.donations.pricing.perkDownloads' },
 ];
 
-function ConfigForm({ cfg, onSaved }: { cfg: api.AdminConfig; onSaved: () => void }) {
+// `saved` lives in the parent: the reload after a save remounts this form.
+function ConfigForm({
+  cfg,
+  saved,
+  onSaved,
+}: {
+  cfg: api.AdminConfig;
+  saved: boolean;
+  onSaved: () => void;
+}) {
   const t = useT();
   const [draft, setDraft] = useState<api.AdminConfig>(cfg);
   const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
 
   const changes = useMemo(() => {
     const out: Record<string, unknown> = {};
@@ -183,9 +196,9 @@ function ConfigForm({ cfg, onSaved }: { cfg: api.AdminConfig; onSaved: () => voi
         </table>
       </TableRegion>
       <p className="ss-meta">{t('admin.donations.pricing.perksNote')}</p>
-      {notice && (
+      {saved && (
         <Notice variant="success" role="status">
-          {notice}
+          {t('admin.donations.pricing.saved')}
         </Notice>
       )}
       <div className="adm-actions">
@@ -207,7 +220,6 @@ function ConfigForm({ cfg, onSaved }: { cfg: api.AdminConfig; onSaved: () => voi
         onConfirm={async (reason) => {
           await api.patchConfig(changes as Partial<api.AdminConfig>, reason);
           setSaving(false);
-          setNotice(t('admin.donations.pricing.saved'));
           onSaved();
         }}
       />
@@ -394,6 +406,7 @@ function Moderation() {
 export function PricingSection() {
   const t = useT();
   const res = useResource('don-config', api.getConfig);
+  const [saved, setSaved] = useState(false);
   return (
     <>
       <SectionHeader
@@ -403,7 +416,15 @@ export function PricingSection() {
       <Async res={res} label={t('admin.donations.pricing.loading')}>
         {(cfg) => (
           <>
-            <ConfigForm key={JSON.stringify(cfg)} cfg={cfg} onSaved={() => void res.reload()} />
+            <ConfigForm
+              key={JSON.stringify(cfg)}
+              cfg={cfg}
+              saved={saved}
+              onSaved={() => {
+                setSaved(true);
+                void res.reload();
+              }}
+            />
             <Calculator cfg={cfg} />
           </>
         )}

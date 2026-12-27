@@ -16,7 +16,73 @@ function ageText(t: ReturnType<typeof useT>, ms: number | null) {
   return t('admin.donations.overview.hoursAgo', { n: Math.round(s / 3600) });
 }
 
-function Health({ s }: { s: api.Status }) {
+function GapHolders({
+  wallet,
+  onSaved,
+}: {
+  wallet: NonNullable<api.Status['wallet']>;
+  onSaved: () => void;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const [limit, setLimit] = useState('');
+  const n = Number(limit);
+  const valid = /^\d+$/.test(limit.trim()) && n >= Math.max(1, wallet.gap_used) && n <= 1000;
+  return (
+    <>
+      {wallet.gap_holders.length > 0 && (
+        <>
+          <h3>{t('admin.donations.overview.gapHolders')}</h3>
+          <ul className="ss-list">
+            {wallet.gap_holders.map((h) => (
+              <li key={h.user_id} className="ss-row">
+                <span className="ss-grow">
+                  {h.user_id === '0'
+                    ? t('admin.donations.invoices.detached')
+                    : (h.user_name ?? h.user_id)}
+                </span>
+                <span>{t('admin.donations.overview.gapHolderCount', { count: h.count })}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      <div className="adm-actions">
+        <Button
+          variant="secondary"
+          onClick={() => {
+            setLimit(String(wallet.gap_limit));
+            setOpen(true);
+          }}
+        >
+          {t('admin.donations.overview.changeGapLimit')}
+        </Button>
+      </div>
+      <ReasonDialog
+        open={open}
+        title={t('admin.donations.overview.changeGapLimit')}
+        description={t('admin.donations.overview.changeGapLimitDescription')}
+        confirmLabel={t('admin.donations.overview.saveGapLimit')}
+        valid={valid}
+        onCancel={() => setOpen(false)}
+        onConfirm={async (reason) => {
+          await api.setGapLimit({ gap_limit: n, reason });
+          setOpen(false);
+          onSaved();
+        }}
+      >
+        <TextInput
+          label={t('admin.donations.overview.gapLimit')}
+          inputMode="numeric"
+          value={limit}
+          onChange={(e) => setLimit(e.target.value)}
+        />
+      </ReasonDialog>
+    </>
+  );
+}
+
+function Health({ s, onSaved }: { s: api.Status; onSaved: () => void }) {
   const t = useT();
   const w = s.watcher;
   const healthy = !!w.last_ok_ms && !w.last_error;
@@ -86,6 +152,7 @@ function Health({ s }: { s: api.Status }) {
       ) : (
         <p className="ss-meta">{t('admin.donations.overview.noWallet')}</p>
       )}
+      {s.wallet && <GapHolders wallet={s.wallet} onSaved={onSaved} />}
       <h3>{t('admin.donations.overview.invoices90')}</h3>
       <p className="ss-meta">
         {Object.entries(s.counts)
@@ -317,7 +384,7 @@ export function DonationsOverviewSection() {
       <Async res={res} label={t('admin.donations.overview.loadingDonations')}>
         {(s) => (
           <>
-            <Health s={s} />
+            <Health s={s} onSaved={() => void res.reload()} />
             <Rates s={s} />
           </>
         )}

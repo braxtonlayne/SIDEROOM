@@ -98,8 +98,6 @@ pub struct DonationConfig {
     /// Credited invoices stay watched until this many confirmations (reorg window).
     pub finality_confirmations: u32,
     pub invoice_expiry_minutes: u32,
-    /// The quote lock shown to the payer (the amount in sats never changes after creation).
-    pub rate_lock_minutes: u32,
     /// Accepted shortfall and excess, basis points of the invoiced sats.
     pub tolerance_bps: u32,
     /// A late payment to an expired invoice is still watched this long.
@@ -108,6 +106,9 @@ pub struct DonationConfig {
     pub min_donation_cents: u32,
     pub max_donation_cents: u32,
     pub max_open_invoices: u32,
+    /// Invoices one member may create that receive no payment in any 30 days (D-1068 of wave 116):
+    /// each one uses up an address for good.
+    pub max_unpaid_invoices_per_30_days: u32,
     /// Seconds between polls of an open invoice.
     pub poll_secs: u32,
     pub patron_price_cents: u32,
@@ -136,13 +137,13 @@ impl Default for DonationConfig {
             confirmations: 1,
             finality_confirmations: 6,
             invoice_expiry_minutes: 60,
-            rate_lock_minutes: 30,
             tolerance_bps: 100,
             late_watch_days: 30,
             min_invoice_sats: 1_000,
             min_donation_cents: 100,
             max_donation_cents: 1_000_000,
-            max_open_invoices: 10,
+            max_open_invoices: 3,
+            max_unpaid_invoices_per_30_days: 5,
             poll_secs: 30,
             patron_price_cents: 500,
             patron_max_months: 12,
@@ -187,7 +188,6 @@ impl DonationConfig {
             10,
             1440,
         )?;
-        within("rate_lock_minutes", self.rate_lock_minutes.into(), 5, 1440)?;
         within("tolerance_bps", self.tolerance_bps.into(), 0, 1000)?;
         within("late_watch_days", self.late_watch_days.into(), 1, 365)?;
         within("min_invoice_sats", self.min_invoice_sats, 546, 10_000_000)?;
@@ -207,6 +207,12 @@ impl DonationConfig {
             return Err("max_donation_cents cannot be below min_donation_cents".into());
         }
         within("max_open_invoices", self.max_open_invoices.into(), 1, 100)?;
+        within(
+            "max_unpaid_invoices_per_30_days",
+            self.max_unpaid_invoices_per_30_days.into(),
+            1,
+            20,
+        )?;
         within("poll_secs", self.poll_secs.into(), 5, 3600)?;
         within(
             "patron_price_cents",
@@ -360,6 +366,8 @@ mod tests {
         assert_eq!(c.invite_credit_price_cents, 2000);
         assert_eq!(c.grace_days, 3);
         assert_eq!(c.invoice_expiry_minutes, 60);
+        assert_eq!(c.max_open_invoices, 3);
+        assert_eq!(c.max_unpaid_invoices_per_30_days, 5);
         // JSON round trip, and a partial document falls back to defaults.
         let json = serde_json::to_string(&c).unwrap();
         assert_eq!(serde_json::from_str::<DonationConfig>(&json).unwrap(), c);
@@ -383,6 +391,14 @@ mod tests {
             },
             DonationConfig {
                 tolerance_bps: 5000,
+                ..d()
+            },
+            DonationConfig {
+                max_unpaid_invoices_per_30_days: 0,
+                ..d()
+            },
+            DonationConfig {
+                max_unpaid_invoices_per_30_days: 21,
                 ..d()
             },
             DonationConfig {

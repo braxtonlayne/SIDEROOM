@@ -213,6 +213,8 @@ pub struct GrantFilter {
     pub user_id: Option<i64>,
     pub guild_id: Option<i64>,
     pub active_only: bool,
+    /// The time `active_only` compares `ends_ms` with.
+    pub now_ms: i64,
     pub before_id: Option<i64>,
     pub limit: u32,
 }
@@ -242,19 +244,35 @@ pub trait PaymentRepo: Send + Sync {
         now_ms: i64,
     ) -> PayResult<Wallet>;
     async fn set_gap_limit(&self, wallet_id: i64, gap_limit: u32) -> PayResult<()>;
+    /// Every wallet ever saved, active or not.
+    async fn wallets(&self) -> PayResult<Vec<Wallet>>;
+    /// Makes a saved wallet the active one again, keeping its index counter. Its network label
+    /// becomes `network` unless another row already holds that pair.
+    async fn reactivate_wallet(
+        &self,
+        id: i64,
+        network: &str,
+        gap_limit: u32,
+    ) -> PayResult<Wallet>;
+    /// Who holds the unused addresses at the end of the allocated range: `(user, how many)`,
+    /// most first. User 0 is a detached invoice.
+    async fn gap_holders(&self, wallet_id: i64) -> PayResult<Vec<(i64, u32)>>;
     /// Consecutive unused addresses at the end of the allocated range (compare with `gap_limit`).
     async fn gap_used(&self, wallet_id: i64) -> PayResult<u32>;
     async fn config(&self) -> PayResult<DonationConfig>;
     async fn set_config(&self, cfg: &DonationConfig, by: i64, now_ms: i64) -> PayResult<()>;
 
     // ---- invoices ----
-    /// Reserves the next derivation index (refusing past the gap limit and `max_open` open
-    /// invoices of the user), derives the address with `derive`, stores the invoice.
+    /// Reserves the next derivation index (refusing past the gap limit, `max_open` open invoices
+    /// of the user, and `max_unpaid` invoices of the user without a payment in the 30 days before
+    /// `new.created_ms`), derives the address with `derive`, stores the invoice. All checks and the
+    /// allocation are one transaction. An underpaid invoice past its expiry is not open.
     async fn create_invoice(
         &self,
         wallet_id: i64,
         new: NewInvoice,
         max_open: u32,
+        max_unpaid: u32,
         derive: &(dyn Fn(u32) -> PayResult<String> + Send + Sync),
     ) -> PayResult<Invoice>;
     async fn invoice(&self, id: i64) -> PayResult<Option<Invoice>>;
@@ -285,6 +303,9 @@ pub trait PaymentRepo: Send + Sync {
         next_check_ms: i64,
         now_ms: i64,
     ) -> PayResult<SaveOutcome>;
+    /// Refuses `Dismiss` while a credit is active on a payment below `final_confirmations`, under
+    /// the same lock as the write.
+    #[allow(clippy::too_many_arguments)]
     async fn resolve(
         &self,
         invoice_id: i64,
@@ -292,6 +313,7 @@ pub trait PaymentRepo: Send + Sync {
         note: &str,
         by: i64,
         plan: &CreditPlan,
+        final_confirmations: u32,
         now_ms: i64,
     ) -> PayResult<SaveOutcome>;
     async fn cancel(&self, invoice_id: i64, user_id: i64, now_ms: i64) -> PayResult<Invoice>;

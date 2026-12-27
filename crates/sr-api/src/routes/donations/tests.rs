@@ -288,6 +288,11 @@ async fn every_route_needs_a_session_and_admin_routes_need_the_permission() {
             "/admin/donations/wallet/test",
             Some(json!({"descriptor": "x", "network": "signet"})),
         ),
+        (
+            Method::PUT,
+            "/admin/donations/wallet/gap-limit",
+            Some(json!({"gap_limit": 40, "reason": "r"})),
+        ),
         (Method::GET, "/admin/donations/config", None),
         (
             Method::PATCH,
@@ -475,8 +480,8 @@ async fn invoice_validation() {
         (s, inv["usd_cents"].as_i64()),
         (StatusCode::CREATED, Some(4000))
     );
-    // More than ten open invoices is refused.
-    for _ in 0..10 {
+    // More than three open invoices is refused.
+    for _ in 0..3 {
         let (s, _) = e
             .post(
                 BOB,
@@ -493,7 +498,47 @@ async fn invoice_validation() {
             json!({ "purpose": "donate", "usd_cents": 300 }),
         )
         .await;
-    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(s, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn one_member_cancelling_over_and_over_does_not_pause_donations() {
+    let e = env(true).await;
+    let donate = json!({ "purpose": "donate", "usd_cents": 300 });
+    let mut made = 0;
+    for _ in 0..25 {
+        let (s, inv) = e.post(BOB, "/donations/invoices", donate.clone()).await;
+        if s == StatusCode::CREATED {
+            made += 1;
+            let path = format!("/donations/invoices/{}/cancel", inv["id"].as_str().unwrap());
+            assert_eq!(e.post(BOB, &path, json!({})).await.0, StatusCode::OK);
+        } else {
+            assert_eq!(s, StatusCode::CONFLICT, "{inv}");
+            assert!(inv["message"].as_str().unwrap().contains("last 30 days"));
+        }
+    }
+    assert_eq!(made, 5);
+    let (s, inv) = e.post(ALICE, "/donations/invoices", donate).await;
+    assert_eq!(s, StatusCode::CREATED, "{inv}");
+
+    // Staff see who holds the unused addresses, and can raise the limit but not below them.
+    let (_, st) = e.get(MONEY, "/admin/donations/status").await;
+    assert_eq!(st["wallet"]["gap_used"], 6);
+    assert_eq!(st["wallet"]["gap_holders"][0]["user_name"], "Bob");
+    assert_eq!(st["wallet"]["gap_holders"][0]["count"], 5);
+    let set = |n: u32| {
+        e.call(
+            Some(MONEY),
+            Method::PUT,
+            "/admin/donations/wallet/gap-limit",
+            Some(json!({ "gap_limit": n, "reason": "busy week" })),
+        )
+    };
+    assert_eq!(set(5).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(set(1001).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(set(100).await.0, StatusCode::NO_CONTENT);
+    let (_, st) = e.get(MONEY, "/admin/donations/status").await;
+    assert_eq!(st["wallet"]["gap_limit"], 100);
 }
 
 #[tokio::test]
@@ -987,6 +1032,7 @@ async fn staff_wallet_config_invoices_resolution_and_grants() {
     );
     let (_, me) = e.get(ALICE, "/donations/me").await;
     assert_eq!(me["patron"]["active"], true);
+    assert_eq!(r["payable"], false);
 
     // Grants: list, grant, revoke.
     let (s, g) = e

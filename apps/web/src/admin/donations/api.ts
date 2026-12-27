@@ -34,6 +34,7 @@ export interface Status {
     next_index: number;
     gap_limit: number;
     gap_used: number;
+    gap_holders: { user_id: string; user_name: string | null; count: number }[];
   } | null;
   watcher: {
     last_run_ms: number | null;
@@ -66,18 +67,21 @@ export const setWallet = (b: {
     b,
   );
 
+export const setGapLimit = (b: { gap_limit: number; reason: string }) =>
+  send<void>('/admin/donations/wallet/gap-limit', 'PUT', b);
+
 export interface AdminConfig {
   enabled: boolean;
   confirmations: number;
   finality_confirmations: number;
   invoice_expiry_minutes: number;
-  rate_lock_minutes: number;
   tolerance_bps: number;
   late_watch_days: number;
   min_invoice_sats: number;
   min_donation_cents: number;
   max_donation_cents: number;
   max_open_invoices: number;
+  max_unpaid_invoices_per_30_days: number;
   poll_secs: number;
   patron_price_cents: number;
   patron_max_months: number;

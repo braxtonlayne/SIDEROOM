@@ -58,6 +58,11 @@ pub struct ReqwestGet {
     client: sr_net::SafeClient,
 }
 
+/// Confirmed transactions per page of Esplora's address history.
+const ESPLORA_PAGE: usize = 25;
+/// Pages read for one address before giving up (nothing is changed on the invoice then).
+const MAX_PAGES: usize = 40;
+
 /// Largest esplora or rate-source body read.
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
@@ -121,12 +126,12 @@ struct EsploraOut {
     value: u64,
 }
 
-/// Parses an Esplora `address/txs` response for `address`.
-pub fn parse_address_txs(json: &str, address: &str) -> PayResult<Vec<ChainTx>> {
-    let txs: Vec<EsploraTx> =
-        serde_json::from_str(json).map_err(|e| PayError::Chain(format!("bad response: {e}")))?;
-    Ok(txs
-        .into_iter()
+fn parse_page(json: &str) -> PayResult<Vec<EsploraTx>> {
+    serde_json::from_str(json).map_err(|e| PayError::Chain(format!("bad response: {e}")))
+}
+
+fn paying(txs: Vec<EsploraTx>, address: &str) -> Vec<ChainTx> {
+    txs.into_iter()
         .filter_map(|t| {
             let amount: u64 = t
                 .vout
@@ -144,7 +149,12 @@ pub fn parse_address_txs(json: &str, address: &str) -> PayResult<Vec<ChainTx>> {
                 },
             })
         })
-        .collect())
+        .collect()
+}
+
+/// Parses an Esplora `address/txs` response for `address`.
+pub fn parse_address_txs(json: &str, address: &str) -> PayResult<Vec<ChainTx>> {
+    Ok(paying(parse_page(json)?, address))
 }
 
 #[async_trait]
@@ -161,12 +171,38 @@ impl ChainSource for EsploraChain {
     }
 
     async fn address_txs(&self, address: &str) -> PayResult<Vec<ChainTx>> {
-        let body = self
-            .http
-            .get(&format!("{}/address/{address}/txs", self.base))
-            .await
-            .map_err(PayError::Chain)?;
-        parse_address_txs(&body, address)
+        let first = format!("{}/address/{address}/txs", self.base);
+        let mut url = first.clone();
+        let mut all: Vec<EsploraTx> = Vec::new();
+        for _ in 0..MAX_PAGES {
+            let body = self.http.get(&url).await.map_err(PayError::Chain)?;
+            let page = parse_page(&body)?;
+            // A full page of confirmed transactions may hide older ones: a payment that fell off
+            // the first page must not be read as dropped.
+            let confirmed = page.iter().filter(|t| t.status.confirmed).count();
+            let last = page
+                .iter()
+                .rev()
+                .find(|t| t.status.confirmed)
+                .map(|t| t.txid.clone());
+            for t in page {
+                if !all.iter().any(|a| a.txid == t.txid) {
+                    all.push(t);
+                }
+            }
+            match last {
+                Some(id) if confirmed >= ESPLORA_PAGE => {
+                    if !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err(PayError::Chain("bad transaction id".into()));
+                    }
+                    url = format!("{first}/chain/{id}");
+                }
+                _ => return Ok(paying(all, address)),
+            }
+        }
+        Err(PayError::Chain(
+            "the address has too many transactions to read".into(),
+        ))
     }
 }
 
@@ -337,6 +373,33 @@ mod tests {
             c.address_txs("bad").await,
             Err(PayError::Chain(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_full_page_of_newer_payments_is_followed_to_the_older_ones() {
+        let tx = |id: String, value: u64| {
+            format!(
+                r#"{{"txid":"{id}","status":{{"confirmed":true,"block_height":100}},"vout":[{{"scriptpubkey_address":"bc1qme","value":{value}}}]}}"#
+            )
+        };
+        let newer: Vec<String> = (0..ESPLORA_PAGE)
+            .map(|i| tx(format!("{i:04x}"), 1))
+            .collect();
+        let last = format!("{:04x}", ESPLORA_PAGE - 1);
+        let http = Arc::new(Scripted(Mutex::new(vec![
+            (
+                "/address/bc1qme/txs".into(),
+                Ok(format!("[{}]", newer.join(","))),
+            ),
+            (
+                format!("/address/bc1qme/txs/chain/{last}"),
+                Ok(format!("[{}]", tx("feed".into(), 5000))),
+            ),
+        ])));
+        let c = EsploraChain::new("https://esplora.example/api", http);
+        let txs = c.address_txs("bc1qme").await.unwrap();
+        assert_eq!(txs.len(), ESPLORA_PAGE + 1);
+        assert!(txs.iter().any(|t| t.txid == "feed" && t.amount_sats == 5000));
     }
 
     #[tokio::test]

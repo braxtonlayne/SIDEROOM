@@ -190,6 +190,7 @@ pub const PATH_WORDS: &[&str] = &[
     "fulfil",
     "fx",
     "games",
+    "gap-limit",
     "gateway",
     "gifs",
     "grants",
