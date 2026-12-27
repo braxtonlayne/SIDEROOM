@@ -33,14 +33,13 @@ export interface ConvertItem {
 type Row =
   | { state: 'waiting' }
   | { state: 'working'; progress: ConvertProgress }
-  | { state: 'done'; item: ConvertItem; skippedSubs: StreamInfo[] }
+  | { state: 'done'; item: ConvertItem; skippedSubs: StreamInfo[]; droppedAudio: StreamInfo[] }
   | { state: 'native' }
   | { state: 'failed'; message: string };
 
 const REASON_KEY: Record<string, string> = {
   'no-video': 'convert.reason.noVideo',
   'video-codec': 'convert.reason.videoCodec',
-  'audio-codec': 'convert.reason.audioCodec',
 };
 
 export function ConvertStep({
@@ -63,7 +62,8 @@ export function ConvertStep({
   /** `byos.client_convert_max_mib`; when unset, the shelves summary's `convert.max_mib`, else 2048. */
   maxMiB?: number;
   converter?: Converter;
-  /** Every file converted (the dialog uploads `items`; `native` files are the ones that needed nothing). */
+  /** The files that worked (the dialog uploads `items`; `native` needed nothing). A file in neither list failed and
+   *  must not be uploaded (D-1080). */
   onDone: (items: ConvertItem[], native: File[]) => void;
   /** The person chose to upload the files unchanged. */
   onAsIs: () => void;
@@ -75,6 +75,8 @@ export function ConvertStep({
   const [running, setRunning] = useState(false);
   const [finished, setFinished] = useState<{ items: ConvertItem[]; native: File[] } | null>(null);
   const abort = useRef<AbortController | null>(null);
+  // What has worked so far, by position in `files` (`null`: needed nothing). A retry keeps these.
+  const results = useRef(new Map<number, ConvertItem | null>());
   // The operator's converter policy, from the shelves summary, when the dialog did not pass one (P29-CNV-1).
   const [policy, setPolicy] = useState<ConvertPolicy | null>(null);
   const needPolicy = requiredProp === undefined || maxMiBProp === undefined;
@@ -100,14 +102,14 @@ export function ConvertStep({
       switch (e.code) {
         case 'TOO_LARGE':
           return t('convert.error.tooLarge', { limit: e.limitMiB ?? 0 });
-        case 'UNSUPPORTED':
-          return e.message.startsWith('Remux cannot')
-            ? t('convert.error.needsTranscode', {
-                reason: t(
-                  REASON_KEY[/\((.*)\)/.exec(e.message)?.[1] ?? ''] ?? 'convert.reason.videoCodec',
-                ),
-              })
-            : t('convert.error.unsupported');
+        case 'UNSUPPORTED': {
+          if (!e.message.startsWith('Remux cannot')) return t('convert.error.unsupported');
+          const reason = /\((.*)\)/.exec(e.message)?.[1] ?? '';
+          if (reason === 'audio-codec') return t('p1162m.convert.noAudio');
+          return t('convert.error.needsTranscode', {
+            reason: t(REASON_KEY[reason] ?? 'convert.reason.videoCodec'),
+          });
+        }
         case 'CANCELLED':
           return t('convert.error.cancelled');
         case 'NO_OUTPUT':
@@ -121,15 +123,15 @@ export function ConvertStep({
     return t('convert.error.engine', { detail: e instanceof Error ? e.message : String(e) });
   };
 
-  const run = async () => {
+  const run = async (retry = false) => {
     const conv = converter ?? getConverter();
     const ctl = new AbortController();
     abort.current = ctl;
     setRunning(true);
-    const items: ConvertItem[] = [];
-    const native: File[] = [];
-    let failed = false;
+    setFinished(null);
+    if (!retry) results.current.clear();
     for (let i = 0; i < files.length && !ctl.signal.aborted; i++) {
+      if (results.current.has(i)) continue;
       const file = files[i]!;
       const opts = {
         signal: ctl.signal,
@@ -154,22 +156,35 @@ export function ConvertStep({
               ? remuxRule
               : {
                   route: 'worker',
-                  reason: remuxRule.route === 'worker' ? remuxRule.reason : 'video-codec',
+                  reason: wcPlan.audioBlocked
+                    ? 'audio-codec'
+                    : remuxRule.route === 'worker'
+                      ? remuxRule.reason
+                      : 'video-codec',
                   estimateMin: wcPlan.estimateMinutes,
                 };
         if (decision.route === 'native') {
-          native.push(file);
+          results.current.set(i, null);
           setRow(i, { state: 'native' });
           continue;
         }
         let output: ConvertedFile;
         let skippedSubs: StreamInfo[] = [];
         let extracted: ConvertedSubtitle[] = [];
+        let droppedAudio: StreamInfo[] = [];
         if (decision.route === 'remux') {
           const r = await conv.remux(file, { ...opts, probe });
           output = r.output;
+          const left = new Set(
+            r.plan.dropped.filter((d) => d.reason === 'incompatible-audio').map((d) => d.index),
+          );
+          droppedAudio = probe.streams.filter((s) => left.has(s.index));
         } else if (decision.route === 'webcodecs' && wcPlan?.path === 'webcodecs') {
           output = await transcodeInTab(conv, file, probe, wcPlan, opts);
+          // The transcoder writes one audio track.
+          droppedAudio = probe.streams.filter(
+            (s) => s.kind === 'audio' && s.index !== wcPlan.audioStream,
+          );
         } else {
           // `ffmpeg-transcode` and `worker`: not something a remux can do; say so with the reason.
           throw new ConvertError(
@@ -188,20 +203,29 @@ export function ConvertStep({
           subtitles: extracted,
           route: decision.route,
         };
-        items.push(item);
-        setRow(i, { state: 'done', item, skippedSubs });
+        results.current.set(i, item);
+        setRow(i, { state: 'done', item, skippedSubs, droppedAudio });
       } catch (e) {
-        failed = true;
         setRow(i, { state: 'failed', message: failure(e) });
         if (e instanceof ConvertError && e.code === 'CANCELLED') break;
       }
     }
     abort.current = null;
     setRunning(false);
-    if (!ctl.signal.aborted && !failed) setFinished({ items, native });
+    const items: ConvertItem[] = [];
+    const native: File[] = [];
+    files.forEach((file, i) => {
+      const item = results.current.get(i);
+      if (item) items.push(item);
+      else if (item === null) native.push(file);
+    });
+    // One success is enough to go on (D-1080). A stopped retry keeps what had already worked.
+    if ((!ctl.signal.aborted || retry) && results.current.size > 0) setFinished({ items, native });
   };
 
   const stop = () => abort.current?.abort();
+  const ready = finished ? finished.items.length + finished.native.length : 0;
+  const failedCount = finished ? files.length - ready : 0;
   const stateText = (r: Row) =>
     t(
       r.state === 'waiting'
@@ -242,17 +266,47 @@ export function ConvertStep({
                   {t('convert.step.bitmapSubtitles', { count: r.skippedSubs.length })}
                 </span>
               )}
+              {r.state === 'done' &&
+                r.droppedAudio.map((a) => (
+                  <span key={a.index} className="us-muted">
+                    {t('p1162m.convert.audioDropped', {
+                      language: a.language ?? t('p1162m.convert.unknownLanguage'),
+                      codec: a.codec,
+                    })}
+                  </span>
+                ))}
             </li>
           );
         })}
       </ul>
       {finished ? (
         <>
-          <p role="status">{t('convert.step.done', { count: finished.items.length })}</p>
+          <p role="status">
+            {failedCount > 0
+              ? t('p1162m.convert.partial', { done: ready, failed: failedCount })
+              : t('convert.step.done', { count: finished.items.length })}
+          </p>
           <div className="us-actions">
             <Button onClick={() => onDone(finished.items, finished.native)}>
-              {t('convert.step.continue')}
+              {failedCount > 0
+                ? t('p1162m.convert.continue', { count: ready })
+                : t('convert.step.continue')}
             </Button>
+            {failedCount > 0 && (
+              <>
+                <Button variant="secondary" onClick={() => void run(true)}>
+                  {t('p1162m.convert.retry')}
+                </Button>
+                {!required && (
+                  <Button variant="ghost" onClick={onAsIs}>
+                    {t('convert.step.asIs')}
+                  </Button>
+                )}
+                <Button variant="ghost" onClick={onCancel}>
+                  {t('convert.step.cancel')}
+                </Button>
+              </>
+            )}
           </div>
         </>
       ) : (
