@@ -79,6 +79,14 @@ const NONE = 'Uploads cannot be processed until a transcode worker is connected.
 describe('asset waiting for its probe (D-1074)', () => {
   beforeEach(() => asStaff({ perms: ['STAFF_BASIC', 'REVIEW_MEDIA', 'PUBLISH_MEDIA'] }));
 
+  it('says uploads are off while Submissions is switched off (D-1107)', async () => {
+    probeAsset(true);
+    await showStatus();
+    expect(
+      screen.getByText('Uploads are off. Turn on Submissions in Admin > Features.'),
+    ).toBeInTheDocument();
+  });
+
   it('says so when no worker is connected', async () => {
     probeAsset(false);
     await showStatus();

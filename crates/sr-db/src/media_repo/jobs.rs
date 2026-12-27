@@ -5,13 +5,13 @@ use async_trait::async_trait;
 use serde_json::Value;
 use sqlx::{PgConnection, Row, postgres::PgRow};
 use sr_media::plan::{ExtractFormat, JobPlan};
+use sr_media::probe::parse_ffprobe_json;
+use sr_media::service::KIND_PROBE_JOB;
 use sr_media::worker_api::{
     CompleteRequest, FailOutcome, FailRequest, JobKind, JobRecord, JobSpec, JobState, JobStore,
     NewJob, OutputRef, ProgressRequest, RegisterRequest, SegmentIndex, StoreError, TokenInfo,
     TokenScope, UploadRecord, WorkerCapabilities, WorkerRecord,
 };
-use sr_media::probe::parse_ffprobe_json;
-use sr_media::service::KIND_PROBE_JOB;
 use std::collections::HashMap;
 
 /// Attempts the durable `cinema.probe` job gets to plan from a worker's stored answer.

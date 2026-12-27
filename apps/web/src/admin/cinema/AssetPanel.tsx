@@ -2,6 +2,7 @@
 import { Badge, Button, Notice, TextInput } from '@sideroom/ui';
 import { useState } from 'react';
 import { useT } from '../../i18n';
+import { useStudyFlag } from '../../study/flags';
 import { StateBadge, fmtMs, useAdminViewer } from '../ui';
 import * as api from './api';
 import { Banner, LoadProblem, Section, useLoad, useRun } from './hooks';
@@ -16,6 +17,8 @@ interface Props {
 
 export function AssetPanel({ detail, reload }: Props) {
   const t = useT();
+  // D-1107: without the Submissions switch nothing can be uploaded, so say so instead of failing silently.
+  const uploadsOn = useStudyFlag('ingestQueues');
   const ttl = detail.title;
   const episodes = [...detail.episodes].sort(
     (a, b) => a.season_number - b.season_number || a.number - b.number,
@@ -23,6 +26,11 @@ export function AssetPanel({ detail, reload }: Props) {
   return (
     <Section title={t('admin.assetPanel.title')}>
       <p className="ss-desc">{t('admin.assetPanel.intro')}</p>
+      {!uploadsOn && (
+        <Notice variant="warning" role="status">
+          {t('admin.assetPanel.uploadsOff')}
+        </Notice>
+      )}
       {(ttl.kind === 'movie' || episodes.length === 0) && (
         <AssetRow
           languages={ttl.subtitle_languages}
