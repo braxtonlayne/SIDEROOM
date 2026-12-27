@@ -17,9 +17,11 @@ export function partyMessage(
 ): { title: string; description?: string } {
   const title =
     status === 'ended'
-      ? error?.kind === 'removed'
-        ? t('watchparty.page.removed')
-        : t('watchparty.page.ended')
+      ? error?.kind === 'left'
+        ? t('p116b.party.left')
+        : error?.kind === 'removed'
+          ? t('watchparty.page.removed')
+          : t('watchparty.page.ended')
       : error?.kind === 'age'
         ? t('watchparty.page.ageTitle')
         : error?.kind === 'gone'

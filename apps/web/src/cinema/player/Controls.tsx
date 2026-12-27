@@ -1,7 +1,7 @@
 // The control bar (CIN-PLY-002): every control is a real button or native input with an accessible name; the
 // menus come from the UI kit's DropdownMenu so arrows, Home/End, typeahead and Escape work as everywhere else.
 import { DropdownMenu, type MenuEntry } from '@sideroom/ui';
-import type { ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { useT } from '../../i18n';
 import {
   AudioIcon,
@@ -19,6 +19,7 @@ import {
   SkipNext,
   VolumeGlyph,
 } from './icons';
+import { volumeAdjustable } from './device';
 import { SPEEDS, formatClock, nextLine } from './model';
 import { Scrubber } from './Scrubber';
 import { playerSession, usePlayer } from './session';
@@ -115,6 +116,7 @@ export function Controls(p: ControlsProps) {
   const s = playerSession();
   const st = usePlayer((x) => x);
   const info = st.info;
+  const [adjustableVolume] = useState(volumeAdjustable);
   if (!info) return null;
 
   const audio: MenuEntry[] = [
@@ -246,17 +248,19 @@ export function Controls(p: ControlsProps) {
           >
             <VolumeGlyph muted={st.muted || st.volume === 0} level={level} />
           </IconButton>
-          <input
-            type="range"
-            className="cpl-volume-input"
-            aria-label={tr('cinema.controls.volume')}
-            min={0}
-            max={100}
-            step={5}
-            value={Math.round(level * 100)}
-            aria-valuetext={tr('cinema.controls.percent', { n: Math.round(level * 100) })}
-            onChange={(e) => s.setVolume(Number(e.target.value) / 100, false)}
-          />
+          {adjustableVolume && (
+            <input
+              type="range"
+              className="cpl-volume-input"
+              aria-label={tr('cinema.controls.volume')}
+              min={0}
+              max={100}
+              step={5}
+              value={Math.round(level * 100)}
+              aria-valuetext={tr('cinema.controls.percent', { n: Math.round(level * 100) })}
+              onChange={(e) => s.setVolume(Number(e.target.value) / 100, false)}
+            />
+          )}
         </div>
         <span className="cpl-time" aria-hidden="true">
           {formatClock(st.currentTime)} / {formatClock(st.duration)}

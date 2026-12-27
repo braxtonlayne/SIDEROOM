@@ -3,6 +3,7 @@
 // and hands it to the mini player when the viewer leaves, so playback and the voice call carry on.
 import { Badge, Button, Icon, Modal, Tabs } from '@sideroom/ui';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { canFullscreen, toggleFullscreen } from '../cinema/player/device';
 import { playerSession } from '../cinema/player/session';
 import { useT } from '../i18n';
 import { httpPartyApi } from './api';
@@ -52,17 +53,21 @@ export function Theatre({ onExit }: { onExit: () => void }) {
     return () => clearTimeout(t);
   }, [notice, c]);
 
-  const canFullscreen = typeof document !== 'undefined' && !!document.fullscreenEnabled;
-  const fullscreen = useCallback(() => {
-    if (document.fullscreenElement) void document.exitFullscreen();
-    else
-      void (rootRef.current?.closest('[data-theme]') as HTMLElement | null)?.requestFullscreen?.();
-  }, []);
+  const fullscreen = useCallback(
+    () =>
+      toggleFullscreen(
+        (rootRef.current?.closest('[data-theme]') as HTMLElement | null) ?? rootRef.current,
+        rootRef.current?.querySelector('video') ?? null,
+      ),
+    [],
+  );
 
   if (!party) return null;
   const you = party.you;
   const media = party.media;
   const external = !!media && (media.kind === 'embed' || media.kind === 'direct');
+  // An iPhone can only fill the screen with a video element, which a provider's frame does not give us.
+  const fullscreenable = canFullscreen(media?.kind !== 'embed');
   const leave = async () => {
     await c.close({ leave: true });
     s.close();
@@ -130,7 +135,7 @@ export function Theatre({ onExit }: { onExit: () => void }) {
           )}
           <ControlBar
             onFullscreen={fullscreen}
-            canFullscreen={canFullscreen}
+            canFullscreen={fullscreenable}
             onShare={() => setShare(true)}
           />
           <p className="wp-sr-only" role="status">

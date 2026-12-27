@@ -14,6 +14,9 @@ export interface ExternalHostState {
   allowed: boolean;
   /** A backend is attached and can be driven. */
   attached: boolean;
+  /** The viewer's own sound for this stage (0..1); kept from one item to the next. */
+  volume: number;
+  muted: boolean;
 }
 
 type Ev = 'waiting' | 'playing' | 'ended';
@@ -23,6 +26,8 @@ export class ExternalHost {
     media: null,
     allowed: false,
     attached: false,
+    volume: 1,
+    muted: false,
   }));
   private backend: ExternalBackend | null = null;
   private unsub: (() => void) | null = null;
@@ -69,6 +74,8 @@ export class ExternalHost {
   attach(backend: ExternalBackend): void {
     this.release();
     this.backend = backend;
+    const { volume, muted } = this.store.getState();
+    if (volume !== 1 || muted) backend.setVolume(volume, muted);
     this.unsub = backend.subscribe((e) => {
       for (const l of [...this.listeners]) l(e);
     });
@@ -79,6 +86,20 @@ export class ExternalHost {
     if (this.backend !== backend) return;
     this.release();
     this.store.setState({ attached: false });
+  }
+
+  setVolume(volume: number): void {
+    this.sound(Math.min(1, Math.max(0, volume)), false);
+  }
+
+  toggleMute(): void {
+    const { volume, muted } = this.store.getState();
+    this.sound(volume, !muted);
+  }
+
+  private sound(volume: number, muted: boolean): void {
+    this.store.setState({ volume, muted });
+    this.backend?.setVolume(volume, muted);
   }
 
   private release(): void {

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api/client';
 import { PartyController, HEARTBEAT_MS, TICK_MS } from '../controller';
+import { watchForOtherStarts } from '../runtime';
 import { FakePlayer, FakeServer, deps, person } from './fakes';
 
 /** The server clock runs 5 s ahead of this browser's, so the offset estimate matters. */
@@ -499,5 +500,63 @@ describe('leaving and being removed', () => {
     });
     await tick(0);
     expect(c.state.party?.you?.can_control).toBe(true);
+  });
+});
+
+describe('starting something else (D-1075)', () => {
+  type Listener = Parameters<Parameters<typeof watchForOtherStarts>[0]['onStart']>[0];
+  let start: Listener;
+  const item = (title_id: string, extra: object = {}) =>
+    ({ title_id, episode_id: null, ...extra }) as Parameters<Listener>[0];
+
+  beforeEach(async () => {
+    await c.open('900');
+    watchForOtherStarts(
+      {
+        onStart: (fn) => {
+          start = fn;
+          return () => undefined;
+        },
+      },
+      c,
+    );
+  });
+
+  it('leaves the party and never touches the player or the party again', async () => {
+    const pause = vi.spyOn(player, 'pause');
+    const seeks = player.seeks.length;
+    start(item('999'), {});
+    expect(c.state.status).toBe('ended');
+    expect(c.state.error?.kind).toBe('left');
+    expect(d.api.leave).toHaveBeenCalledWith('900');
+    server.change({ playing: true, position_ms: 60_000 });
+    server.emitPlayback('seek');
+    player.emit('ended');
+    player.emit('waiting');
+    await tick(HEARTBEAT_MS + TICK_MS);
+    expect(pause).not.toHaveBeenCalled();
+    expect(player.seeks).toHaveLength(seeks);
+    expect(server.commands).toEqual([]);
+    expect(server.heartbeats).toEqual([]);
+  });
+
+  it('stays for the party opening its own title, and leaves for that title’s trailer', () => {
+    start(item('999'), { party: true });
+    start(item('10'), {});
+    expect(c.state.status).toBe('active');
+    start(item('10', { trailer: true }), {});
+    expect(c.state.status).toBe('ended');
+  });
+});
+
+describe('a live party', () => {
+  it('follows the live edge: no seek and no speed change', async () => {
+    server.pb = { ...server.pb, live: true, duration_ms: null, playing: true };
+    server.party = { ...server.party, playback: server.pb };
+    await c.open('900');
+    await tick(30_000);
+    expect(player.seeks).toEqual([]);
+    expect(player.rates).toEqual([]);
+    expect(player.paused()).toBe(false);
   });
 });

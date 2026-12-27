@@ -16,6 +16,7 @@ use crate::model::{
     BlockSource, ChannelKind, ChannelRecord, Cursor, FillerPolicy, ImportRecord, PoolFilter,
     Restricted, Slot, SlotRecord, id, opt_id,
 };
+use crate::schedule::Change;
 
 /// Titles listed for matching at most.
 const TITLE_LIMIT: usize = 20_000;
@@ -25,6 +26,8 @@ const BUMPER_LIMIT: usize = 200;
 const EPISODE_LIMIT: usize = 2000;
 /// A schedule is regenerated this far ahead after a slot change.
 const REPUBLISH_HOURS: i64 = 168;
+/// A publish reaches this far at most (14 days).
+const MAX_REFILL_HOURS: i64 = 14 * 24;
 
 /// An upload and its report, as the API shows it.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -341,9 +344,81 @@ impl TvService {
 
     /// Bring every imported-guide channel in step with the library: slots whose show text now names exactly
     /// one library title are linked to it, and a channel whose stored upcoming schedule no longer equals what
-    /// the slots resolve to is regenerated (manual and override blocks stay). Returns the channels that were
-    /// regenerated. Run it from a job after library changes.
+    /// the slots resolve to is regenerated (manual and override blocks stay). Then every enabled channel loses
+    /// the stored programmes the library no longer offers. Returns the channels that changed. Run it from a job
+    /// after library changes.
     pub async fn revalidate_guides(&self) -> TvResult<Vec<i64>> {
+        let mut changed = self.revalidate_imported().await?;
+        for id in self.drop_withdrawn().await? {
+            if !changed.contains(&id) {
+                changed.push(id);
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Take out every stored programme that is on air or still to come and whose title or episode is no longer
+    /// public (MRS-5): blocks are written days ahead, so unpublishing alone would leave them airing. Schedules
+    /// that are generated are filled again.
+    async fn drop_withdrawn(&self) -> TvResult<Vec<i64>> {
+        let mut offered: BTreeMap<(i64, Option<i64>), bool> = BTreeMap::new();
+        let mut changed = Vec::new();
+        for rec in self.repo.list_channels().await? {
+            if !rec.input.enabled {
+                continue;
+            }
+            let now = self.clock_ms();
+            let upcoming = self
+                .repo
+                .blocks_overlapping(&[rec.id], now, i64::MAX)
+                .await?;
+            let mut gone = Vec::new();
+            for b in &upcoming {
+                let Some(title) = b.title_id else { continue };
+                let key = (title, b.episode_id);
+                let public = match offered.get(&key) {
+                    Some(p) => *p,
+                    None => {
+                        let p = self.catalog.item(title, b.episode_id).await?.is_some();
+                        offered.insert(key, p);
+                        p
+                    }
+                };
+                if !public {
+                    gone.push(b.id);
+                }
+            }
+            if gone.is_empty() {
+                continue;
+            }
+            self.repo
+                .apply(
+                    rec.id,
+                    &Change {
+                        delete: gone,
+                        upsert: Vec::new(),
+                    },
+                    false,
+                )
+                .await?;
+            let generated = match rec.input.kind {
+                ChannelKind::RuleBased => !rec.input.rules.dayparts.is_empty(),
+                ChannelKind::ImportedGuide => true,
+                ChannelKind::Manual => false,
+            };
+            if generated {
+                let last = upcoming.iter().map(|b| b.end_ms).max().unwrap_or(now);
+                let hours = ((last - now) / HOUR_MS).clamp(24, MAX_REFILL_HOURS);
+                self.republish(&rec, hours).await?;
+            } else {
+                self.refresh_anchor(rec.id).await?;
+            }
+            changed.push(rec.id);
+        }
+        Ok(changed)
+    }
+
+    async fn revalidate_imported(&self) -> TvResult<Vec<i64>> {
         let channels = self.repo.imported_channels().await?;
         if channels.is_empty() {
             return Ok(Vec::new());

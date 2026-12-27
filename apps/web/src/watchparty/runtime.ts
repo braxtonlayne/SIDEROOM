@@ -10,6 +10,7 @@ import { playerSession, type PlayerSession } from '../cinema/player/session';
 import { httpPartyApi } from './api';
 import { PartyController, type PartyState, type SyncPlayer } from './controller';
 import { externalHost } from './externalHost';
+import { leftParty } from './leftNotice';
 import type { PartyMedia } from './types';
 
 /** The Cinema player session as a `SyncPlayer`. Position is in ms; the element is the session's own. */
@@ -74,6 +75,8 @@ export async function loadPartyMedia(
   media: PartyMedia,
   startMs: number,
   autoplay: boolean,
+  /** False once the viewer left or started something else: then the player is no longer the party's. */
+  wanted: () => boolean = () => true,
 ): Promise<void> {
   if (media.kind === 'embed' || media.kind === 'direct') {
     // A link outside the catalog (PRF-UNF-001): the Cinema session steps aside; the theatre's stage loads the
@@ -100,12 +103,15 @@ export async function loadPartyMedia(
       import('../cinema/tv/api'),
       import('../cinema/tv/LiveWatch'),
     ]);
-    await session.start(liveInfo(await tuneChannel(media.title_id)), { autoplay });
+    const grant = await tuneChannel(media.title_id);
+    if (!wanted()) return;
+    await session.start(liveInfo(grant), { autoplay, party: true });
     session.setMode('full');
     return;
   }
   const episode = media.episode_id !== '0' ? media.episode_id : null;
-  if (session.matches(media.title_id, episode) && session.state.status !== 'error') {
+  const version = { variantId: media.variant_id };
+  if (session.matches(media.title_id, episode, version) && session.state.status !== 'error') {
     session.setMode('full');
     return;
   }
@@ -114,8 +120,21 @@ export async function loadPartyMedia(
     episodeId: episode,
     variantId: media.variant_id,
   });
-  await session.start(info, { startAt: startMs / 1000, autoplay });
+  if (!wanted()) return;
+  await session.start(info, { startAt: startMs / 1000, autoplay, party: true });
   session.setMode('full');
+}
+
+/** D-1075: starting anything that is not the party's item leaves the party, before the new item takes over. */
+export function watchForOtherStarts(
+  session: Pick<PlayerSession, 'onStart'>,
+  c: PartyController,
+): () => void {
+  return session.onStart((info, opts) => {
+    if (opts.party || c.isPartyItem(info)) return;
+    const left = c.detach();
+    if (left) leftParty.setState({ id: left });
+  });
 }
 
 let controller: PartyController | null = null;
@@ -126,12 +145,14 @@ export function partyController(): PartyController {
     controller = new PartyController({
       api: httpPartyApi,
       player: routedPlayer(session),
-      load: (m, start, autoplay) => loadPartyMedia(playerSession(), m, start, autoplay),
+      load: (m, start, autoplay, wanted) =>
+        loadPartyMedia(playerSession(), m, start, autoplay, wanted),
       now: () => Date.now(),
       me: () => useStore.getState().currentUserId ?? '',
       onDispatch: (fn) => onDispatch(fn),
       hold: holdGateway,
     });
+    watchForOtherStarts(session, controller);
     // Closing the mini player (the session goes idle) while following a party means leaving it.
     session.store.subscribe((s, prev) => {
       if (prev.status !== 'idle' && s.status === 'idle' && controller?.state.status === 'active')
@@ -139,6 +160,7 @@ export function partyController(): PartyController {
     });
     // The mini player expands back into the party instead of the plain player while a party is followed.
     controller.store.subscribe((s) => {
+      if (s.status === 'opening' || s.status === 'active') leftParty.setState({ id: null });
       setMiniExpandHref(s.status === 'active' && s.party ? `/cinema/party/${s.party.id}` : null);
       if (s.status !== 'active' && s.status !== 'opening') {
         activeKind = 'cinema';

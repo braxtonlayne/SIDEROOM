@@ -1139,7 +1139,7 @@ async fn the_watch_party_gate_resolves_live_channels_only() {
     use sr_watchparty::{GateError, PlayGate};
     let e = env();
     let id = channel(&e, 101, marathon()).await;
-    let r = e.svc.resolve_live(false, id).await.unwrap();
+    let r = e.svc.resolve_live(5, false, None, id).await.unwrap();
     assert!(r.live && r.duration_ms.is_none());
     assert_eq!((r.title_id, r.asset_id, r.episode_id), (id, id, 0));
     assert_eq!(r.title, "101 Channel 101");
@@ -1151,18 +1151,21 @@ async fn the_watch_party_gate_resolves_live_channels_only() {
         Err(GateError::NotFound)
     );
     assert_eq!(
-        e.svc.resolve_live(true, 4242).await,
+        e.svc.resolve_live(5, true, None, 4242).await,
         Err(GateError::NotFound)
     );
     let empty = channel(&e, 200, ChannelRules::default()).await;
     assert_eq!(
-        e.svc.resolve_live(true, empty).await,
+        e.svc.resolve_live(5, true, None, empty).await,
         Err(GateError::NotFound)
     );
     let mut off = input(101, marathon());
     off.enabled = false;
     e.svc.update_channel(e.staff, id, off).await.unwrap();
-    assert_eq!(e.svc.resolve_live(true, id).await, Err(GateError::NotFound));
+    assert_eq!(
+        e.svc.resolve_live(5, true, None, id).await,
+        Err(GateError::NotFound)
+    );
 }
 
 #[tokio::test]
@@ -1192,10 +1195,10 @@ async fn a_restricted_programme_needs_age_confirmation_for_a_live_party_too() {
     c.age_restricted = true;
     let id = e.svc.create_channel(e.staff, c).await.unwrap().id;
     assert_eq!(
-        e.svc.resolve_live(false, id).await,
+        e.svc.resolve_live(5, false, None, id).await,
         Err(GateError::AgeConfirmationRequired)
     );
-    let r = e.svc.resolve_live(true, id).await.unwrap();
+    let r = e.svc.resolve_live(5, true, None, id).await.unwrap();
     assert!(r.age_restricted);
 }
 
@@ -1718,4 +1721,70 @@ async fn an_update_cannot_point_the_logo_at_another_key() {
         e.svc.create_channel(e.staff, new).await,
         Err(TvError::Invalid(_))
     ));
+}
+
+// ---- watch parties on a server channel (MRS-2) and withdrawn titles (MRS-5) -----------------------
+
+/// Only account 5 holds the grant that lets a member watch the server's channel.
+struct OnlyMember;
+
+#[async_trait::async_trait]
+impl crate::access::ChannelAccess for OnlyMember {
+    async fn may_watch(
+        &self,
+        viewer: Viewer,
+        _pool: PoolSource,
+    ) -> crate::error::TvResult<bool> {
+        Ok(viewer.user_id == 5)
+    }
+}
+
+#[tokio::test]
+async fn a_server_channel_party_opens_for_a_member_of_that_server_only() {
+    use sr_watchparty::{GateError, PlayGate};
+    let mut e = env();
+    e.svc = e.svc.with_access(Arc::new(OnlyMember));
+    let id = channel(&e, 101, marathon()).await;
+    let mut rec = e.repo.get_channel(id).await.unwrap().unwrap();
+    rec.input.pool = PoolSource::Guild { guild_id: 900 };
+    e.repo.update_channel(id, &rec.input, 0).await.unwrap();
+    // Server 900 draws from the shelf the show is on.
+    e.catalog.allow_mounts(rec.input.pool, vec![item(7, "Cowboy Bebop", 30).mount_id]);
+
+    assert!(e.svc.resolve_live(5, false, Some(900), id).await.is_ok());
+    for (user, guild) in [(7, Some(900)), (5, Some(901)), (5, None)] {
+        assert_eq!(
+            e.svc.resolve_live(user, false, guild, id).await,
+            Err(GateError::NotFound),
+            "user {user} in {guild:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unpublished_title_leaves_a_generated_schedule_at_the_next_tick() {
+    let e = env();
+    let id = channel(&e, 101, marathon()).await;
+    let viewer = Viewer {
+        user_id: 5,
+        adult: false,
+    };
+    e.svc.tune(viewer, id).await.unwrap();
+    let now = utc(2025, 6, 2, 20, 0);
+    let before = e
+        .repo
+        .blocks_overlapping(&[id], now, i64::MAX)
+        .await
+        .unwrap();
+    assert!(before.iter().any(|b| b.title_id == Some(7)));
+    assert!(e.svc.revalidate_guides().await.unwrap().is_empty());
+
+    e.catalog.clear();
+    assert_eq!(e.svc.revalidate_guides().await.unwrap(), vec![id]);
+    let after = e
+        .repo
+        .blocks_overlapping(&[id], now, i64::MAX)
+        .await
+        .unwrap();
+    assert!(after.iter().all(|b| b.title_id != Some(7)));
 }
