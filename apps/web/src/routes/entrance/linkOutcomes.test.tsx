@@ -80,7 +80,9 @@ describe('verify email headline', () => {
 describe('email change cancel headline', () => {
   it('reads "Change cancelled" when done', async () => {
     server.use(
-      http.post('*/api/v1/sr/auth/email/cancel', () => new HttpResponse(null, { status: 204 })),
+      http.post('*/api/v1/sr/auth/email/cancel', () =>
+        HttpResponse.json({ outcome: 'cancelled' }),
+      ),
     );
     at('/email-change/cancel?token=tok');
     expect(await h1('Change cancelled')).toBeInTheDocument();

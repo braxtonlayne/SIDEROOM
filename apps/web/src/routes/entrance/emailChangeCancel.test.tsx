@@ -20,7 +20,7 @@ describe('email change cancel page (/email-change/cancel?token=)', () => {
     server.use(
       http.post('*/api/v1/sr/auth/email/cancel', async ({ request }) => {
         posted.push(await request.json());
-        return new HttpResponse(null, { status: 204 });
+        return HttpResponse.json({ outcome: 'cancelled' });
       }),
     );
     at('/email-change/cancel?token=tok1');
@@ -28,6 +28,22 @@ describe('email change cancel page (/email-change/cancel?token=)', () => {
       await screen.findByText(/it is cancelled and your email is unchanged/),
     ).toBeInTheDocument();
     expect(posted).toEqual([{ token: 'tok1' }]);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it.each([
+    [
+      { outcome: 'restored', email: 'old@example.test' },
+      'Email restored',
+      /Your email is back to old@example\.test\. Every device was signed out/,
+    ],
+    [{ outcome: 'signed_out' }, 'Devices signed out', /Every device was signed out\./],
+    [{ outcome: 'address_taken' }, 'Contact the operator', /now used by another account/],
+  ])('says what the link did: %o', async (answer, title, text) => {
+    server.use(http.post('*/api/v1/sr/auth/email/cancel', () => HttpResponse.json(answer)));
+    at('/email-change/cancel?token=tok2');
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: title })).toBeInTheDocument();
     expect(await axeViolations(document.body)).toEqual([]);
   });
 

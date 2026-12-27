@@ -171,6 +171,9 @@ export default {
   'entrance.linkOutcome.expiredTitle': 'This link has expired',
   'entrance.linkOutcome.verifiedTitle': 'Address confirmed',
   'entrance.linkOutcome.cancelledTitle': 'Change cancelled',
+  'entrance.linkOutcome.signedOutTitle': 'Devices signed out',
+  'entrance.linkOutcome.restoredTitle': 'Email restored',
+  'entrance.linkOutcome.addressTakenTitle': 'Contact the operator',
 
   // "This wasn't me" email-change link
   'entrance.emailCancel.eyebrow': "Wasn't you?",
@@ -180,8 +183,12 @@ export default {
   'entrance.emailCancel.footLabel': 'Member entrance / 05',
   'entrance.emailCancel.formEyebrow': 'Email change',
   'entrance.emailCancel.title': 'Securing your account.',
-  'entrance.emailCancel.done':
-    'Done. If the change had not gone through yet, it is cancelled and your email is unchanged. If it had, every device is now signed out.',
+  'entrance.emailCancel.cancelled': 'Done. The change is cancelled and your email is unchanged.',
+  'entrance.emailCancel.signedOut': 'Done. Every device was signed out.',
+  'entrance.emailCancel.restored':
+    'Your email is back to {email}. Every device was signed out. Set a new password to continue.',
+  'entrance.emailCancel.addressTaken':
+    'Every device was signed out and the old password no longer works, but your old address is now used by another account. Contact the operator.',
   'entrance.emailCancel.adviceBefore': 'Someone may know your password. Use',
   'entrance.emailCancel.adviceLink': 'Forgot password',
   'entrance.emailCancel.adviceAfter':
