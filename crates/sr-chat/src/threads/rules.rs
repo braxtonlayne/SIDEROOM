@@ -365,7 +365,9 @@ pub fn plan_modify_thread(
     let info = thread.thread.as_ref().ok_or(ChatError::UnknownChannel)?;
     let manage = perms.has(Permissions::MANAGE_THREADS);
     let owner = thread.owner_id == Some(actor);
-    let manage_or_owner = manage || owner;
+    // Editing your own thread needs the right to write in it, so a timed-out owner changes nothing
+    // (CHAT-SERVER-10).
+    let manage_or_owner = manage || (owner && perms.has(Permissions::SEND_MESSAGES_IN_THREADS));
     let mut out = thread.clone();
     let t = out.thread.as_mut().ok_or(ChatError::UnknownChannel)?;
 
@@ -1089,6 +1091,31 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn a_timed_out_owner_changes_nothing() {
+        // What a timeout leaves: seeing the channel and reading it.
+        let p = Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY;
+        for patch in [
+            ThreadPatch {
+                name: Some("new".into()),
+                ..ThreadPatch::default()
+            },
+            ThreadPatch {
+                archived: Some(true),
+                ..ThreadPatch::default()
+            },
+            ThreadPatch {
+                auto_archive_duration: Some(60),
+                ..ThreadPatch::default()
+            },
+        ] {
+            assert!(matches!(
+                plan_modify_thread(UserId::new(ME), p, &thread(), None, &patch, 0),
+                Err(ChatError::MissingPermissions)
+            ));
+        }
     }
 
     #[test]
