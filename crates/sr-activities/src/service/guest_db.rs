@@ -6,6 +6,7 @@
 //! its link works.
 
 use sqlx::Row;
+use sqlx::postgres::PgRow;
 
 use super::ActivityService;
 use crate::error::{ActivityError, ActivityResult};
@@ -19,8 +20,11 @@ fn rfc3339(col: &str) -> String {
     format!("to_char({col} AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')")
 }
 
-/// A link that works now: not revoked, not expired, its instance running. `l` is the link, `i` the instance.
-const LINK_LIVE: &str = "l.revoked_at IS NULL AND l.expires_at > now() AND i.ended_at IS NULL";
+/// A link that works now: not revoked, not expired, its instance running and its maker still in it (D-1090).
+/// `l` is the link, `i` the instance.
+const LINK_LIVE: &str = "l.revoked_at IS NULL AND l.expires_at > now() AND i.ended_at IS NULL \
+     AND EXISTS (SELECT 1 FROM activity_participants m \
+                 WHERE m.instance_id = i.id AND m.user_id = l.created_by AND m.left_at IS NULL)";
 
 impl ActivityService {
     /// 64 random hex digits from Postgres' strong random source (two UUIDv4s).
@@ -56,6 +60,9 @@ impl ActivityService {
             .running_by_id(instance)
             .await?
             .ok_or(ActivityError::NotFound("activity"))?;
+        if !self.keeps_seat(&row, instance, user).await? {
+            return Err(ActivityError::NotFound("activity"));
+        }
         let view = self.view(&row).await?;
         if !view.capabilities.iter().any(|c| c == "guest_play") {
             return Err(ActivityError::Conflict(
@@ -76,10 +83,10 @@ impl ActivityService {
         .fetch_one(self.pool())
         .await?;
         if live >= MAX_LINKS_PER_INSTANCE {
-            return Err(ActivityError::Conflict(
-                "This lobby already has the most guest links it can have. Revoke one first."
-                    .to_owned(),
-            ));
+            return Err(ActivityError::Conflict(format!(
+                "This activity already has {MAX_LINKS_PER_INSTANCE} guest links. The host can \
+                 revoke them."
+            )));
         }
         let token = self.random_hex().await?;
         let sql = format!(
@@ -95,10 +102,83 @@ impl ActivityService {
             .bind(LINK_TTL_SECS as f64)
             .fetch_one(self.pool())
             .await?;
+        self.announce_links(&row).await?;
         Ok(GuestLinkCreated {
             lobby_token: token,
             expires_at: expires,
         })
+    }
+
+    /// Tell the channel who has guest links now: members' clients believe a relayed guest message only from
+    /// someone named here.
+    async fn announce_links(&self, row: &PgRow) -> ActivityResult<()> {
+        let view = self.view(row).await?;
+        self.announce(row.try_get("channel_id")?, Some(&view)).await;
+        Ok(())
+    }
+
+    /// The makers of the instance's working links, one entry per link, oldest first.
+    pub(super) async fn link_creators(&self, instance: i64) -> ActivityResult<Vec<String>> {
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT created_by FROM activity_guest_links \
+             WHERE instance_id = $1 AND revoked_at IS NULL AND expires_at > now() \
+             ORDER BY created_at, id",
+        )
+        .bind(instance)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(ids.iter().map(i64::to_string).collect())
+    }
+
+    /// Revoke the unrevoked links of `instance` (only those `by` made, when given) and drop their guest
+    /// sessions; the guest socket disconnects them on its next check. Returns how many links it revoked.
+    pub(super) async fn revoke_links(
+        &self,
+        instance: i64,
+        by: Option<i64>,
+    ) -> ActivityResult<usize> {
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "UPDATE activity_guest_links SET revoked_at = now() \
+             WHERE instance_id = $1 AND revoked_at IS NULL \
+             AND ($2::bigint IS NULL OR created_by = $2) RETURNING id",
+        )
+        .bind(instance)
+        .bind(by)
+        .fetch_all(self.pool())
+        .await?;
+        if !ids.is_empty() {
+            sqlx::query("DELETE FROM activity_guest_sessions WHERE link_id = ANY($1)")
+                .bind(&ids[..])
+                .execute(self.pool())
+                .await?;
+        }
+        Ok(ids.len())
+    }
+
+    /// Revoke every guest link at once, without their tokens (D-1090): the lobby host revokes all of them,
+    /// another participant only their own. Anybody else gets `NotFound`.
+    pub async fn revoke_guest_links(&self, user: i64, instance: i64) -> ActivityResult<()> {
+        let row = self
+            .running_by_id(instance)
+            .await?
+            .ok_or(ActivityError::NotFound("activity"))?;
+        let participant: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM activity_participants \
+             WHERE instance_id = $1 AND user_id = $2 AND left_at IS NULL)",
+        )
+        .bind(instance)
+        .bind(user)
+        .fetch_one(self.pool())
+        .await?;
+        if !participant || !self.keeps_seat(&row, instance, user).await? {
+            return Err(ActivityError::NotFound("activity"));
+        }
+        let host: i64 = row.try_get("host")?;
+        let by = (user != host).then_some(user);
+        if self.revoke_links(instance, by).await? > 0 {
+            self.announce_links(&row).await?;
+        }
+        Ok(())
     }
 
     /// Revoke a guest link. The instance's starter (the lobby host) and the member who minted the link may.
@@ -154,6 +234,7 @@ impl ActivityService {
             .bind(link_id)
             .execute(self.pool())
             .await?;
+        self.announce_links(&row).await?;
         Ok(())
     }
 
@@ -166,7 +247,7 @@ impl ActivityService {
             return Err(gone());
         }
         let sql = format!(
-            "SELECT l.id AS link_id, i.id AS instance_id FROM activity_guest_links l \
+            "SELECT l.id AS link_id, l.created_by, i.id AS instance_id FROM activity_guest_links l \
              JOIN activity_instances i ON i.id = l.instance_id \
              WHERE l.lobby_sha256 = $1 AND {LINK_LIVE}"
         );
@@ -178,6 +259,10 @@ impl ActivityService {
         let link_id: i64 = link.try_get("link_id")?;
         let instance: i64 = link.try_get("instance_id")?;
         let row = self.running_by_id(instance).await?.ok_or_else(gone)?;
+        let creator: i64 = link.try_get("created_by")?;
+        if !self.keeps_seat(&row, instance, creator).await? {
+            return Err(gone());
+        }
         let view = self.view(&row).await?;
         let mut manifest_flags = Self::capabilities(&row)?;
         manifest_flags.sort();
@@ -238,7 +323,7 @@ impl ActivityService {
             return Ok(None);
         }
         let sql = format!(
-            "SELECT l.lobby_sha256, s.callsign FROM activity_guest_sessions s \
+            "SELECT l.lobby_sha256, s.callsign, l.created_by, l.instance_id FROM activity_guest_sessions s \
              JOIN activity_guest_links l ON l.id = s.link_id \
              JOIN activity_instances i ON i.id = l.instance_id \
              WHERE s.token_sha256 = $1 AND s.expires_at > now() AND {LINK_LIVE}"
@@ -250,6 +335,12 @@ impl ActivityService {
         else {
             return Ok(None);
         };
+        if !self
+            .link_holder_stays(r.try_get("instance_id")?, r.try_get("created_by")?)
+            .await?
+        {
+            return Ok(None);
+        }
         Ok(Some(Seating {
             lobby: lobby_of(&r)?,
             member: false,
@@ -269,7 +360,8 @@ impl ActivityService {
             return Ok(None);
         }
         let sql = format!(
-            "SELECT l.lobby_sha256, (COALESCE(i.host_id, i.started_by) = $2) AS host FROM activity_guest_links l \
+            "SELECT l.lobby_sha256, l.created_by, l.instance_id, \
+             (COALESCE(i.host_id, i.started_by) = $2) AS host FROM activity_guest_links l \
              JOIN activity_instances i ON i.id = l.instance_id \
              JOIN activity_participants p ON p.instance_id = i.id AND p.user_id = $2 AND p.left_at IS NULL \
              WHERE l.lobby_sha256 = $1 AND {LINK_LIVE}"
@@ -282,6 +374,14 @@ impl ActivityService {
         else {
             return Ok(None);
         };
+        let instance: i64 = r.try_get("instance_id")?;
+        if !self
+            .link_holder_stays(instance, r.try_get("created_by")?)
+            .await?
+            || !self.link_holder_stays(instance, user).await?
+        {
+            return Ok(None);
+        }
         let host: bool = r.try_get("host")?;
         Ok(Some(Seating {
             lobby: lobby_of(&r)?,
@@ -291,7 +391,7 @@ impl ActivityService {
     }
 }
 
-fn lobby_of(r: &sqlx::postgres::PgRow) -> ActivityResult<[u8; 32]> {
+fn lobby_of(r: &PgRow) -> ActivityResult<[u8; 32]> {
     let v: Vec<u8> = r.try_get("lobby_sha256")?;
     v.try_into()
         .map_err(|_| ActivityError::Storage("lobby digest has the wrong length".to_owned()))

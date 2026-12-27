@@ -274,7 +274,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/activity-instances/{instance_id}/guest-links",
-            post(h::create_guest_link),
+            post(h::create_guest_link).delete(h::revoke_guest_links),
         )
         .route(
             "/activity-instances/{instance_id}/guest-links/{lobby_token}",
@@ -313,6 +313,7 @@ pub fn router() -> Router<AppState> {
         handlers::proxy_token,
         handlers::create_guest_link,
         handlers::revoke_guest_link,
+        handlers::revoke_guest_links,
         handlers::guest_join,
         handlers::end,
     ),

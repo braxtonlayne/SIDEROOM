@@ -967,6 +967,7 @@ impl ActivityService {
             created_at_ms: r.try_get("created_ms")?,
             participants: self.participants(id).await?,
             capabilities,
+            guest_link_creators: self.link_creators(id).await?,
         })
     }
 
@@ -1230,6 +1231,8 @@ impl ActivityService {
             .bind(user)
             .execute(self.pool())
             .await?;
+        // ... and the guest links they made (D-1090).
+        self.revoke_links(instance, Some(user)).await?;
         let left: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM activity_participants WHERE instance_id = $1 AND left_at IS NULL",
         )
@@ -1295,7 +1298,7 @@ impl ActivityService {
         .bind(user)
         .fetch_one(self.pool())
         .await?;
-        if !joined {
+        if !joined || !self.link_holder_stays(instance, user).await? {
             return Err(ActivityError::NotFound("activity"));
         }
         // Two version-4 UUIDs from the database's strong random source: 244 random bits as 64 hex digits.
@@ -1322,16 +1325,43 @@ impl ActivityService {
         if token.len() != PROXY_TOKEN_LEN || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Ok(false);
         }
-        Ok(sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM activity_proxy_tokens t \
+        let Some(row) = sqlx::query(
+            "SELECT t.instance_id, t.user_id FROM activity_proxy_tokens t \
              JOIN activity_instances i ON i.id = t.instance_id \
              JOIN activity_participants p ON p.instance_id = t.instance_id AND p.user_id = t.user_id \
-             WHERE t.token_sha256 = $1 AND i.application_id = $2 AND i.ended_at IS NULL AND p.left_at IS NULL)",
+             WHERE t.token_sha256 = $1 AND i.application_id = $2 AND i.ended_at IS NULL AND p.left_at IS NULL",
         )
         .bind(proxy_token_digest(token))
         .bind(app)
-        .fetch_one(self.pool())
-        .await?)
+        .fetch_optional(self.pool())
+        .await?
+        else {
+            return Ok(false);
+        };
+        self.link_holder_stays(row.try_get("instance_id")?, row.try_get("user_id")?)
+            .await
+    }
+
+    /// [`Self::keeps_seat`] by instance id; `false` when the instance is not running.
+    async fn link_holder_stays(&self, instance: i64, user: i64) -> ActivityResult<bool> {
+        match self.running_by_id(instance).await? {
+            Some(row) => self.keeps_seat(&row, instance, user).await,
+            None => Ok(false),
+        }
+    }
+
+    /// Whether `user` may still see the Activity's channel. Someone removed from the server or the channel
+    /// loses their seat, and with it their proxy token and guest links (ARCADEMUSIC-11).
+    async fn keeps_seat(&self, row: &PgRow, instance: i64, user: i64) -> ActivityResult<bool> {
+        let channel: i64 = row.try_get("channel_id")?;
+        match self.inner.channels.perms(user, channel).await {
+            Ok(Some(p)) if p.view => Ok(true),
+            Ok(_) => {
+                self.remove_participant(row, instance, user).await?;
+                Ok(false)
+            }
+            Err(e) => Err(ActivityError::Storage(e)),
+        }
     }
 
     /// Leave an activity. The last participant leaving ends it.
