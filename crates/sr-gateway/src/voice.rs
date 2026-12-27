@@ -172,6 +172,9 @@ pub struct VoiceState {
     /// The session an accepted reconnect said it replaced. Should the answer be lost and that client identify yet
     /// again, it still names that one, and is still the same client.
     pub reconnected_from: Option<String>,
+    /// When this connection replaced another of the same member in the same room: a loss the SFU reports just
+    /// after is the old connection's.
+    pub replaced_at: Option<Instant>,
 }
 
 impl VoiceState {
@@ -467,6 +470,10 @@ pub(crate) struct VoiceExtra {
     pub cooldown: sr_chat::settings::soundboard::PlayCooldown,
 }
 
+/// How long after a same-room replacement a "participant lost" report is taken to be about the old connection. A new
+/// one cannot be given up that fast (the resume window is 20 s), and if it breaks anyway its client asks again.
+const REPLACED_LOSS_GRACE: Duration = Duration::from_secs(3);
+
 /// What a member of a DM call may do: everything a voice channel member can.
 pub(crate) const DM_PERMS: Permissions = Permissions::VIEW_CHANNEL
     .union(Permissions::CONNECT)
@@ -704,7 +711,16 @@ impl Gateway {
     }
 
     /// `VOICE_SERVER_UPDATE` to the session that holds the connection.
-    fn voice_server_update(&self, st: &VoiceState, flags: MediaFlags) -> Result<(), JoinDenied> {
+    fn voice_server_update(&self, st: &VoiceState, perms: Permissions) -> Result<(), JoinDenied> {
+        // The token carries what holds now, not when the change began: a moderator may have muted the member while
+        // it awaited. A state that has gone, or moved on, gets no token.
+        let Some(st) = self
+            .voice_state(st.user_id)
+            .filter(|v| v.channel_id == st.channel_id && v.session_id == st.session_id)
+        else {
+            return Ok(());
+        };
+        let flags = media_flags(perms, &st);
         let vc = self.voice_cfg().ok_or(JoinDenied::Unavailable)?;
         let endpoint =
             select_endpoint(st.channel_id, &vc.endpoints).ok_or(JoinDenied::Unavailable)?;
@@ -955,6 +971,11 @@ impl Gateway {
                     .filter(|c| c.session_id == s.id)
                     .and_then(|c| c.reconnected_from.clone())
             },
+            replaced_at: if inside && fresh_join {
+                Some(Instant::now())
+            } else {
+                cur.as_ref().and_then(|c| c.replaced_at)
+            },
         };
         if fresh_join {
             self.voice_server_update_check(&new)?;
@@ -971,6 +992,15 @@ impl Gateway {
                 .count();
             check_join(&info, join_perms, occupants, inside, age_ok)?;
             let live = st.voice.get(&s.user);
+            // A change in place (a mute toggle) of a state that went away meanwhile must not put it back, unmuted.
+            if !fresh_join {
+                match live {
+                    None => return Err(JoinDenied::NotInVoice),
+                    // Moved, or taken over by another device: theirs stands.
+                    Some(v) if v.channel_id != channel || v.session_id != s.id => return Ok(()),
+                    Some(_) => {}
+                }
+            }
             // Moved or disconnected by a moderator while we looked things up: do not undo that.
             if let Some(h) = &held_state
                 && live.is_none_or(|v| v.channel_id != channel || v.session_id != h.session_id)
@@ -1002,9 +1032,11 @@ impl Gateway {
         // The same member on a new connection to the same room: the old one is finished.
         let replaced = inside && fresh_join;
 
-        // Also before a reconnect's token: the SFU giving up on the old connection later must not end the call.
+        // The old connection is finished: another room, or a new one to the same room (a reload, a second device, a
+        // reconnect). Said before the token, so the SFU never takes the old participant for the new one: its E2EE
+        // key notice and a moderator's mute would be spent on it.
         if let Some(old) = &cur
-            && (old.channel_id != channel || reconnect)
+            && (old.channel_id != channel || fresh_join)
         {
             self.relay(VoiceCommand::Disconnect {
                 channel: old.channel_id,
@@ -1073,7 +1105,7 @@ impl Gateway {
                     }
                 }
             }
-            self.voice_server_update(&new, flags)?;
+            self.voice_server_update(&new, perms)?;
             self.e2ee_expect_hello(&new);
         } else {
             self.relay_flags(&new, flags).await;
@@ -1463,7 +1495,7 @@ impl Gateway {
             self.publish_voice(&new, true).await;
             self.voice_after_removal(cur).await;
             // The moved member reconnects to the new room with a fresh token.
-            if let Err(e) = self.voice_server_update(&new, flags) {
+            if let Err(e) = self.voice_server_update(&new, target_perms) {
                 tracing::warn!(user = %new.user_id, channel = %new.channel_id, error = ?e, "voice server update failed after a move");
             }
         } else {
@@ -1582,10 +1614,11 @@ impl Gateway {
     /// The SFU lost `user`'s media session in `channel` (WebSocket gone past the resume
     /// window, or ICE failed). Clear the voice state if it still points there.
     pub async fn voice_media_lost(&self, user: UserId, channel: ChannelId) {
-        if self
-            .voice_state(user)
-            .is_some_and(|s| s.channel_id == channel)
-        {
+        if self.voice_state(user).is_some_and(|s| {
+            s.channel_id == channel
+                && s.replaced_at
+                    .is_none_or(|at| at.elapsed() >= REPLACED_LOSS_GRACE)
+        }) {
             self.voice_leave(user).await;
         }
     }
@@ -1772,6 +1805,7 @@ mod tests {
             joined_ms: 0,
             moved_in: false,
             reconnected_from: None,
+            replaced_at: None,
         }
     }
 

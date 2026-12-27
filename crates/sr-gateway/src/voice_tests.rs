@@ -54,6 +54,29 @@ fn mod_perms() -> Permissions {
         | Permissions::MANAGE_CHANNELS
 }
 
+/// Holds one directory call open, so a test can act while a join awaits it.
+#[derive(Default)]
+struct Stall {
+    entered: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
+}
+
+impl Stall {
+    async fn hold(slot: &Mutex<Option<Arc<Stall>>>) {
+        let stall = slot.lock().unwrap().take();
+        if let Some(s) = stall {
+            s.entered.notify_one();
+            s.resume.notified().await;
+        }
+    }
+
+    fn arm(slot: &Mutex<Option<Arc<Stall>>>) -> Arc<Stall> {
+        let s = Arc::new(Stall::default());
+        *slot.lock().unwrap() = Some(s.clone());
+        s
+    }
+}
+
 struct Dir {
     perms: Mutex<HashMap<(UserId, ChannelId), Permissions>>,
     /// Users who answered yes to "Are you 18 or older?".
@@ -69,6 +92,8 @@ struct Dir {
     moderation: Mutex<HashMap<UserId, (bool, bool)>>,
     /// The stored mute / deafen cannot be read.
     moderation_down: Mutex<bool>,
+    stall_limits: Mutex<Option<Arc<Stall>>>,
+    stall_member: Mutex<Option<Arc<Stall>>>,
     /// Members in a guild timeout.
     timed_out: Mutex<Vec<UserId>>,
 }
@@ -99,6 +124,8 @@ impl Dir {
             removed_from_dm: Mutex::new(Vec::new()),
             moderation: Mutex::new(HashMap::new()),
             moderation_down: Mutex::new(false),
+            stall_limits: Mutex::new(None),
+            stall_member: Mutex::new(None),
             timed_out: Mutex::new(Vec::new()),
         }
     }
@@ -251,6 +278,7 @@ impl GuildDirectory for Dir {
     }
 
     async fn voice_limits(&self, user: UserId, _guild: Option<GuildId>) -> VoiceLimits {
+        Stall::hold(&self.stall_limits).await;
         self.limits
             .lock()
             .unwrap()
@@ -269,6 +297,7 @@ impl GuildDirectory for Dir {
     }
 
     async fn member_payload(&self, _guild: GuildId, user: UserId) -> Option<Value> {
+        Stall::hold(&self.stall_member).await;
         Some(json!({ "user": { "id": user.to_string() }, "nick": null }))
     }
 }
@@ -1686,4 +1715,103 @@ async fn a_join_is_refused_while_the_stored_mute_cannot_be_read() {
     a.voice(1, Some(LOBBY.get()), false, false).await;
     assert_eq!(a.event("SR_VOICE_ERROR").await["code"], "voice_unavailable");
     assert!(e.gw.voice_state(u(MEMBER)).is_none());
+}
+
+/// A reload or a second device in the same room: the SFU drops the old participant before the new token, and a late
+/// "lost" report about that one leaves the new state alone.
+#[tokio::test(start_paused = true)]
+async fn a_new_connection_to_the_same_room_drops_the_old_one_and_outlives_its_loss_report() {
+    let e = env();
+    let mut old = client(&e, MEMBER).await;
+    old.voice(1, Some(LOBBY.get()), false, false).await;
+    old.event("VOICE_SERVER_UPDATE").await;
+    e.relay.take();
+
+    let mut new = client(&e, MEMBER).await;
+    new.voice(1, Some(LOBBY.get()), false, false).await;
+    new.event("VOICE_SERVER_UPDATE").await;
+    let sent = e.relay.take();
+    assert!(
+        sent.contains(&VoiceCommand::Disconnect {
+            channel: LOBBY,
+            user: u(MEMBER)
+        }),
+        "{sent:?}"
+    );
+
+    e.gw.voice_media_lost(u(MEMBER), LOBBY).await;
+    assert!(e.gw.voice_state(u(MEMBER)).is_some());
+    // Later, a report is about the connection that is there.
+    tokio::time::advance(Duration::from_secs(4)).await;
+    e.gw.voice_media_lost(u(MEMBER), LOBBY).await;
+    assert!(e.gw.voice_state(u(MEMBER)).is_none());
+}
+
+#[tokio::test]
+async fn a_running_call_is_not_announced_to_someone_who_may_no_longer_see_it() {
+    let e = env();
+    let mut caller = client(&e, MEMBER).await;
+    caller
+        .send(json!({"op": 4, "d": {
+            "guild_id": null, "channel_id": DM.get().to_string(),
+            "self_mute": false, "self_deaf": false,
+        }}))
+        .await;
+    caller.event("VOICE_SERVER_UPDATE").await;
+
+    // Removed from the group (or blocked in a 1:1) while offline: the gateway's own list still names them. The
+    // directory answers `None` in both cases.
+    e.dir.removed_from_dm.lock().unwrap().push(u(FRIEND));
+    let mut gone = Client::connect(&e.gw);
+    gone.identify(FRIEND).await;
+    let seen = gone.drain().await;
+    assert!(!names(&seen).contains(&"CALL_CREATE".into()), "{seen:?}");
+
+    let mut still = Client::connect(&e.gw);
+    still.identify(MOD).await;
+    still.event("CALL_CREATE").await;
+}
+
+#[tokio::test]
+async fn a_mute_toggle_racing_a_disconnect_does_not_bring_the_member_back() {
+    let e = env();
+    let mut a = client(&e, MEMBER).await;
+    a.voice(1, Some(LOBBY.get()), false, false).await;
+    a.event("VOICE_SERVER_UPDATE").await;
+    e.gw.moderate_voice(u(MOD), G, u(MEMBER), patch_mute(true))
+        .await
+        .unwrap();
+    a.drain().await;
+
+    let stall = Stall::arm(&e.dir.stall_limits);
+    a.voice(1, Some(LOBBY.get()), true, false).await;
+    stall.entered.notified().await;
+    let out = ModPatch {
+        channel: Some(None),
+        ..ModPatch::default()
+    };
+    e.gw.moderate_voice(u(MOD), G, u(MEMBER), out).await.unwrap();
+    stall.resume.notify_one();
+
+    assert_eq!(a.event("SR_VOICE_ERROR").await["code"], "not_in_voice");
+    assert!(e.gw.voice_state(u(MEMBER)).is_none());
+}
+
+#[tokio::test]
+async fn the_token_carries_a_mute_that_landed_while_the_join_was_running() {
+    let e = env();
+    let mut a = client(&e, MEMBER).await;
+    let stall = Stall::arm(&e.dir.stall_member);
+    a.voice(1, Some(LOBBY.get()), false, false).await;
+    stall.entered.notified().await;
+    e.gw.moderate_voice(u(MOD), G, u(MEMBER), patch_mute(true))
+        .await
+        .unwrap();
+    stall.resume.notify_one();
+
+    let srv = a.event("VOICE_SERVER_UPDATE").await;
+    let claims = TokenSigner::new(SECRET.to_vec())
+        .verify(srv["token"].as_str().unwrap(), unix_now())
+        .unwrap();
+    assert!(!claims.speak);
 }
