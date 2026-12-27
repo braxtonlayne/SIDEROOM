@@ -76,6 +76,14 @@ sudo_run() {
   if [ "$(id -u)" = "0" ]; then "$@"; else sudo "$@"; fi
 }
 
+# GitHub's runners keep their own proxy on 127.0.0.2:443, so a stack that asks for 443 on every address cannot start.
+# There, publish Caddy on 127.0.0.1 only, which is where /etc/hosts points $domain. The shipped prod.yml is unchanged.
+loopback_ports() {
+  [ "${GITHUB_ACTIONS:-}" = "true" ] || return 0
+  [ -f "$compose_dir/prod.yml" ] || return 0
+  sed -i -E 's#^( *- )"(80:80|443:443|443:443/udp)"#\1"127.0.0.1:\2"#' "$compose_dir/prod.yml"
+}
+
 # `install_with <image>`: install.sh --yes from $deploy_dir with that server image.
 install_with() {
   image=$1
@@ -92,6 +100,7 @@ install_with() {
     log "adding $domain to /etc/hosts"
     echo "127.0.0.1 $domain" | sudo_run tee -a /etc/hosts >/dev/null
   fi
+  loopback_ports
   log "install.sh --yes for https://$domain with image $image"
   SR_DOMAIN=$domain SR_IMAGE=$image SR_WEB_DIR=$SMOKE_WEB_DIR \
     SMTP_HOST=mail.example.org SMTP_PORT=587 SMTP_TLS=starttls \
@@ -430,6 +439,7 @@ unpack_release() {
   need tar
   mkdir -p "$live"
   git -C "$repo" archive "$1" deploy packages/starter-packs | tar -x -C "$live"
+  loopback_ports
 }
 
 stage_upgrade_prepare() {
@@ -556,7 +566,7 @@ stage_upgrade_rollback() {
 }
 
 stage_logs() {
-  # The runner sometimes has 443 taken before Caddy starts; say by what.
+  # What holds the web ports, for when Caddy could not start.
   sudo -n ss -Htanp "( sport = :80 or sport = :443 )" || true
   dc ps -a || true
   dc logs --no-color --tail 80 || true
