@@ -13,6 +13,8 @@
 //!   providers keep the numbers read when the account was linked.
 //! * `profile.media.sweep` (daily singleton, D-302) deletes profile pictures older than a day
 //!   that the owner's saved profile document does not name, with their files.
+//! * `user.sessions.purge` (daily singleton, D-1061) deletes session rows 7 days after they expired
+//!   or were revoked.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
@@ -46,6 +48,12 @@ pub const CONNECTIONS_KIND: &str = "user.connections.refresh";
 pub const PROFILE_MEDIA_JOB_ID: i64 = 662;
 /// Kind of the profile media sweep.
 pub const PROFILE_MEDIA_KIND: &str = "profile.media.sweep";
+/// Reserved singleton id of the ended-session purge (D-1061).
+pub const SESSION_PURGE_JOB_ID: i64 = 663;
+/// Kind of the ended-session purge.
+pub const SESSION_PURGE_KIND: &str = "user.sessions.purge";
+/// Run interval of the ended-session purge.
+const SESSION_PURGE_INTERVAL: Duration = Duration::from_secs(24 * 3600);
 /// Run interval of the profile media sweep.
 const PROFILE_MEDIA_INTERVAL: Duration = Duration::from_secs(24 * 3600);
 /// Pictures younger than this are never swept (a document may still be in the editor).
@@ -590,6 +598,21 @@ pub fn register(
             Ok(())
         })
     });
+    let purge_pool = pool.clone();
+    let runner = runner.register(SESSION_PURGE_KIND, 1, move |job: Job| {
+        let pool = purge_pool.clone();
+        Box::pin(async move {
+            match sr_db::session_purge::purge_ended_sessions(&pool).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(sessions = n, "ended sessions purged"),
+                Err(e) => tracing::warn!(error = %e, "session purge failed"),
+            }
+            jobs::reschedule_running(&pool, job.id, SESSION_PURGE_INTERVAL)
+                .await
+                .map_err(HandlerError::from)?;
+            Ok(())
+        })
+    });
     let refresh_pool = pool.clone();
     runner.register(CONNECTIONS_KIND, 1, move |job: Job| {
         let (pool, social, client) = (refresh_pool.clone(), social.clone(), client.clone());
@@ -630,6 +653,14 @@ pub async fn schedule(pool: &PgPool) -> DbResult<()> {
         PROFILE_MEDIA_KIND,
         &json!({}),
         PROFILE_MEDIA_INTERVAL,
+    )
+    .await?;
+    jobs::schedule_singleton(
+        pool,
+        SESSION_PURGE_JOB_ID,
+        SESSION_PURGE_KIND,
+        &json!({}),
+        SESSION_PURGE_INTERVAL,
     )
     .await?;
     Ok(())
