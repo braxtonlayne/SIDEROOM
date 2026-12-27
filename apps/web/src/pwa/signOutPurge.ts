@@ -6,12 +6,15 @@
  * - the signed-in app files and shell the service worker keeps (`sr-app-*`, SEC-ENT-002);
  * - files shared into SIDE ROOM from another app and not yet attached (IndexedDB `sr-share`);
  * - the Library's offline chapters (Cache Storage `sr-library-offline-v1` and its registry, LIB-RDR-015);
+ * - unsent composer drafts and past searches (localStorage);
+ * - this browser's push subscription, so it stops receiving message text (D-1060);
  * - the Notes key this browser holds (IndexedDB `sr-tools-notes`, SEC-AUD-136; every account's, the key database is
  *   deleted whole), and an open Notes store is locked. `Clear-Site-Data` removes it too, but some browsers ignore it.
  *
  * Never rejects: a part that cannot be removed (storage blocked) does not stop the others or the sign-out.
  */
 import { clearOfflineCache } from '../library/reader/offlineCache';
+import { clearTypedText } from '../lounge/drafts';
 import { purgeNotesKeys } from './notesKeys';
 import { purgeAppCaches } from './purge';
 import { clearSharedFiles } from './shareFiles';
@@ -22,8 +25,20 @@ import { clearSharedFiles } from './shareFiles';
  */
 const clearLibraryOffline = () => clearOfflineCache();
 
+/** Local only: by now the session may be gone, so the server row is the server's to remove. */
+async function unsubscribePush(): Promise<void> {
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    await (await reg?.pushManager?.getSubscription())?.unsubscribe();
+  } catch {
+    /* no push here, or the browser refuses: the server still stops sending */
+  }
+}
+
 export async function purgeOnSignOut(): Promise<void> {
+  clearTypedText();
   await Promise.all([
+    unsubscribePush(),
     purgeNotesKeys(),
     purgeAppCaches(),
     clearSharedFiles(),

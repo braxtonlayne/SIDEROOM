@@ -28,6 +28,7 @@ import { findBridgedMember, useBridgedMembers } from './bridge/members';
 import { useHiddenAuthors } from './shell/hiddenAuthors';
 import { useNotifSettings } from './shell/notifSettings';
 import { failWith, reportActionError } from './actionError';
+import { claimTypedText } from './drafts';
 import { markLoadFailed, useLoadFailed } from './loadFailures';
 import {
   basePermissions,
@@ -573,8 +574,15 @@ export const LIVE_ACTIONS: LoungeActions = {
 /** Opens the gateway for as long as the Lounge is mounted (one connection per page). */
 export function LiveDataConnection({ children }: { children: ReactNode }) {
   useEffect(() => {
+    const offOwner = useStore.subscribe((s, prev) => {
+      if (s.currentUserId && s.currentUserId !== prev.currentUserId)
+        claimTypedText(s.currentUserId);
+    });
     connectGateway();
-    return () => disconnectGateway();
+    return () => {
+      offOwner();
+      disconnectGateway();
+    };
   }, []);
   return <>{children}</>;
 }
