@@ -1,6 +1,7 @@
 //! Web Push subscription management (LNG-NTF-003): the VAPID public key and the
 //! caller's own browser subscriptions. Delivery lives in `sr-server` (`push_notify`).
 
+use crate::auth::AuthKind;
 use crate::routes::social::error::{ApiJson, MsgResult, invalid};
 use crate::routes::social::util::actor;
 use crate::state::AppState;
@@ -90,8 +91,9 @@ pub async fn vapid_key(p: Principal, Ext(deps): Ext<PushDeps>) -> MsgResult<Json
     }))
 }
 
-/// Register (or refresh) this browser's push subscription. Re-registering the same
-/// endpoint replaces it; a user keeps at most 10 devices, the oldest is dropped.
+/// Register (or refresh) this browser's push subscription. It is pushed to only while the session
+/// that registered it is live. Re-registering the same endpoint replaces it; a user keeps at most
+/// 10 devices, the oldest is dropped.
 #[utoipa::path(
     post,
     path = "/users/@me/push-subscriptions",
@@ -105,6 +107,10 @@ pub async fn subscribe(
     ApiJson(body): ApiJson<PushSubscriptionBody>,
 ) -> MsgResult<StatusCode> {
     let me = actor(&p)?;
+    // D-1060: the subscription lives and dies with the browser session that made it.
+    let AuthKind::Session { session_id } = p.kind else {
+        return Err(sr_core::ErrorCode::MissingAccess.into());
+    };
     let sub = Subscription {
         endpoint: body.endpoint,
         p256dh: body.keys.p256dh,
@@ -122,6 +128,7 @@ pub async fn subscribe(
         .upsert(
             (deps.next_id)(),
             me.get(),
+            u64::try_from(session_id).unwrap_or(0),
             &sub,
             &device,
             sr_push::MAX_SUBSCRIPTIONS_PER_USER,
@@ -258,6 +265,18 @@ mod tests {
         )
         .await
         .unwrap();
+        assert!(store.for_users(&[7]).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_a_browser_session_can_register_a_device() {
+        let (d, store) = deps();
+        let bot = Principal {
+            user_id: 7,
+            kind: AuthKind::Bot { application_id: 1 },
+        };
+        let ep = "https://push.example.test/bot";
+        assert!(subscribe(bot, Ext(d), ApiJson(body(ep))).await.is_err());
         assert!(store.for_users(&[7]).await.unwrap().is_empty());
     }
 
