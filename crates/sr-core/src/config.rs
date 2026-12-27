@@ -901,11 +901,11 @@ mod tests {
     #[test]
     fn a_discontinued_gif_provider_leaves_the_picker_off() {
         let gif = |provider: &str| {
-            Config::from_figment(&Figment::from(Serialized::defaults(Config::default())).merge(
-                Toml::string(&format!(
-                    "[gif]\nprovider = \"{provider}\"\napi_key = \"made-up\""
+            Config::from_figment(
+                &Figment::from(Serialized::defaults(Config::default())).merge(Toml::string(
+                    &format!("[gif]\nprovider = \"{provider}\"\napi_key = \"made-up\""),
                 )),
-            ))
+            )
             .unwrap()
             .gif
         };

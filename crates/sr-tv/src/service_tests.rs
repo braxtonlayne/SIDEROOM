@@ -1730,11 +1730,7 @@ struct OnlyMember;
 
 #[async_trait::async_trait]
 impl crate::access::ChannelAccess for OnlyMember {
-    async fn may_watch(
-        &self,
-        viewer: Viewer,
-        _pool: PoolSource,
-    ) -> crate::error::TvResult<bool> {
+    async fn may_watch(&self, viewer: Viewer, _pool: PoolSource) -> crate::error::TvResult<bool> {
         Ok(viewer.user_id == 5)
     }
 }
@@ -1749,7 +1745,8 @@ async fn a_server_channel_party_opens_for_a_member_of_that_server_only() {
     rec.input.pool = PoolSource::Guild { guild_id: 900 };
     e.repo.update_channel(id, &rec.input, 0).await.unwrap();
     // Server 900 draws from the shelf the show is on.
-    e.catalog.allow_mounts(rec.input.pool, vec![item(7, "Cowboy Bebop", 30).mount_id]);
+    e.catalog
+        .allow_mounts(rec.input.pool, vec![item(7, "Cowboy Bebop", 30).mount_id]);
 
     assert!(e.svc.resolve_live(5, false, Some(900), id).await.is_ok());
     for (user, guild) in [(7, Some(900)), (5, Some(901)), (5, None)] {

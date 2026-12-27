@@ -1437,8 +1437,7 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> anyhow::Res
     );
     call_recorder.bind(messages.clone());
 
-    let profile_rules =
-        spawn_profile_rules(lag_bus.tap(), settings_deps.clone(), messages.clone());
+    let profile_rules = spawn_profile_rules(lag_bus.tap(), settings_deps.clone(), messages.clone());
 
     // The feature modules speak as the system user (and send scheduled messages as their authors) through the
     // message stack; the scheduler job dispatches what is due.

@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sr_api::routes::search::SearchDeps;
 use sr_chat::Message;
-use sr_chat::repo::{ChatRepository, MessageStore, Page, UserLookup};
+use sr_chat::repo::{ChatRepository, MessageStore, Page};
 use sr_core::{ChannelId, GuildId, MessageId, UserId};
 use sr_db::jobs::{self, Job, NewJob};
 use sr_db::runner::{HandlerError, JobRunner};

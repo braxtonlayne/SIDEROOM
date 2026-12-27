@@ -399,7 +399,10 @@ mod tests {
         let c = EsploraChain::new("https://esplora.example/api", http);
         let txs = c.address_txs("bc1qme").await.unwrap();
         assert_eq!(txs.len(), ESPLORA_PAGE + 1);
-        assert!(txs.iter().any(|t| t.txid == "feed" && t.amount_sats == 5000));
+        assert!(
+            txs.iter()
+                .any(|t| t.txid == "feed" && t.amount_sats == 5000)
+        );
     }
 
     #[tokio::test]

@@ -481,12 +481,7 @@ impl PaymentRepo for PgPaymentRepo {
         rows.iter().map(wallet_from).collect()
     }
 
-    async fn reactivate_wallet(
-        &self,
-        id: i64,
-        network: &str,
-        gap_limit: u32,
-    ) -> PayResult<Wallet> {
+    async fn reactivate_wallet(&self, id: i64, network: &str, gap_limit: u32) -> PayResult<Wallet> {
         let mut tx = self.pool.begin().await.map_err(pe)?;
         sqlx::query("UPDATE payment_wallets SET active = FALSE WHERE active")
             .execute(&mut *tx)

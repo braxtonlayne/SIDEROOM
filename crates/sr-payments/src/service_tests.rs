@@ -417,7 +417,10 @@ async fn dismiss_waits_until_a_credited_payment_is_final() {
     assert!(matches!(dismiss().await, Err(PayError::Conflict(_))));
     r.chain.set_tip(106);
     r.poll(inv.id).await;
-    assert_eq!(dismiss().await.unwrap().invoice.state, InvoiceState::Resolved);
+    assert_eq!(
+        dismiss().await.unwrap().invoice.state,
+        InvoiceState::Resolved
+    );
     assert_eq!(active_patron_grants(&r), 1);
 }
 

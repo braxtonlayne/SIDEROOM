@@ -975,7 +975,10 @@ async fn scoped_totals_follow_the_reading_audience() {
     assert_eq!(r.friends.count, 0);
     assert_eq!((r.known.count, r.known.average), (1, Some(8.0)));
 
-    for (scope, readers) in [(RankingScope::Friends, None), (RankingScope::Known, Some(1))] {
+    for (scope, readers) in [
+        (RankingScope::Friends, None),
+        (RankingScope::Known, Some(1)),
+    ] {
         let ranked = e
             .svc
             .rankings_scoped(me, scope, RankingPeriod::Week, None, None)
