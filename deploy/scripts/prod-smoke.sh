@@ -499,8 +499,9 @@ stage_upgrade_apply() {
   log "UPGRADE.md step 4: SR_IMAGE -> $SMOKE_IMAGE (the image is already loaded on this host: nothing to pull)"
   set_image "$SMOKE_IMAGE"
   log "UPGRADE.md step 5: the web build is the same directory (SR_WEB_DIR), nothing to unpack"
-  log "UPGRADE.md step 6: sr-cli upgrade --dry-run, then sr-cli upgrade --no-backup, with the new image and the old server still up"
+  log "UPGRADE.md step 6: sr-cli upgrade --dry-run, then sr-cli upgrade --no-backup, with the new image; the old server is stopped first (wave 116 release)"
   sr_cli_c upgrade --dry-run
+  dc stop sr-server
   sr_cli_c upgrade --no-backup
   log "$(q sideroom "select count(*) from _sqlx_migrations") migrations applied (was $(cat "$(upgrade_state migrations)") at the backup)"
   log "UPGRADE.md step 7: restart sr-server on the new image"
