@@ -99,6 +99,41 @@ describe('automatic read marks', () => {
   });
 });
 
+describe('the NEW divider', () => {
+  const two = () => [msg('100', { content: 'read' }), msg('101', { content: 'fresh' })];
+  const readUpTo = (id: string) => ({
+    c1: { channel_id: 'c1', last_message_id: id, mention_count: 0 },
+  });
+  beforeEach(() => {
+    baseHandlers();
+    recordAcks();
+  });
+
+  it('shows when the channel is known only after the page is drawn', async () => {
+    seedLounge({ messages: two() });
+    const { channels, channelIdsByGuild } = useStore.getState();
+    useStore.setState({ channels: {}, channelIdsByGuild: {}, readStates: {} });
+    at('/channels/g1/c1');
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    act(() => useStore.setState({ channels, channelIdsByGuild, readStates: readUpTo('100') }));
+    const log = await screen.findByRole('log', { name: 'Messages in general' });
+    expect(await within(log).findByRole('separator', { name: 'New messages' })).toBeInTheDocument();
+  });
+
+  it('shows in a direct message', async () => {
+    seedLounge({
+      messages: two(),
+      channels: {
+        c1: { id: 'c1', type: 1, recipients: [{ id: '2', username: 'bob' }] },
+      },
+    });
+    useStore.setState({ channelIdsByGuild: { '@me': ['c1'] }, readStates: readUpTo('100') });
+    at('/channels/@me/c1');
+    const log = await screen.findByRole('log');
+    expect(await within(log).findByRole('separator', { name: 'New messages' })).toBeInTheDocument();
+  });
+});
+
 describe('read marks on opening', () => {
   const unread = () => [
     msg('100', { content: 'first' }),

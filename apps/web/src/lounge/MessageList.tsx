@@ -40,7 +40,7 @@ import { ReactorsModal } from './msg/Reactors';
 import { useStore } from '../store';
 import { jumpingTo, readingAt } from '../store/reading';
 import { cmpId } from '../store/reducer';
-import { buildRows, estimateRow } from './messageRows';
+import { buildRows, estimateRow, grewAtEnd } from './messageRows';
 import { openProfilePopout } from './profile/popoutStore';
 import { bridgedColor, findBridgedMember, useBridgedMembers } from './bridge/members';
 import { DmWelcome } from './shell/DmWelcome';
@@ -321,6 +321,7 @@ export function MessageList({
   useLayoutEffect(() => {
     if (prevLast.current !== undefined && prevLast.current !== lastKey) {
       const own = lastMsg?.author.id === me.id;
+      const ownArrived = own && grewAtEnd(rows, prevLast.current);
       if (own && lastMsg?.pending) {
         atBottomRef.current = true;
         setAtBottom(true);
@@ -330,7 +331,7 @@ export function MessageList({
         settleUntil.current = performance.now() + SETTLE_MS;
         scrollToEnd();
         if (targetId && !inThread) goto(guildId ?? '@me', channelId);
-      } else if (wasLatest.current && (atBottomRef.current || own)) {
+      } else if (wasLatest.current && (atBottomRef.current || ownArrived)) {
         scrollToEnd();
       }
     }
@@ -338,6 +339,7 @@ export function MessageList({
     wasLatest.current = atLatest ?? true;
   }, [
     lastKey,
+    rows,
     lastMsg,
     me.id,
     scrollToEnd,
