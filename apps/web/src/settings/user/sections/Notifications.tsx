@@ -13,11 +13,11 @@ import {
   type GuildSettings,
 } from '../api';
 import { WebPushCard } from '../../../pwa/WebPushCard';
-import { Card, Loaded, SectionTitle, Unavailable } from '../parts';
+import { Card, fmtDate, Loaded, SectionTitle } from '../parts';
+import { useVoiceSettings } from '../../../voice/settings';
 import { KeywordsCard } from './KeywordsCard';
 import { PlatformDmCard } from './AccountSwitchCards';
 import { setNotifDefault } from '../../../lounge/shell/notifDefaults';
-import { PUSH_INACTIVE_CHOICES } from '../prefs';
 import type { PrefsFormProps } from './Appearance';
 
 type Perm = NotificationPermission | 'unsupported';
@@ -41,8 +41,13 @@ const LEVEL_OPTIONS: { value: string; label: MessageKey }[] = [
   { value: '2', label: 'settings.notifications.levelNothing' },
 ];
 
-const muteValue = (s: GuildSettings) =>
-  !s.muted ? 'off' : String(s.mute_config?.selected_time_window ?? -1);
+/** The server keeps no chosen window for a timed mute, only when it ends; one that has ended is not a mute. */
+const muteValue = (s: GuildSettings) => {
+  if (!s.muted) return 'off';
+  const end = s.mute_config?.end_time;
+  if (end) return Date.parse(end) <= Date.now() ? 'off' : 'until';
+  return String(s.mute_config?.selected_time_window ?? -1);
+};
 const levelValue = (s: GuildSettings) =>
   s.message_notifications === null ? 'inherit' : String(s.message_notifications);
 
@@ -86,15 +91,28 @@ function ServerRow({ guild }: { guild: GuildLite }) {
           />
           <Select
             aria-label={t('settings.notifications.muteAria', { name: guild.name })}
-            options={MUTE_OPTIONS.map((o) => ({ value: o.value, label: t(o.label) }))}
+            options={[
+              ...(muteValue(res.data) === 'until'
+                ? [
+                    {
+                      value: 'until',
+                      label: t('settings.notifications.muteUntil', {
+                        time: fmtDate(res.data.mute_config?.end_time ?? ''),
+                      }),
+                    },
+                  ]
+                : []),
+              ...MUTE_OPTIONS.map((o) => ({ value: o.value, label: t(o.label) })),
+            ]}
             value={muteValue(res.data)}
-            onValueChange={(v) =>
+            onValueChange={(v) => {
+              if (v === 'until') return;
               void apply(
                 v === 'off'
                   ? { muted: false }
                   : { muted: true, mute_config: { selected_time_window: Number(v) } },
-              )
-            }
+              );
+            }}
           />
         </div>
       ) : res.loading ? (
@@ -107,6 +125,7 @@ function ServerRow({ guild }: { guild: GuildLite }) {
 }
 
 const DEFAULT_LEVELS: { value: string; label: MessageKey }[] = [
+  { value: 'inherit', label: 'settings.notifications.levelFollow' },
   { value: '0', label: 'settings.notifications.levelAll' },
   { value: '1', label: 'settings.notifications.levelMentions' },
   { value: '2', label: 'settings.notifications.levelNothing' },
@@ -121,7 +140,7 @@ function DefaultLevelCard() {
   const choose = async (value: string) => {
     setError(null);
     const before = res.data;
-    const level = Number(value);
+    const level = value === 'inherit' ? null : Number(value);
     res.setData({ message_notifications: level });
     try {
       const saved = await patchNotificationDefaults(level);
@@ -144,7 +163,7 @@ function DefaultLevelCard() {
         {(d) => (
           <RadioGroup
             legend={t('settings.notifications.defaultTitle')}
-            value={String(d.message_notifications ?? 1)}
+            value={String(d.message_notifications ?? 'inherit')}
             onValueChange={(v) => void choose(v)}
           >
             {DEFAULT_LEVELS.map((l) => (
@@ -165,6 +184,9 @@ function DefaultLevelCard() {
 export function NotificationsSection({ prefs, setPrefs }: PrefsFormProps) {
   const t = useT();
   const guilds = useResource(listGuilds);
+  // The one ring setting (Voice & Video, "Incoming call ring"); it saves at once.
+  const ringOn = useVoiceSettings((s) => s.settings.soundRing);
+  const updateVoice = useVoiceSettings((s) => s.update);
   const [perm, setPerm] = useState<Perm>(permission);
   useEffect(() => setPerm(permission()), []);
   const ask = async () => {
@@ -211,8 +233,8 @@ export function NotificationsSection({ prefs, setPrefs }: PrefsFormProps) {
           />
           <Switch
             label={t('settings.notifications.soundCall')}
-            checked={prefs.soundCall}
-            onChange={(e) => setPrefs({ soundCall: e.target.checked })}
+            checked={ringOn}
+            onChange={(e) => updateVoice({ soundRing: e.target.checked })}
           />
         </div>
       </Card>
@@ -249,31 +271,9 @@ export function NotificationsSection({ prefs, setPrefs }: PrefsFormProps) {
         title={t('settings.notifications.pushTitleNow')}
         description={t('settings.notifications.pushDescNow')}
       >
-        <div className="us-stack">
-          <label className="us-muted" id="us-push-label">
-            {t('settings.notifications.pushAfter')}
-          </label>
-          <Select
-            aria-labelledby="us-push-label"
-            options={PUSH_INACTIVE_CHOICES.map((m) => ({
-              value: String(m),
-              label:
-                m === 0
-                  ? t('settings.notifications.never')
-                  : m === 60
-                    ? t('settings.notifications.oneHour')
-                    : t('settings.notifications.minutes', { n: m }),
-            }))}
-            value={String(prefs.pushInactiveMinutes)}
-            onValueChange={(v) => setPrefs({ pushInactiveMinutes: Number(v) })}
-          />
-        </div>
-        <Unavailable>{t('settings.notifications.pushUnavailableNow')}</Unavailable>
-      </Card>
-      <PlatformDmCard />
-      <Card id="us-webpush" title={t('pwa.push.title')}>
         <WebPushCard />
       </Card>
+      <PlatformDmCard />
       <Card
         id="us-servers"
         title={t('settings.notifications.serversTitle')}

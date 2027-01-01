@@ -412,6 +412,8 @@ interface Overlay {
   /** Selector of the overlay's own root when it is not a dialog or menu. */
   sel?: string;
   closeSel?: string;
+  /** The control it opens from is not there on this server: skip it. */
+  absent?: (page: Page) => Promise<boolean>;
   open: (page: Page, size: Size, w: World) => Promise<void>;
   /** How it closes (default: Escape). */
   close?: (page: Page, size: Size) => Promise<void>;
@@ -445,6 +447,11 @@ const OVERLAYS: Overlay[] = [
   },
   {
     id: 'gif-picker',
+    // No button without a GIF provider (D-1055).
+    absent: async (p) =>
+      (await wrap(p)
+        .getByRole('button', { name: /^Open GIF picker$/ })
+        .count()) === 0,
     open: (p, s) => hit(wrap(p).getByRole('button', { name: /^Open GIF picker$/ }), s),
   },
   {
@@ -596,6 +603,7 @@ async function overlays(browser: Browser, ownerCtx: BrowserContext) {
             await page.goto(path, { waitUntil: 'domcontentloaded', timeout: 15_000 });
             await idle(page, 4000);
             await page.waitForTimeout(500);
+            if (await o.absent?.(page)) return;
             await o.open(page, size, w);
             await page.waitForTimeout(500);
             const m = await page.evaluate(measureOverlay, {

@@ -1,7 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { NativeSelect } from '@sideroom/ui';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ConfirmDialog, NativeSelect } from '@sideroom/ui';
 import { useEffect, useMemo, useState } from 'react';
 import { useT, type MessageKey } from '../../i18n';
+import { isIosDevice } from '../../player/platform';
 import { useGuilds } from '../../store/hooks';
 import {
   EQ_FREQS,
@@ -90,6 +91,9 @@ function useListProps(p: SectionProps) {
 
 // ------------------------------------------------------------------------------------------- search
 
+/** How many tracks one "Load more" adds. */
+const PAGE_SIZE = 50;
+
 export function SearchSection(p: SectionProps) {
   const t = useT();
   const [text, setText] = useState('');
@@ -98,14 +102,24 @@ export function SearchSection(p: SectionProps) {
     const h = setTimeout(() => setQ(text), 250);
     return () => clearTimeout(h);
   }, [text]);
-  const res = useQuery({
+  const res = useInfiniteQuery({
     queryKey: ['music', 'search', q],
-    queryFn: () => fetchLibrary({ ...(q.trim() ? { q } : {}), limit: 50 }),
+    queryFn: ({ pageParam }) =>
+      fetchLibrary({
+        ...(q.trim() ? { q } : {}),
+        limit: PAGE_SIZE,
+        ...(pageParam ? { offset: pageParam } : {}),
+      }),
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => {
+      const have = pages.reduce((n, page) => n + page.items.length, 0);
+      return last.items.length > 0 && have < last.total ? have : undefined;
+    },
     staleTime: 30_000,
   });
   const lp = useListProps(p);
-  const tracks = useMemo(() => res.data?.items ?? [], [res.data]);
-  useStartTagger(res.data?.items);
+  const tracks = useMemo(() => res.data?.pages.flatMap((page) => page.items) ?? [], [res.data]);
+  useStartTagger(res.data ? tracks : undefined);
   return (
     <div role="search" className="sr-mlib-sect">
       <input
@@ -126,7 +140,7 @@ export function SearchSection(p: SectionProps) {
       {tracks.length > 0 && (
         <>
           <p className="sr-mlib-note" aria-live="polite">
-            {t('music.lib.search.count', { n: res.data?.total ?? tracks.length })}
+            {t('music.lib.search.count', { n: res.data?.pages[0]?.total ?? tracks.length })}
           </p>
           <div className="sr-mlib-bar">
             <button type="button" className="sr-mlib-btn" onClick={() => lp.act.play(tracks, 0)}>
@@ -139,6 +153,18 @@ export function SearchSection(p: SectionProps) {
             onPlay={(i) => lp.act.play(tracks, i)}
             {...lp.props}
           />
+          {res.hasNextPage && (
+            <div className="sr-mlib-bar">
+              <button
+                type="button"
+                className="sr-mlib-btn"
+                disabled={res.isFetchingNextPage}
+                onClick={() => void res.fetchNextPage()}
+              >
+                {t('music.lib.search.more')}
+              </button>
+            </div>
+          )}
           <RescanBar tracks={tracks} />
         </>
       )}
@@ -187,9 +213,13 @@ export function RecentSection(p: SectionProps) {
   const t = useT();
   const qc = useQueryClient();
   const rec = useQuery({ queryKey: KEYS.recent, queryFn: () => listRecent(50), staleTime: 10_000 });
+  const [asking, setAsking] = useState(false);
   const clear = useMutation({
     mutationFn: clearRecent,
-    onSettled: () => qc.invalidateQueries({ queryKey: KEYS.recent }),
+    onSettled: () => {
+      setAsking(false);
+      return qc.invalidateQueries({ queryKey: KEYS.recent });
+    },
   });
   const lp = useListProps(p);
   const tracks = useMemo(() => rec.data?.items.map((i) => i.track) ?? [], [rec.data]);
@@ -205,10 +235,25 @@ export function RecentSection(p: SectionProps) {
             <button type="button" className="sr-mlib-btn" onClick={() => lp.act.play(tracks, 0)}>
               {t('music.lib.panel.playAll')}
             </button>
-            <button type="button" className="sr-mlib-btn" onClick={() => clear.mutate()}>
+            <button type="button" className="sr-mlib-btn" onClick={() => setAsking(true)}>
               {t('music.lib.recent.clear')}
             </button>
           </div>
+          {clear.isError && (
+            <p className="sr-mlib-note" role="alert">
+              {t('music.lib.recent.clearFailed')}
+            </p>
+          )}
+          <ConfirmDialog
+            open={asking}
+            danger
+            title={t('music.lib.recent.clearTitle')}
+            description={t('music.lib.recent.clearBody')}
+            confirmLabel={t('music.lib.recent.clear')}
+            loading={clear.isPending}
+            onConfirm={() => clear.mutate()}
+            onCancel={() => setAsking(false)}
+          />
           <TrackList
             label={t('music.lib.recent.list')}
             tracks={tracks}
@@ -336,10 +381,14 @@ function PlaylistDetailView(p: { id: string; guildId: string | null; onBack(): v
     onSuccess: () => setRenaming(null),
     onSettled: refresh,
   });
+  const [asking, setAsking] = useState(false);
   const drop = useMutation({
     mutationFn: () => deletePlaylist(p.id),
     onSuccess: p.onBack,
-    onSettled: refresh,
+    onSettled: () => {
+      setAsking(false);
+      refresh();
+    },
   });
   const detail = d.data;
   const tracks = useMemo(() => detail?.items.map((i) => i.track) ?? [], [detail]);
@@ -395,11 +444,26 @@ function PlaylistDetailView(p: { id: string; guildId: string | null; onBack(): v
               </button>
             )}
             {can && (
-              <button type="button" className="sr-mlib-btn" onClick={() => drop.mutate()}>
+              <button type="button" className="sr-mlib-btn" onClick={() => setAsking(true)}>
                 {t('music.lib.playlists.delete')}
               </button>
             )}
           </div>
+          {drop.isError && (
+            <p className="sr-mlib-note" role="alert">
+              {t('music.lib.playlists.deleteFailed')}
+            </p>
+          )}
+          <ConfirmDialog
+            open={asking}
+            danger
+            title={t('music.lib.playlists.deleteTitle')}
+            description={t('music.lib.playlists.deleteBody', { name: detail.playlist.name })}
+            confirmLabel={t('music.lib.playlists.delete')}
+            loading={drop.isPending}
+            onConfirm={() => drop.mutate()}
+            onCancel={() => setAsking(false)}
+          />
           {detail.hidden > 0 && (
             <p className="sr-mlib-note">{t('music.lib.panel.hidden', { n: detail.hidden })}</p>
           )}
@@ -469,6 +533,13 @@ export function EqSection() {
   const port = getPlayerPort();
   const gains = normalizeGains(s.eq);
   const preset = matchPreset(gains);
+  // D-1077: music plays without Web Audio there, so neither control would do anything.
+  if (isIosDevice())
+    return (
+      <div className="sr-mlib-sect">
+        <p className="sr-mlib-note">{t('music.lib.eq.unavailableIos')}</p>
+      </div>
+    );
   return (
     <div className="sr-mlib-sect">
       <div className="sr-mlib-bar">

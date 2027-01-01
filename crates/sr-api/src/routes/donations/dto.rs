@@ -52,7 +52,6 @@ pub struct DonationConfigView {
     pub network: Option<String>,
     pub confirmations: u32,
     pub invoice_expiry_minutes: u32,
-    pub rate_lock_minutes: u32,
     pub patron: PatronOffer,
     pub levels: Vec<LevelOffer>,
     #[schema(value_type = Object)]
@@ -113,8 +112,14 @@ pub struct InvoiceView {
     /// `sats` as a BTC decimal string.
     pub btc: String,
     pub address: String,
-    /// `bitcoin:ADDRESS?amount=BTC&label=...`
+    /// `bitcoin:ADDRESS?amount=BTC&label=...`, for what is still missing (`due_sats`).
     pub bip21: String,
+    /// The payer may still send to the address: something is missing and it is still watched.
+    pub payable: bool,
+    /// What is still to send: the shortfall when underpaid, else `sats`.
+    pub due_sats: i64,
+    /// `due_sats` as a BTC decimal string.
+    pub due_btc: String,
     pub network: String,
     pub guild_id: Option<String>,
     pub months: Option<u32>,
@@ -139,7 +144,13 @@ pub struct InvoiceView {
 }
 
 impl InvoiceView {
-    pub fn build(inv: &Invoice, txs: &[TxRecord], explorer: Option<String>, now_ms: i64) -> Self {
+    pub fn build(
+        inv: &Invoice,
+        txs: &[TxRecord],
+        explorer: Option<String>,
+        now_ms: i64,
+        late_watch_days: u32,
+    ) -> Self {
         let sats = u64::try_from(inv.sats).unwrap_or(0);
         Self {
             id: inv.id.to_string(),
@@ -150,6 +161,11 @@ impl InvoiceView {
             btc: sr_payments::descriptor::btc_string(sats),
             address: inv.address.clone(),
             bip21: sr_payments::PaymentService::bip21_uri(inv),
+            payable: inv.payable(late_watch_days, now_ms),
+            due_sats: inv.due_sats(),
+            due_btc: sr_payments::descriptor::btc_string(
+                u64::try_from(inv.due_sats()).unwrap_or(0),
+            ),
             network: inv.network.clone(),
             guild_id: inv.guild_id.map(|g| g.to_string()),
             months: inv.months,
@@ -327,6 +343,23 @@ pub struct WalletStatus {
     pub next_index: u32,
     pub gap_limit: u32,
     pub gap_used: u32,
+    /// The accounts holding the unused addresses, most first.
+    pub gap_holders: Vec<GapHolderView>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct GapHolderView {
+    /// `0` for an invoice detached from its account.
+    pub user_id: String,
+    pub user_name: Option<String>,
+    pub count: u32,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct GapLimitBody {
+    /// 1 to 1000, and never below the addresses already unused in a row.
+    pub gap_limit: u32,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

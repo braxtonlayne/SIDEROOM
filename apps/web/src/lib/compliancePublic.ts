@@ -14,6 +14,8 @@ export interface CompliancePublic {
   invite_initial_credits?: number;
   /** The operator locked the doors (`invites.locked`): no registration succeeds, the entrance says so. */
   doors_closed?: boolean;
+  /** Discord sign-in is set up on this server; without it the entrance offers no Discord button. */
+  discord_sign_in?: boolean;
   operator_country?: string;
   operator_contact?: string;
 }

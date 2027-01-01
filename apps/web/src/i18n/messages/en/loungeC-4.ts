@@ -20,7 +20,7 @@ export default {
   'lounge.threadPane.label': 'Thread: {name}',
   'lounge.threadPane.following': 'Following',
   'lounge.threadPane.follow': 'Follow',
-  'lounge.threadPane.close': 'Close thread',
+  'lounge.threadPane.close': 'Close panel',
   'lounge.threadPane.missing': 'This thread no longer exists, or you cannot see it.',
   'lounge.threadPane.archived': 'This thread is archived. Sending a message brings it back.',
 

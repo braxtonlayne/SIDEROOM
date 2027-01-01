@@ -219,6 +219,13 @@ async fn ratings_aggregate_per_scope() {
     );
     e.befriend(me.user_id, friend.user_id).await;
     e.share_server(&[me.user_id, neighbour.user_id]).await;
+    // A server mate's reading counts only once they share it with everyone (D-229).
+    set_blob(
+        &e,
+        neighbour.user_id,
+        json!({"library": {"share_reading": "everyone"}}),
+    )
+    .await;
     let s = e.series("Berserk", false).await;
 
     assert!(e.svc.rate(me, s, 0).await.is_err());
@@ -887,6 +894,13 @@ async fn scoped_rankings_respect_the_activity_settings() {
     )
     .await;
     set(paused.user_id, serde_json::json!({ "paused": true })).await;
+    // A server mate counts for "people you know" only after choosing `everyone` (D-229).
+    set_blob(
+        &e,
+        mate.user_id,
+        json!({"library": {"share_reading": "everyone"}}),
+    )
+    .await;
     // `sharer` shows adult titles; `hider` keeps the default (hidden).
     set(
         sharer.user_id,
@@ -921,6 +935,73 @@ async fn scoped_rankings_respect_the_activity_settings() {
         .unwrap();
     assert_eq!(by(&global, open), Some(5));
     assert_eq!(global.scope, RankingScope::Global);
+    e.teardown().await;
+}
+
+/// Row 131 (D-1053): the reading audience binds every scoped total. `off` removes even a friend; a server mate
+/// counts only after choosing `everyone`; the default (friends) keeps them out.
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn scoped_totals_follow_the_reading_audience() {
+    let e = Env::new().await;
+    let (me, silent, quiet_mate, open_mate) = (
+        e.user().await,
+        e.user().await,
+        e.user().await,
+        e.user().await,
+    );
+    e.befriend(me.user_id, silent.user_id).await;
+    e.share_server(&[me.user_id, quiet_mate.user_id, open_mate.user_id])
+        .await;
+    set_blob(
+        &e,
+        silent.user_id,
+        json!({"library": {"share_reading": "off"}}),
+    )
+    .await;
+    set_blob(
+        &e,
+        open_mate.user_id,
+        json!({"library": {"share_reading": "everyone"}}),
+    )
+    .await;
+    let seed = e.series("Seed", false).await;
+    let cs = e.chapter(seed, 1.0).await;
+    let mut also = Vec::new();
+    for (v, score) in [(silent, 2), (quiet_mate, 4), (open_mate, 8)] {
+        let other = e.series(&format!("Also {score}"), false).await;
+        let c = e.chapter(other, 1.0).await;
+        e.progress(v.user_id, seed, cs, true).await;
+        e.progress(v.user_id, other, c, true).await;
+        e.svc.rate(v, seed, score).await.unwrap();
+        also.push(other);
+    }
+
+    let r = e.svc.ratings(me, seed).await.unwrap();
+    assert_eq!(r.global.count, 3);
+    assert_eq!(r.friends.count, 0);
+    assert_eq!((r.known.count, r.known.average), (1, Some(8.0)));
+
+    for (scope, readers) in [
+        (RankingScope::Friends, None),
+        (RankingScope::Known, Some(1)),
+    ] {
+        let ranked = e
+            .svc
+            .rankings_scoped(me, scope, RankingPeriod::Week, None, None)
+            .await
+            .unwrap();
+        let got = ranked
+            .items
+            .iter()
+            .find(|i| i.series_id == seed)
+            .map(|i| i.readers);
+        assert_eq!(got, readers);
+    }
+
+    let related = e.svc.related(me, seed, None).await.unwrap();
+    let ids: Vec<i64> = related.iter().map(|r| r.series_id).collect();
+    assert_eq!(ids, [also[2]]);
     e.teardown().await;
 }
 

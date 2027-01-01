@@ -5,13 +5,6 @@ export default {
   'settings.overview.systemFlagBoost': 'A message when someone boosts the server',
   'settings.overview.systemFlagTips': 'Helpful tips for setting up the server',
   'settings.overview.systemFlagReplies': 'A Wave to say hi reply button on welcome messages',
-  'settings.overview.widgetTitle': 'Server widget',
-  'settings.overview.widgetDescription':
-    'Let other sites show who is online and invite people to a channel.',
-  'settings.overview.widgetEnable': 'Enable the server widget',
-  'settings.overview.widgetChannel': 'Invite channel',
-  'settings.overview.widgetNoChannel': 'No invite channel',
-  'settings.overview.widgetSaved': 'Widget settings saved.',
   'settings.protection.loading': 'Loading protection settings',
   'settings.protection.mfaTitle': 'Two-factor authentication for moderation',
   'settings.protection.mfaDescription':

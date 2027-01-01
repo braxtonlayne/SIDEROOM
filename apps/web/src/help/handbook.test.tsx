@@ -9,6 +9,7 @@ import { t } from '../i18n';
 import { resetCompliancePublic } from '../lib/compliancePublic';
 import { APP_VERSION, hasUnseenNews, markNewsSeen } from '../lib/whatsNew';
 import { http, HttpResponse, server } from '../test/server';
+import { resetStudySurfaces, switchStudySurfacesOn } from '../study/testing';
 import { HANDBOOK_SECTIONS } from './Handbook';
 import { OPERATOR_SWITCHES } from './Operators';
 import { changelogBody } from './WhatsNew';
@@ -25,6 +26,8 @@ function at(path: string) {
 beforeEach(() => {
   resetCompliancePublic();
   localStorage.clear();
+  // The submit section shows only with the upload queues on (D-400).
+  switchStudySurfacesOn();
 });
 
 describe('the handbook', () => {
@@ -77,6 +80,16 @@ describe('the handbook', () => {
         expect(leaf?.status, l.href).not.toBe('notFound');
       }
     }
+  });
+
+  it('leaves out the submit section while uploads are switched off', async () => {
+    resetStudySurfaces();
+    at('/help');
+    await screen.findByRole('heading', { level: 1, name: 'Help' });
+    expect(document.getElementById('submit')).toBeNull();
+    expect(screen.queryByText(t('help.handbook.submit.title'))).toBeNull();
+    const tv = t('help.handbook.tv.title');
+    expect(screen.getByRole('heading', { level: 2, name: tv })).toBeVisible();
   });
 
   it('says how many credits a new account gets, live, with a fallback while it is not known', async () => {

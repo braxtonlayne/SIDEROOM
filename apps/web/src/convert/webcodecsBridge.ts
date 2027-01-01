@@ -8,6 +8,7 @@ import {
   type ConvertOptions,
   type Converter,
   type ProbeResult,
+  type StreamInfo,
 } from './types';
 
 type Wc = typeof import('./webcodecs');
@@ -34,10 +35,14 @@ const CODEC: Record<string, string> = {
   eac3: 'ec-3',
 };
 
-/** ffmpeg's demuxer name (`matroska,webm`, `mov,mp4,...`) to the decision table's container. */
+/**
+ * ffmpeg's demuxer name (`matroska,webm`, `mov,mp4,...`) to the decision table's container. A `.mov` shares MP4's
+ * demuxer but the shelves do not play it, so it is `unknown` here: never `native`, always re-wrapped.
+ */
 export function sourceContainer(demuxer: string, fileName: string): SourceContainer {
   const d = demuxer.toLowerCase();
   const ext = /\.([^.]+)$/.exec(fileName)?.[1]?.toLowerCase() ?? '';
+  if (ext === 'mov') return 'unknown';
   if (d.startsWith('mov') || d.includes('mp4')) return 'mp4';
   // ffmpeg names Matroska and WebM with one demuxer; the extension tells them apart.
   if (d.startsWith('matroska')) return ext === 'webm' ? 'webm' : 'mkv';
@@ -47,9 +52,13 @@ export function sourceContainer(demuxer: string, fileName: string): SourceContai
   return 'unknown';
 }
 
-export function sourceInfo(probe: ProbeResult, file: File): SourceInfo {
+/** What the table is asked about: the first video stream with one audio stream (`null` for none). */
+export function sourceInfo(
+  probe: ProbeResult,
+  file: File,
+  a: StreamInfo | null = probe.streams.find((s) => s.kind === 'audio') ?? null,
+): SourceInfo {
   const v = probe.streams.find((s) => s.kind === 'video');
-  const a = probe.streams.find((s) => s.kind === 'audio');
   return {
     container: sourceContainer(probe.container, file.name),
     ...(v
@@ -76,16 +85,46 @@ export function sourceInfo(probe: ProbeResult, file: File): SourceInfo {
   };
 }
 
-/** Asks the decision table where the source should go; `null` when the module cannot load or the table throws. */
+/** The table's answer, plus which audio stream it was about (D-1079). */
+export type TrackPlan = ConvertPath & {
+  /** ffmpeg's index of the audio stream the plan uses. */
+  audioStream?: number;
+  /** The video could be made playable, but none of the audio streams can. */
+  audioBlocked?: boolean;
+};
+
+/**
+ * Asks the decision table where the source should go, trying each audio stream in turn: the first one that can be
+ * made playable decides (D-1079). `null` when the module cannot load or the table throws.
+ */
 export async function planWithWebCodecs(
   probe: ProbeResult,
   file: File,
   caps?: Capabilities,
-): Promise<ConvertPath | null> {
+): Promise<TrackPlan | null> {
   const wc = await loadWebCodecs();
   if (!wc) return null;
   try {
-    return await wc.decide(sourceInfo(probe, file), caps ?? wc.detectCapabilities());
+    const c = caps ?? wc.detectCapabilities();
+    let first: ConvertPath | null = null;
+    for (const [i, a] of probe.streams.filter((s) => s.kind === 'audio').entries()) {
+      const info = sourceInfo(probe, file, a);
+      const plan = await wc.decide(info, c);
+      first ??= plan;
+      if (plan.path === 'worker') continue;
+      // Uploaded unchanged, the browser would play the earlier track it cannot: re-wrap without it instead.
+      if (i > 0 && plan.path === 'native')
+        return {
+          path: 'remux',
+          container: info.container === 'webm' ? 'webm' : 'mp4',
+          reason: 'an earlier audio track does not play',
+          audioStream: a.index,
+        };
+      return { ...plan, audioStream: a.index };
+    }
+    const silent = await wc.decide(sourceInfo(probe, file, null), c);
+    if (!first) return silent;
+    return silent.path === 'worker' ? first : { ...first, audioBlocked: true };
   } catch {
     return null;
   }
@@ -96,7 +135,7 @@ export async function transcodeInTab(
   conv: Converter,
   file: File,
   probe: ProbeResult,
-  plan: Extract<ConvertPath, { path: 'webcodecs' }>,
+  plan: Extract<TrackPlan, { path: 'webcodecs' }>,
   o: ConvertOptions,
 ): Promise<ConvertedFile> {
   const wc = await loadWebCodecs();
@@ -110,8 +149,9 @@ export async function transcodeInTab(
         elapsedSec: 0,
         etaSec: null,
       });
+      const audioMap = plan.audioStream === undefined ? '0:a:0?' : `0:${plan.audioStream}`;
       const code = await engine.exec(
-        ['-i', inputPath, '-map', '0:v:0?', '-map', '0:a:0?', ...wc.FRAGMENT_ARGS, 'frag.mp4'],
+        ['-i', inputPath, '-map', '0:v:0?', '-map', audioMap, ...wc.FRAGMENT_ARGS, 'frag.mp4'],
         { signal: o.signal },
       );
       if (code !== 0) throw new ConvertError('ENGINE', `ffmpeg stopped with code ${code}.`);

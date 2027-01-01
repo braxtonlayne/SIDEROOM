@@ -20,6 +20,13 @@ export interface HiddenAuthors {
   ignored: ReadonlySet<Snowflake>;
 }
 
+/**
+ * Whether the rows only grew at the end since `lastKey` was the last one. After a reconnect the window is fetched
+ * again around the reader, and its last row is another message without anything having been added.
+ */
+export const grewAtEnd = (rows: readonly Row[], lastKey: string): boolean =>
+  rows.some((r) => r.key === lastKey);
+
 /** Message ids are snowflakes (time ordered) in production; mock ids are not, so compare by position. */
 export function buildRows(
   messages: readonly Message[],

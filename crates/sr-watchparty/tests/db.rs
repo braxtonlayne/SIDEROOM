@@ -100,7 +100,13 @@ struct FakeGate;
 
 #[async_trait]
 impl PlayGate for FakeGate {
-    async fn resolve_live(&self, adult: bool, channel_id: i64) -> Result<Resolved, GateError> {
+    async fn resolve_live(
+        &self,
+        _user: i64,
+        adult: bool,
+        _guild: Option<i64>,
+        channel_id: i64,
+    ) -> Result<Resolved, GateError> {
         let restricted = match channel_id {
             77 => false,
             78 => true,
@@ -2246,4 +2252,104 @@ async fn seek_during_an_auto_pause_keeps_the_buffering_deadline() {
     e.svc.tick(party.id).await.unwrap();
     let cont = e.svc.get(hv, party.id).await.unwrap();
     assert!(cont.playback.playing && !cont.playback.auto_paused);
+}
+
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn the_probed_length_of_the_video_wins_over_the_typed_runtime() {
+    let e = env().await;
+    let host = e.user().await;
+    // Asset 501 is Akira; the fake catalog says 100 seconds.
+    sqlx::query(
+        "INSERT INTO video_assets (id, filename, original_key, original_ext, original_size, duration_ms) \
+         VALUES (501, 'a.mp4', 'originals/501/source.mp4', 'mp4', 1, 90500)",
+    )
+    .execute(e.pool())
+    .await
+    .unwrap();
+    let party = e.svc.create(e.v(host).await, create(1)).await.unwrap();
+    assert_eq!(party.playback.duration_ms, Some(90_500));
+}
+
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn with_no_known_length_only_someone_with_control_can_say_it_ended() {
+    let e = env().await;
+    let (host, guest) = (e.user().await, e.user().await);
+    let (hv, gv) = (e.v(host).await, e.v(guest).await);
+    let party = e.svc.create(hv, create(1)).await.unwrap();
+    let join = JoinInput {
+        invite_code: party.invite_code.clone(),
+    };
+    e.svc.join(gv, party.id, join).await.unwrap();
+    sqlx::query("UPDATE watch_parties SET duration_ms = NULL WHERE id = $1")
+        .bind(party.id)
+        .execute(e.pool())
+        .await
+        .unwrap();
+    let playing = e
+        .svc
+        .command(hv, party.id, cmd(Action::Play))
+        .await
+        .unwrap();
+    let ended = |version| CommandInput {
+        expected_version: version,
+        ..cmd(Action::Ended)
+    };
+    assert_eq!(
+        e.svc
+            .command(gv, party.id, ended(Some(playing.version)))
+            .await
+            .unwrap_err(),
+        PartyError::Forbidden
+    );
+    assert_eq!(
+        e.svc.command(hv, party.id, ended(None)).await.unwrap_err(),
+        PartyError::Forbidden
+    );
+    let done = e
+        .svc
+        .command(hv, party.id, ended(Some(playing.version)))
+        .await
+        .unwrap();
+    assert!(!done.playing);
+}
+
+#[tokio::test]
+#[ignore = "needs SR_TEST_DATABASE_URL"]
+async fn losing_the_channel_takes_a_member_out_of_its_party() {
+    let e = env().await;
+    let (host, listener, chatter) = (e.user().await, e.user().await, e.user().await);
+    let channel = e
+        .channel(host, &[listener, chatter], host, ChannelKind::Voice)
+        .await;
+    let input = CreateInput {
+        channel_id: Some(channel),
+        ..create(1)
+    };
+    let party = e.svc.create(e.v(host).await, input).await.unwrap();
+    for u in [listener, chatter] {
+        let join = JoinInput { invite_code: None };
+        e.svc.join(e.v(u).await, party.id, join).await.unwrap();
+    }
+    for u in [listener, chatter] {
+        e.chan.perms.lock().unwrap().remove(&(u, channel));
+    }
+    e.chan.viewers.lock().unwrap().insert(channel, vec![host]);
+    // One who still sends requests is refused at once.
+    let beat = e
+        .svc
+        .heartbeat(e.v(chatter).await, party.id, HeartbeatInput::default())
+        .await
+        .unwrap();
+    assert!(!beat.member);
+    // One who only listens is taken out by the sweep.
+    e.svc.sweep().await.unwrap();
+    let left: Vec<i64> =
+        sqlx::query_scalar("SELECT user_id FROM watch_party_members WHERE party_id = $1")
+            .bind(party.id)
+            .fetch_all(e.pool())
+            .await
+            .unwrap();
+    assert_eq!(left, vec![host]);
 }

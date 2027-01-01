@@ -252,6 +252,60 @@ impl PaymentRepo for MemoryRepo {
         Ok(())
     }
 
+    async fn wallets(&self) -> PayResult<Vec<Wallet>> {
+        Ok(self.m().wallets.clone())
+    }
+
+    async fn reactivate_wallet(&self, id: i64, network: &str, gap_limit: u32) -> PayResult<Wallet> {
+        let mut m = self.m();
+        let fingerprint = m
+            .wallets
+            .iter()
+            .find(|w| w.id == id)
+            .map(|w| w.fingerprint.clone())
+            .ok_or(PayError::NotFound)?;
+        let taken = m
+            .wallets
+            .iter()
+            .any(|w| w.id != id && w.network == network && w.fingerprint == fingerprint);
+        for o in &mut m.wallets {
+            o.active = false;
+        }
+        let w = m
+            .wallets
+            .iter_mut()
+            .find(|w| w.id == id)
+            .ok_or(PayError::NotFound)?;
+        w.active = true;
+        w.gap_limit = gap_limit;
+        if !taken {
+            w.network = network.to_owned();
+        }
+        Ok(w.clone())
+    }
+
+    async fn gap_holders(&self, wallet_id: i64) -> PayResult<Vec<(i64, u32)>> {
+        let m = self.m();
+        let used_max = m
+            .invoices
+            .iter()
+            .filter(|i| i.wallet_id == wallet_id && m.txs.iter().any(|t| t.invoice_id == i.id))
+            .map(|i| i.derivation_index)
+            .max();
+        let from = used_max.map_or(0, |u| u + 1);
+        let mut by_user: HashMap<i64, u32> = HashMap::new();
+        for i in m
+            .invoices
+            .iter()
+            .filter(|i| i.wallet_id == wallet_id && i.derivation_index >= from)
+        {
+            *by_user.entry(i.user_id).or_default() += 1;
+        }
+        let mut v: Vec<(i64, u32)> = by_user.into_iter().collect();
+        v.sort_by_key(|(u, n)| (std::cmp::Reverse(*n), *u));
+        Ok(v)
+    }
+
     async fn config(&self) -> PayResult<DonationConfig> {
         Ok(self.m().config.clone().unwrap_or_default())
     }
@@ -266,6 +320,7 @@ impl PaymentRepo for MemoryRepo {
         wallet_id: i64,
         new: NewInvoice,
         max_open: u32,
+        max_unpaid: u32,
         derive: &(dyn Fn(u32) -> PayResult<String> + Send + Sync),
     ) -> PayResult<Invoice> {
         let mut m = self.m();
@@ -274,17 +329,27 @@ impl PaymentRepo for MemoryRepo {
             .iter()
             .filter(|i| {
                 i.user_id == new.user_id
-                    && matches!(
+                    && (matches!(
                         i.state,
-                        InvoiceState::Open
-                            | InvoiceState::Seen
-                            | InvoiceState::Confirming
-                            | InvoiceState::Underpaid
-                    )
+                        InvoiceState::Open | InvoiceState::Seen | InvoiceState::Confirming
+                    ) || (i.state == InvoiceState::Underpaid && i.expires_ms > new.created_ms))
             })
             .count();
         if open >= max_open as usize {
             return Err(PayError::TooManyOpen);
+        }
+        let since = new.created_ms - 30 * crate::entitlements::DAY_MS;
+        let unpaid = m
+            .invoices
+            .iter()
+            .filter(|i| {
+                i.user_id == new.user_id
+                    && i.created_ms > since
+                    && !m.txs.iter().any(|t| t.invoice_id == i.id)
+            })
+            .count();
+        if unpaid >= max_unpaid as usize {
+            return Err(PayError::TooManyUnpaid);
         }
         let w = m
             .wallets
@@ -577,6 +642,7 @@ impl PaymentRepo for MemoryRepo {
         note: &str,
         by: i64,
         plan: &CreditPlan,
+        final_confirmations: u32,
         now_ms: i64,
     ) -> PayResult<SaveOutcome> {
         let mut m = self.m();
@@ -585,6 +651,12 @@ impl PaymentRepo for MemoryRepo {
             return Err(PayError::Conflict("the invoice is already closed".into()));
         }
         let active = m.credits.get(&invoice_id).copied().unwrap_or(false);
+        if kind == ResolutionKind::Dismiss
+            && active
+            && inv.confirmations.unwrap_or(0) < final_confirmations
+        {
+            return Err(PayError::not_final(final_confirmations));
+        }
         let mut credit = CreditChange::None;
         match kind {
             ResolutionKind::MarkPaid if !active => {
@@ -592,7 +664,7 @@ impl PaymentRepo for MemoryRepo {
                 m.credits.insert(invoice_id, true);
                 credit = CreditChange::Applied;
             }
-            ResolutionKind::RefundNoted | ResolutionKind::Dismiss if active => {
+            ResolutionKind::RefundNoted if active => {
                 // The plan of the original credit is needed to reverse the ledger.
                 let undo = CreditPlan {
                     grants: vec![],
@@ -629,8 +701,10 @@ impl PaymentRepo for MemoryRepo {
             by,
             at_ms: now_ms,
         });
-        if credit == CreditChange::Applied {
-            i.credited_ms = Some(now_ms);
+        match credit {
+            CreditChange::Applied => i.credited_ms = Some(now_ms),
+            CreditChange::Reverted => i.credited_ms = None,
+            CreditChange::None => {}
         }
         Ok(SaveOutcome {
             old_state: inv.state,
@@ -765,7 +839,9 @@ impl PaymentRepo for MemoryRepo {
             .filter(|g| f.kind.is_none_or(|k| g.kind == k))
             .filter(|g| f.user_id.is_none_or(|u| g.user_id == Some(u)))
             .filter(|g| f.guild_id.is_none_or(|u| g.guild_id == Some(u)))
-            .filter(|g| !f.active_only || g.revoked_ms.is_none())
+            .filter(|g| {
+                !f.active_only || (g.revoked_ms.is_none() && g.ends_ms.is_none_or(|e| e > f.now_ms))
+            })
             .filter(|g| f.before_id.is_none_or(|b| g.id < b))
             .cloned()
             .collect();

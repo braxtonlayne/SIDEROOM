@@ -11,12 +11,12 @@ export default {
   'lounge.firstRun.reopenHint': 'You can bring this back any time from Help.',
   'lounge.firstRun.intro.title': 'Three rooms, one door',
   'lounge.firstRun.intro.body':
-    'You are in. SIDE ROOM has three sections, and the left rail takes you between them.',
+    'You are in. SIDE ROOM has three sections, and the bar at the top takes you between them.',
   'lounge.firstRun.intro.lounge':
     'The Lounge: chat, voice and video with your servers and friends.',
-  'lounge.firstRun.intro.library': 'The Library: manga, comics and books to read in the browser.',
-  'lounge.firstRun.intro.cinema':
-    'The Cinema: films, shows, anime and Live TV, on your own or in a watch party.',
+  'lounge.firstRun.intro.arcade': 'The Arcade: games and Activities to play.',
+  'lounge.firstRun.intro.study':
+    'The Study: your own shelves, and the ones friends and servers share with you, to watch and read.',
   'lounge.firstRun.look.title': 'Make it yours',
   'lounge.firstRun.security.title': 'Protect your account',
   'lounge.firstRun.security.body':
@@ -111,8 +111,8 @@ export default {
   'help.handbook.submit.cinemaLink': 'Open Cinema submissions',
   'help.handbook.parties.title': 'Watch parties',
   'help.handbook.parties.body':
-    'Start a watch party from the page of a film or episode in the Cinema, invite friends, and everyone watches in step with chat beside the picture. If you connect a call, round camera bubbles appear over the stage.',
-  'help.handbook.parties.link': 'Browse the Cinema',
+    'Start a watch party from a title’s page in the Cinema, invite friends, and everyone watches in step with chat beside the picture. If you connect a call, round camera bubbles appear over the stage.',
+  'help.handbook.parties.link': 'Open the Cinema',
   'help.handbook.tv.title': 'Live TV',
   'help.handbook.tv.body':
     'Live TV is a guide of channels that air programmes on a schedule, at the same moment for everyone. Open the guide, pick a channel and tune in. Between programmes you may see a slate while the next one starts.',

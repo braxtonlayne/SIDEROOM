@@ -1,4 +1,4 @@
-import { NativeSelect } from '@sideroom/ui';
+import { DraftInput, NativeSelect } from '@sideroom/ui';
 import { useRouterState } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useT } from '../../i18n';
@@ -212,12 +212,15 @@ function Open({
         </button>
         <label className="sr-room-title">
           <span className="sr-visually-hidden">{t('tools.rooms.title')}</span>
-          <input
+          {/* The server trims the title; the box keeps what is typed until it is left. */}
+          <DraftInput
             value={view.title}
-            maxLength={100}
-            placeholder={t('tools.rooms.untitled')}
-            onChange={(e) => live.edit({}, e.target.value)}
-          />
+            format={(title) => title}
+            parse={(title) => title}
+            onCommit={(title) => live.edit({}, title)}
+          >
+            {(box) => <input maxLength={100} placeholder={t('tools.rooms.untitled')} {...box} />}
+          </DraftInput>
         </label>
         <span className="sr-room-status" role="status" data-status={status}>
           {t(STATUS_KEYS[status])}

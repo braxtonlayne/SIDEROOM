@@ -16,6 +16,8 @@ type PlayerEvent = 'waiting' | 'playing' | 'ended';
 
 /** What the stage registers with the host: a `SyncPlayer` that can be released. */
 export interface ExternalBackend extends SyncPlayer {
+  /** The viewer's own volume (0..1) and mute; never sent to the party. */
+  setVolume(volume: number, muted: boolean): void;
   dispose(): void;
 }
 
@@ -42,6 +44,8 @@ export class FramePlayer implements ExternalBackend {
   private base: 'unstarted' | 'playing' | 'paused' | 'ended' = 'unstarted';
   private buffering = false;
   private rate = 1;
+  private volume = 1;
+  private muted = false;
   private ready = false;
   private announced = false;
   private listeners = new Set<(e: PlayerEvent) => void>();
@@ -92,6 +96,7 @@ export class FramePlayer implements ExternalBackend {
     this.ready = true;
     if (!this.announced) {
       this.announced = true;
+      this.sendSound(this.volume !== 1, this.muted);
       this.deps.ready?.();
     }
   }
@@ -177,6 +182,19 @@ export class FramePlayer implements ExternalBackend {
     this.rate = snapped;
   }
 
+  setVolume(volume: number, muted: boolean): void {
+    const changed = volume !== this.volume;
+    const toggled = muted !== this.muted;
+    this.volume = volume;
+    this.muted = muted;
+    this.sendSound(changed, toggled);
+  }
+
+  private sendSound(volume: boolean, mute: boolean) {
+    if (volume) this.send({ cmd: 'volume', volume: this.volume });
+    if (mute) this.send({ cmd: 'mute', muted: this.muted });
+  }
+
   subscribe(fn: (e: PlayerEvent) => void): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
@@ -251,6 +269,11 @@ export class MediaElementPlayer implements ExternalBackend {
 
   setRate(rate: number): void {
     this.el.playbackRate = rate;
+  }
+
+  setVolume(volume: number, muted: boolean): void {
+    this.el.volume = volume;
+    this.el.muted = muted;
   }
 
   subscribe(fn: (e: PlayerEvent) => void): () => void {

@@ -98,7 +98,7 @@ test.describe('platform first run', () => {
     const me = await registerThroughTheDoor(page, 'walk');
     const dialog = welcome(page);
     await expect(dialog.getByRole('heading', { name: 'Three rooms, one door' })).toBeVisible();
-    await expect(dialog.getByText(/The Library: manga/)).toBeVisible();
+    await expect(dialog.getByText(/The Study: your own shelves/)).toBeVisible();
 
     await dialog.getByRole('button', { name: 'Next' }).click();
     await dialog.getByRole('button', { name: 'Onyx' }).click();

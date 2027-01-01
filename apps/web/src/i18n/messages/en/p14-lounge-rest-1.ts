@@ -174,12 +174,12 @@ export default {
   'settings.integrationsOverview.loadingBots': 'Loading bots',
   'settings.integrationsOverview.noBots': 'No bots in this server',
   'settings.integrationsOverview.noBotsHint':
-    'Add one from the Apps tab. The first 1000 members are checked.',
+    'Add one from the Bots and Apps tab. The first 1000 members are checked.',
   'settings.integrationsOverview.remove': 'Remove',
   'settings.integrationsOverview.removeNamed': 'Remove {name}',
   'settings.integrationsOverview.removeTitle': 'Remove {name}?',
   'settings.integrationsOverview.removeBody':
-    'The bot leaves this server. You can add it again from the Apps tab.',
+    'The bot leaves this server. You can add it again from the Bots and Apps tab.',
   'settings.integrationsOverview.noFollowed': 'No followed channels',
   'settings.integrationsOverview.noFollowedHint':
     'Follow an announcement channel from another server to get its posts here.',

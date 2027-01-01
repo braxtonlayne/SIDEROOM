@@ -210,6 +210,30 @@ pub trait GuildDirectory: Send + Sync {
     /// MOD-GRD-001: a voice session of `user` ended after `seconds` (D-392 reads the total). Default: ignore.
     async fn voice_session_ended(&self, _user: UserId, _seconds: i64) {}
 
+    /// D-1101: the server mute and deafen stored on `user`'s membership of `guild`, applied on every join. `None`
+    /// when it cannot be read: the join is refused. Default: nothing stored.
+    async fn voice_moderation(&self, _guild: GuildId, _user: UserId) -> Option<(bool, bool)> {
+        Some((false, false))
+    }
+
+    /// Store a server mute or deafen (`None` leaves that one as it is). `false` when it could not be stored: the
+    /// moderator's change is then refused. Default: kept only in the voice state.
+    async fn set_voice_moderation(
+        &self,
+        _guild: GuildId,
+        _user: UserId,
+        _mute: Option<bool>,
+        _deaf: Option<bool>,
+    ) -> bool {
+        true
+    }
+
+    /// Whether `user` is timed out (or still unscreened) in `guild`: a member a moderator moved into a room
+    /// they cannot join is put out of it all the same. Default: no.
+    async fn voice_timed_out(&self, _user: UserId, _guild: GuildId) -> bool {
+        false
+    }
+
     /// The sensitive-media settings and the friends of `user` (D-230, H-33), cached per session
     /// until `SR_USER_UPDATE` or a `RELATIONSHIP_*` dispatch. `None` (the default, and for bots)
     /// leaves message attachments as they are.

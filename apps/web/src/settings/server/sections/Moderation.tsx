@@ -39,12 +39,6 @@ export const VERIFICATION_LEVELS: { value: number; label: MessageKey; hint: Mess
     hint: 'settings.moderation.verifyHighestHint',
   },
 ];
-/** `label` is a message key, resolved at render time. */
-export const CONTENT_FILTERS: { value: number; label: MessageKey }[] = [
-  { value: 0, label: 'settings.moderation.filterNone' },
-  { value: 1, label: 'settings.moderation.filterNoRole' },
-  { value: 2, label: 'settings.moderation.filterAll' },
-];
 
 /** Message keys, resolved at render time. */
 export const TRIGGER_LABEL: Record<number, MessageKey> = {
@@ -240,7 +234,6 @@ function SafetyFields({
   const base = useMemo(
     () => ({
       verification_level: guild.verification_level,
-      explicit_content_filter: guild.explicit_content_filter,
     }),
     [guild],
   );
@@ -279,15 +272,6 @@ function SafetyFields({
       {draft.value.verification_level > 0 && (
         <p className="ss-sub">{t('settings.moderation.verifyMailNote')}</p>
       )}
-      <RadioGroup
-        legend={t('settings.moderation.contentFilter')}
-        value={String(draft.value.explicit_content_filter)}
-        onValueChange={(v) => draft.set('explicit_content_filter', Number(v))}
-      >
-        {CONTENT_FILTERS.map((l) => (
-          <Radio key={l.value} value={String(l.value)} label={t(l.label)} />
-        ))}
-      </RadioGroup>
     </div>
   );
 }

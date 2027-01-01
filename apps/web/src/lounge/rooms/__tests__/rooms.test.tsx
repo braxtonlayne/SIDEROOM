@@ -10,7 +10,17 @@ import {
   type RoomUpdate,
 } from '../cursor';
 import { followRoom, joinRoom, leaveRoom, type JoinDeps } from '../join';
+import { __stopFollowingRoom, followJoinedRoom, realPlayer } from '../feed';
 import { RoomCardView } from '../ListeningRoomCard';
+import {
+  __resetPlayerStore,
+  clear,
+  currentTrack,
+  pause,
+  play,
+  usePlayerStore,
+} from '../../../player/store';
+import { emitDispatch } from '../../../store/events';
 import {
   __resetListeningRooms,
   ingestRoomClosed,
@@ -169,6 +179,56 @@ describe('join at the cursor', () => {
     expect(calls).toEqual([['stop']]);
     expect(useListeningRooms.getState().listening).toBeNull();
     leaveRoom(d);
+  });
+});
+
+describe('following a joined room (ARCADEMUSIC-3, ARCADEMUSIC-4)', () => {
+  const deps = async (): Promise<JoinDeps> => ({
+    player: await realPlayer(),
+    presign: (id) => Promise.resolve(`https://bucket.test/${id}`),
+    now: () => 1_005_000,
+  });
+  const nextTrack = () =>
+    room({ seq: 5, now_playing: track(2, 30_000), position_ms: 0, at_ms: 1_005_000 });
+
+  afterEach(() => {
+    __stopFollowingRoom();
+    __resetPlayerStore();
+  });
+
+  it('follows with no card mounted', async () => {
+    followJoinedRoom(deps);
+    await joinRoom(room(), await deps());
+    emitDispatch('LISTENING_ROOM_UPDATE', nextTrack());
+    await vi.waitFor(() => expect(currentTrack()?.id).toBe('t2'));
+    expect(usePlayerStore.getState().queue[0]?.id).toBe('t2');
+    expect(useListeningRooms.getState().listening).toBe('c1');
+  });
+
+  it('closing the player ends the listening and the room stays stopped', async () => {
+    followJoinedRoom(deps);
+    await joinRoom(room(), await deps());
+    clear();
+    expect(useListeningRooms.getState().listening).toBeNull();
+    emitDispatch('LISTENING_ROOM_UPDATE', nextTrack());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(usePlayerStore.getState().queue).toEqual([]);
+  });
+
+  it('playing something else ends the listening', async () => {
+    await joinRoom(room(), await deps());
+    play({ id: 'own', title: 'Mine', src: '/own.mp3' });
+    expect(useListeningRooms.getState().listening).toBeNull();
+  });
+
+  it('a paused player is not resumed', async () => {
+    const d = await deps();
+    await joinRoom(room(), d);
+    pause();
+    await followRoom(nextTrack(), d);
+    expect(usePlayerStore.getState().status).toBe('paused');
+    expect(currentTrack()?.id).toBe('t1');
+    expect(useListeningRooms.getState().listening).toBe('c1');
   });
 });
 

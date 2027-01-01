@@ -122,4 +122,17 @@ describe('UploadPanel + Convert step (BYOS-CNV-001)', () => {
     expect(enqueue).toHaveBeenCalledTimes(1);
     expect(enqueue).toHaveBeenCalledWith('501', 'Movies/Film.avi', expect.any(File));
   });
+
+  it('takes nothing more while the Convert step is open', async () => {
+    setConverter(converter);
+    const enqueue = setup();
+    const user = userEvent.setup();
+    const pick = screen.getByTestId('sto-pick-files');
+    await user.upload(pick, new File([new Uint8Array(5)], 'Film.mkv'));
+    expect(screen.getByRole('button', { name: 'Upload files' })).toBeDisabled();
+    await user.upload(pick, new File([new Uint8Array(5)], 'More.mkv'));
+    expect(screen.queryByText('More.mkv')).toBeNull();
+    expect(screen.getByText('Film.mkv')).toBeInTheDocument();
+    expect(enqueue).not.toHaveBeenCalled();
+  });
 });

@@ -67,12 +67,17 @@ export function VideoPicker({
   const [busy, setBusy] = useState(false);
   // MKV, AVI ... are repackaged in the browser first (BYOS-CNV-001), when the person agrees.
   const [converting, setConverting] = useState(false);
+  // While the Convert step is open the list it works on stays as it is. A ref too: a drop is read asynchronously.
+  const stepOpen = useRef(false);
+  stepOpen.current = converting;
   const [error, setError] = useState<string | null>(null);
 
   const take = async (picked: PickedFile[]) => {
+    if (stepOpen.current) return;
     setError(null);
     try {
-      setRows(await propose(picked, film));
+      const next = await propose(picked, film);
+      if (!stepOpen.current) setRows(next);
     } catch {
       setError(t('cinema.submit.picker.readError'));
     }
@@ -88,11 +93,12 @@ export function VideoPicker({
   const clashes = [...seen].filter(([, n]) => n > 1).map(([k]) => k);
 
   const convertible = ready.filter((r) => needsConversion(r.pick.path));
-  const start = async (swap?: Map<File, File>) => {
+  const start = async (swap?: Map<File, File>, failed?: Set<File>) => {
     setBusy(true);
     setError(null);
     try {
       for (const r of ready) {
+        if (failed?.has(r.pick.file as File)) continue;
         const file = swap?.get(r.pick.file as File) ?? (r.pick.file as File);
         const target = film
           ? encodeTarget({ kind: 'auto' })
@@ -121,10 +127,10 @@ export function VideoPicker({
         {film ? t('cinema.submit.picker.dropFilm') : t('cinema.submit.picker.dropSeries')}
       </p>
       <div className="rv-row">
-        <Button variant="secondary" onClick={() => files.current?.click()}>
+        <Button variant="secondary" disabled={converting} onClick={() => files.current?.click()}>
           {t('cinema.submit.picker.chooseFiles')}
         </Button>
-        <Button variant="secondary" onClick={() => folder.current?.click()}>
+        <Button variant="secondary" disabled={converting} onClick={() => folder.current?.click()}>
           {t('cinema.submit.picker.chooseFolder')}
         </Button>
       </div>
@@ -166,6 +172,7 @@ export function VideoPicker({
                   <Checkbox
                     label={t('cinema.submit.picker.include', { path: r.pick.path })}
                     checked={!r.excluded}
+                    disabled={converting}
                     onChange={(e) => patch(r.pick.path, { excluded: !e.target.checked })}
                   />
                   {!film && (
@@ -174,14 +181,14 @@ export function VideoPicker({
                         label={t('cinema.submit.picker.season', { path: r.pick.path })}
                         inputMode="numeric"
                         value={r.season === null ? '' : String(r.season)}
-                        disabled={r.excluded === true}
+                        disabled={converting || r.excluded === true}
                         onChange={(e) => patch(r.pick.path, { season: whole(e.target.value) })}
                       />
                       <TextInput
                         label={t('cinema.submit.picker.episode', { path: r.pick.path })}
                         inputMode="numeric"
                         value={r.episode === null ? '' : String(r.episode)}
-                        disabled={r.excluded === true}
+                        disabled={converting || r.excluded === true}
                         onChange={(e) => patch(r.pick.path, { episode: whole(e.target.value) })}
                       />
                     </span>
@@ -219,9 +226,14 @@ export function VideoPicker({
             <ConvertStep
               files={convertible.map((r) => r.pick.file as File)}
               subtitles={false}
-              onDone={(items) => {
+              onDone={(items, native) => {
+                const worked = new Set([...items.map((i) => i.original), ...native]);
+                // A file that failed to convert is not uploaded (D-1080).
+                const failed = new Set(
+                  convertible.map((r) => r.pick.file as File).filter((f) => !worked.has(f)),
+                );
                 setConverting(false);
-                void start(new Map(items.map((i) => [i.original, i.output.file])));
+                void start(new Map(items.map((i) => [i.original, i.output.file])), failed);
               }}
               onAsIs={() => {
                 setConverting(false);
@@ -238,7 +250,7 @@ export function VideoPicker({
             >
               {t('cinema.submit.picker.upload', { count: ready.length })}
             </Button>
-            <Button variant="secondary" onClick={() => setRows(null)}>
+            <Button variant="secondary" disabled={converting} onClick={() => setRows(null)}>
               {t('cinema.submit.picker.discard')}
             </Button>
           </div>

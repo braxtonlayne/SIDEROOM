@@ -296,6 +296,13 @@ describe('auditText and permissions units', () => {
     expect(describeEntry({ ...e, action_type: 999 }, 'Ann', names)).toBe(
       'Ann performed action 999',
     );
+    expect(
+      describeEntry({ ...e, action_type: 14, options: { id: '7', type: '0' } }, 'Ann', names),
+    ).toBe('Ann updated a permission overwrite on #5 for r7');
+    // An entry from before stored the role or member as the target: no channel is named.
+    expect(describeEntry({ ...e, action_type: 13 }, 'Ann', names)).toBe(
+      'Ann created a permission overwrite',
+    );
     expect(AUDIT_FILTERS.find((f) => f.value === 22)?.label).toBe('Banned');
   });
   it('formats diffs', () => {

@@ -77,6 +77,8 @@ function AuthorizeScreen({ search }: { search: AuthorizeSearch }) {
     retry: false,
   });
   const wantsBot = parseScopes(search.scope).includes('bot');
+  // The server installs into a server for either scope (`wants_install`), so both need one picked.
+  const wantsInstall = wantsBot || parseScopes(search.scope).includes('applications.commands');
   const [guildId, setGuildId] = useState(search.guild_id ?? '');
   const [done, setDone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -105,7 +107,11 @@ function AuthorizeScreen({ search }: { search: AuthorizeSearch }) {
 
   const finish = useMutation({
     mutationFn: (authorize: boolean) =>
-      submitAuthorize({ ...q!, authorize, ...(wantsBot && guildId ? { guild_id: guildId } : {}) }),
+      submitAuthorize({
+        ...q!,
+        authorize,
+        ...(wantsInstall && guildId ? { guild_id: guildId } : {}),
+      }),
     onSuccess: (r, authorize) => {
       const target = preview.data?.redirect_uri ?? null;
       if (r.location) {
@@ -114,7 +120,11 @@ function AuthorizeScreen({ search }: { search: AuthorizeSearch }) {
       }
       if (authorize)
         setDone(
-          wantsBot ? t('developers.authorize.botAdded') : t('developers.authorize.accessGranted'),
+          wantsBot
+            ? t('developers.authorize.botAdded')
+            : wantsInstall
+              ? t('p116l.consent.appAdded')
+              : t('developers.authorize.accessGranted'),
         );
       else void navigate({ to: '/channels' });
     },
@@ -167,7 +177,7 @@ function AuthorizeScreen({ search }: { search: AuthorizeSearch }) {
   const labels = permissionLabels(p.permissions);
   // By permission id, not by its (translated) label (SEC-AUD-040).
   const adminAsked = permissionIds(p.permissions).includes('ADMINISTRATOR');
-  const needGuild = wantsBot && !guildId;
+  const needGuild = wantsInstall && !guildId;
   const redirectHost = (() => {
     try {
       return p.redirect_uri ? new URL(p.redirect_uri).host : null;
@@ -201,7 +211,7 @@ function AuthorizeScreen({ search }: { search: AuthorizeSearch }) {
         })}
       </ul>
 
-      {wantsBot && (
+      {wantsInstall && (
         <>
           <div className="dev-field">
             <label className="dev-label" htmlFor="dev-auth-guild">
@@ -229,12 +239,12 @@ function AuthorizeScreen({ search }: { search: AuthorizeSearch }) {
             {!p.guilds.some((g) => g.can_install) && (
               <p className="dev-muted">
                 {p.application.release_state !== 'released'
-                  ? t('developers.authorize.noServerDev')
-                  : t('developers.authorize.noServer')}
+                  ? t(wantsBot ? 'developers.authorize.noServerDev' : 'p116l.consent.noServerDev')
+                  : t(wantsBot ? 'developers.authorize.noServer' : 'p116l.consent.noServer')}
               </p>
             )}
           </div>
-          {labels.length > 0 && (
+          {wantsBot && labels.length > 0 && (
             <>
               <h2 className="dev-auth-sub">{t('developers.authorize.botCan')}</h2>
               <ul className="dev-scopes" aria-label={t('developers.authorize.botPermissions')}>

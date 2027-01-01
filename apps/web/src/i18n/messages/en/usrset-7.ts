@@ -55,10 +55,6 @@ export default {
   'settings.notifications.blink': 'Flash the page title for new messages',
   'settings.notifications.blinkDesc': 'The tab title blinks while the window is in the background.',
   'settings.notifications.reactions': 'Notify me about reactions to my messages',
-  'settings.notifications.pushAfter': 'Send push notifications after being inactive for',
-  'settings.notifications.never': 'Never',
-  'settings.notifications.oneHour': '1 hour',
-  'settings.notifications.minutes': '{n, plural, one {# minute} other {# minutes}}',
   'settings.notifications.serversTitle': 'Server overrides',
   'settings.notifications.serversDesc':
     'Per-server notification level and mute. These save immediately.',

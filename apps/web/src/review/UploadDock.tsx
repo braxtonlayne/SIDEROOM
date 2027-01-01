@@ -1,7 +1,7 @@
 // The upload manager's face (REV-UP-002, REV-UP-003): a dock with the progress of every resumable upload
 // (pause, resume, cancel, one overall bar) and the folder import: drop or pick a folder, see how the
 // names were read, accept, and the chapters are created and uploaded.
-import { Button, Checkbox, TextInput } from '@sideroom/ui';
+import { Button, Checkbox, DraftInput, TextInput } from '@sideroom/ui';
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { useT } from '../i18n';
 import * as p13 from './apiP13';
@@ -50,6 +50,16 @@ export function useUploads(manager: UploadManager = getUploadManager()) {
   );
   return { tasks, manager, total: manager.total() };
 }
+
+const numberText = (n: number | null) => (n === null ? '' : String(n));
+
+/** A typed chapter number: an empty box means none, anything else that is no number is not taken yet. */
+const chapterNumber = (text: string): number | null | undefined => {
+  const v = text.trim();
+  if (v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+};
 
 const pct = (n: number) => Math.round(Math.min(1, Math.max(0, n)) * 100);
 
@@ -272,19 +282,21 @@ export function FolderImport({
                     checked={!r.excluded}
                     onChange={(e) => patch(r.pick.path, { excluded: !e.target.checked })}
                   />
-                  <TextInput
-                    label={t('review.folder.numberLabel', { path: r.pick.path })}
-                    inputMode="decimal"
-                    value={r.chapter === null ? '' : String(r.chapter)}
-                    disabled={r.excluded === true}
-                    onChange={(e) => {
-                      const v = e.target.value.trim();
-                      const n = Number(v);
-                      patch(r.pick.path, {
-                        chapter: v === '' || !Number.isFinite(n) || n < 0 ? null : n,
-                      });
-                    }}
-                  />
+                  <DraftInput
+                    value={r.chapter}
+                    format={numberText}
+                    parse={chapterNumber}
+                    onCommit={(chapter) => patch(r.pick.path, { chapter })}
+                  >
+                    {(box) => (
+                      <TextInput
+                        label={t('review.folder.numberLabel', { path: r.pick.path })}
+                        inputMode="decimal"
+                        disabled={r.excluded === true}
+                        {...box}
+                      />
+                    )}
+                  </DraftInput>
                   <TextInput
                     label={t('review.folder.titleLabel', { path: r.pick.path })}
                     value={r.title ?? ''}

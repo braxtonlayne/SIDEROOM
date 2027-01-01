@@ -80,6 +80,11 @@ export function EpubReader({
   });
   const syncSave = sync.save;
 
+  // The address is signed for a while and changes when the manifest is fetched again (on focus, for one). The book
+  // that is open stays open, or it would jump back to where it was first opened and save that (WEBMEDIA-4).
+  // Another chapter is another reader, so it starts over.
+  const [openedUrl] = useState(url);
+
   // Open the book.
   useEffect(() => {
     let live = true;
@@ -87,7 +92,7 @@ export function EpubReader({
     (async () => {
       try {
         await loadFoliate();
-        const res = await fetch(url);
+        const res = await fetch(openedUrl);
         if (!res.ok) throw new Error(`book ${res.status}`);
         const file = new File([await res.blob()], 'book.epub', { type: 'application/epub+zip' });
         if (!live || !host.current) return;
@@ -117,9 +122,9 @@ export function EpubReader({
       el?.remove();
       view.current = null;
     };
-    // The book is opened once per URL; settings are applied by the next effect.
+    // The book is opened once; settings are applied by the next effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url]);
+  }, [openedUrl]);
 
   // Settings changes restyle the open book.
   useEffect(() => {
@@ -165,8 +170,11 @@ export function EpubReader({
         (e.target instanceof HTMLElement && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName))
       )
         return;
-      if (e.key === 'ArrowRight' || e.key === 'PageDown') void view.current?.next();
-      else if (e.key === 'ArrowLeft' || e.key === 'PageUp') void view.current?.prev();
+      // Left and right follow the book's page order (right-to-left books turn the other way); Page keys do not.
+      if (e.key === 'ArrowRight') void view.current?.goRight();
+      else if (e.key === 'ArrowLeft') void view.current?.goLeft();
+      else if (e.key === 'PageDown') void view.current?.next();
+      else if (e.key === 'PageUp') void view.current?.prev();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

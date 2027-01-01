@@ -8,6 +8,7 @@ import { HOME } from '../channels';
 import { useLoungeGoto, useLoungeGotoMessage, useLoungeRoute } from '../nav';
 import { MessageLine } from '../msg/lineText';
 import { useHiddenAuthors } from '../shell/hiddenAuthors';
+import { useNotifSettings } from '../shell/notifSettings';
 import { ForYou } from './ForYou';
 import { unreadRows } from './unreads';
 
@@ -109,8 +110,9 @@ function Unreads({ onGo }: { onGo: () => void }) {
   const goto = useLoungeGoto();
   const channels = useStore((s) => s.channels);
   const readStates = useStore((s) => s.readStates);
-  const ack = useStore((s) => s.ackChannel);
-  const rows = unreadRows(channels, readStates);
+  const ack = useStore((s) => s.markChannelsRead);
+  const mutes = useNotifSettings((s) => s.byGuild);
+  const rows = unreadRows(channels, readStates, mutes);
   if (rows.length === 0) return <p className="lng-muted">{t('lounge.inbox.noUnreads')}</p>;
   return (
     <div className="lng-inbox-body">
@@ -136,7 +138,7 @@ function Unreads({ onGo }: { onGo: () => void }) {
               type="button"
               className="lng-inbox-mark"
               aria-label={t('lounge.inbox.markRead', { name: r.name })}
-              onClick={() => ack(r.channelId)}
+              onClick={() => ack([r.channelId])}
             >
               {t('lounge.inbox.markReadShort')}
             </button>
@@ -146,7 +148,7 @@ function Unreads({ onGo }: { onGo: () => void }) {
       <button
         type="button"
         className="lng-inbox-markall"
-        onClick={() => rows.forEach((r) => ack(r.channelId))}
+        onClick={() => ack(rows.map((r) => r.channelId))}
       >
         {t('lounge.inbox.markAllRead')}
       </button>

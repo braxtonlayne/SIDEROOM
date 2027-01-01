@@ -1,13 +1,4 @@
-import {
-  Button,
-  Checkbox,
-  NativeSelect,
-  Radio,
-  RadioGroup,
-  Switch,
-  TextArea,
-  TextInput,
-} from '@sideroom/ui';
+import { Checkbox, NativeSelect, Radio, RadioGroup, TextArea, TextInput } from '@sideroom/ui';
 import { useCallback, useMemo } from 'react';
 import { formatDate, type MessageKey, useT } from '../../../i18n';
 import { snowflakeTime } from '../../../lounge/liveMap';
@@ -257,8 +248,6 @@ function OverviewForm({
         </fieldset>
       </section>
 
-      <WidgetCard guildId={guildId} channels={allChannels.filter((c) => c.type !== 4)} />
-
       <section className="ss-card" aria-labelledby="ss-afk">
         <h2 id="ss-afk">{t('settings.overview.afkTitle')}</h2>
         <p className="ss-sub">{t('settings.overview.afkDescription')}</p>
@@ -332,67 +321,6 @@ function OverviewForm({
         <NotAvailable>{t('settings.overview.vanity')}</NotAvailable>
       </section>
     </div>
-  );
-}
-
-/** Server widget (G-36): on or off, and the channel its invite leads to. Saved on its own. */
-function WidgetCard({
-  guildId,
-  channels,
-}: {
-  guildId: string;
-  channels: { id: string; name?: string | null; type: number }[];
-}) {
-  const t = useT();
-  const widget = useResource(`widget:${guildId}`, () => api.getWidget(guildId));
-  const action = useAction();
-  const save = async (body: { enabled?: boolean; channel_id?: string | null }) => {
-    const next = await action.run(
-      () => api.modifyWidget(guildId, body),
-      t('settings.overview.widgetSaved'),
-    );
-    if (next) widget.set(next);
-  };
-  return (
-    <section className="ss-card" aria-labelledby="ss-widget">
-      <h2 id="ss-widget">{t('settings.overview.widgetTitle')}</h2>
-      <p className="ss-sub">{t('settings.overview.widgetDescription')}</p>
-      <ActionStatus error={action.error} done={action.done} />
-      {widget.data ? (
-        <>
-          <Switch
-            label={t('settings.overview.widgetEnable')}
-            checked={widget.data.enabled}
-            disabled={action.busy}
-            onChange={(e) => void save({ enabled: e.target.checked })}
-          />
-          <div>
-            <label className="ss-field-label" htmlFor="ss-widget-channel">
-              {t('settings.overview.widgetChannel')}
-            </label>
-            <NativeSelect
-              id="ss-widget-channel"
-              value={widget.data.channel_id ?? ''}
-              disabled={action.busy}
-              onChange={(e) => void save({ channel_id: e.target.value || null })}
-            >
-              <option value="">{t('settings.overview.widgetNoChannel')}</option>
-              {channels.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.type === 2 ? (c.name ?? c.id) : `#${c.name ?? c.id}`}
-                </option>
-              ))}
-            </NativeSelect>
-          </div>
-        </>
-      ) : widget.error ? (
-        <Button size="sm" variant="secondary" onClick={() => void widget.reload()}>
-          {t('settings.ui.tryAgain')}
-        </Button>
-      ) : (
-        <p className="ss-na">{t('settings.overview.loadingShort')}</p>
-      )}
-    </section>
   );
 }
 

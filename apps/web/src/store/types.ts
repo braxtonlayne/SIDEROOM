@@ -342,6 +342,17 @@ export interface MessageWindow {
    * newest page is fetched again and replaces it.
    */
   stale?: boolean;
+  /**
+   * The window was made without reading the history (a send into a channel never opened, `/msg`, a
+   * forward note), so the newest page is still to be fetched.
+   */
+  unloaded?: boolean;
+  /** Ids of messages that arrived while a page was being fetched; the answer must not drop them. */
+  buffer?: string[];
+  /** When the window was last fetched (this device's clock): its signed file URLs last a day from then. */
+  fetchedAt?: number;
+  /** Counts the times a reconnect made the window stale: answers asked for before then are dropped. */
+  epoch?: number;
 }
 
 export type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'closed';

@@ -6,7 +6,7 @@
 //! applied one after another and `version` orders them. Gateway events are collected as [`Notice`]s inside the
 //! transaction and delivered after it commits, built from the committed rows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -290,19 +290,56 @@ impl PartyService {
         row: &PartyRow,
         mem: Option<&MemberRow>,
     ) -> PartyResult<Standing> {
-        let mut s = Standing {
-            member: mem.is_some(),
-            host: mem.is_some() && row.host_id == user,
-            controller: mem.is_some_and(|m| m.is_controller),
-            ..Standing::default()
+        let perms = match row.channel_id {
+            Some(ch) => self.channel_perms(user, ch).await?,
+            None => None,
         };
-        if let Some(ch) = row.channel_id
-            && let Some(p) = self.channel_perms(user, ch).await?
-        {
-            s.channel_control = p.control;
-            s.channel_manage = p.manage;
+        // A party bound to a channel or DM is only for those who still see it (MRS-3): someone removed from
+        // the server or the channel keeps no rights, whatever the member list still says.
+        let present =
+            mem.is_some() && (row.binding == Binding::Private || perms.is_some_and(|p| p.view));
+        Ok(Standing {
+            member: present,
+            host: present && row.host_id == user,
+            controller: present && mem.is_some_and(|m| m.is_controller),
+            channel_control: perms.is_some_and(|p| p.control),
+            channel_manage: perms.is_some_and(|p| p.manage),
+        })
+    }
+
+    /// Whether `user` still has sight of what the party is bound to (MRS-3). A private party has no binding.
+    async fn in_reach(&self, user: i64, row: &PartyRow) -> PartyResult<bool> {
+        if row.binding == Binding::Private {
+            return Ok(true);
         }
-        Ok(s)
+        Ok(match row.channel_id {
+            Some(ch) => self.channel_perms(user, ch).await?.is_some_and(|p| p.view),
+            None => false,
+        })
+    }
+
+    /// Take out a participant who lost the channel, and tell their client (MRS-3).
+    async fn drop_unreachable(&self, user: i64, party: i64) -> PartyResult<bool> {
+        let mut tx = self.begin().await?;
+        let mut notices = Vec::new();
+        let mut removed = false;
+        if let Some(mut row) = store::get_party(&mut tx, party, true).await?
+            && row.ended_at_ms.is_none()
+        {
+            removed = self
+                .remove_member(&mut tx, &mut row, user, "participant_left", &mut notices)
+                .await?;
+            if removed {
+                notices.push(Notice::Removed {
+                    user,
+                    party,
+                    reason: "access_lost",
+                });
+            }
+        }
+        tx.commit().await?;
+        self.flush(notices).await;
+        Ok(removed)
     }
 
     pub(crate) fn you(row: &PartyRow, s: Standing) -> YouView {
@@ -354,11 +391,29 @@ impl PartyService {
         episode_id: Option<i64>,
         variant_id: Option<i64>,
     ) -> PartyResult<Resolved> {
-        self.inner
+        let mut media = self
+            .inner
             .play
             .resolve(v.adult, title_id, episode_id, variant_id)
             .await
-            .map_err(gate_error)
+            .map_err(gate_error)?;
+        self.measure(&mut media).await?;
+        Ok(media)
+    }
+
+    /// Takes the length from the probed video (MRS-1). The catalog runtime is typed by hand in whole minutes;
+    /// it stays only for an asset that was never probed.
+    pub(crate) async fn measure(&self, media: &mut Resolved) -> PartyResult<()> {
+        let probed: Option<i64> = sqlx::query_scalar(
+            "SELECT duration_ms FROM video_assets WHERE id = $1 AND duration_ms > 0",
+        )
+        .bind(media.asset_id)
+        .fetch_optional(&self.inner.pool)
+        .await?;
+        if let Some(ms) = probed {
+            media.duration_ms = Some(ms);
+        }
+        Ok(())
     }
 
     /// The media of a request: a Cinema title, or a Live TV channel (`tv_channel_id`, G-16) - one of the two.
@@ -369,6 +424,7 @@ impl PartyService {
         tv_channel_id: Option<i64>,
         episode_id: Option<i64>,
         variant_id: Option<i64>,
+        guild: Option<i64>,
     ) -> PartyResult<Resolved> {
         match tv_channel_id.filter(|c| *c > 0) {
             Some(channel) => {
@@ -379,7 +435,7 @@ impl PartyService {
                 }
                 self.inner
                     .play
-                    .resolve_live(v.adult, channel)
+                    .resolve_live(v.user_id, v.adult, guild, channel)
                     .await
                     .map_err(|e| match e {
                         GateError::NotFound => PartyError::NotFound("channel"),
@@ -585,6 +641,7 @@ impl PartyService {
                     input.tv_channel_id,
                     input.episode_id,
                     input.variant_id,
+                    guild,
                 )
                 .await?,
             )
@@ -1265,6 +1322,20 @@ impl PartyService {
     ) -> PartyResult<HeartbeatResult> {
         let now = self.now();
         let rtt = input.rtt_ms.map(|r| r.clamp(0, 60_000));
+        let mut c = self.inner.pool.acquire().await?;
+        let before = store::get_party(&mut c, id, false).await?;
+        drop(c);
+        if let Some(row) = before
+            && row.ended_at_ms.is_none()
+            && !self.in_reach(v.user_id, &row).await?
+        {
+            self.drop_unreachable(v.user_id, id).await?;
+            return Ok(HeartbeatResult {
+                server_time_ms: now,
+                playback: PlaybackView::hidden(self.now()),
+                member: false,
+            });
+        }
         let updated = sqlx::query(
             "UPDATE watch_party_members SET last_seen_ms = $3, rtt_ms = COALESCE($4, rtt_ms) \
              WHERE party_id = $1 AND user_id = $2",
@@ -1385,11 +1456,18 @@ impl PartyService {
         .bind(party)
         .fetch_all(&self.inner.pool)
         .await?;
-        if ids.contains(&user) {
-            Ok(ids)
-        } else {
-            Err(PartyError::NotFound("watch party"))
+        if !ids.contains(&user) {
+            return Err(PartyError::NotFound("watch party"));
         }
+        let mut c = self.inner.pool.acquire().await?;
+        let row = store::get_party(&mut c, party, false)
+            .await?
+            .ok_or(PartyError::NotFound("watch party"))?;
+        drop(c);
+        if !self.in_reach(user, &row).await? {
+            return Err(PartyError::NotFound("watch party"));
+        }
+        Ok(ids)
     }
 
     // ---- maintenance ---------------------------------------------------------------------------------
@@ -1421,6 +1499,40 @@ impl PartyService {
             }
             tx.commit().await?;
             self.flush(notices).await;
+        }
+        // 1b. Participants who lost the channel: one who only listens sends nothing that would catch it.
+        let bound: Vec<(i64, i64, i64)> = sqlx::query_as(
+            "SELECT m.party_id, m.user_id, p.channel_id FROM watch_party_members m \
+             JOIN watch_parties p ON p.id = m.party_id \
+             WHERE p.ended_at_ms IS NULL AND p.binding <> 'private' AND p.channel_id IS NOT NULL \
+             ORDER BY p.channel_id",
+        )
+        .fetch_all(&self.inner.pool)
+        .await?;
+        // One viewer list per channel; whoever is not on it (the list is capped) is asked about on their own.
+        let mut seen: Option<(i64, HashSet<i64>)> = None;
+        for (party, user, channel) in bound {
+            if seen.as_ref().is_none_or(|(c, _)| *c != channel) {
+                match self.inner.channels.viewers(channel).await {
+                    Ok(v) => seen = Some((channel, v.into_iter().collect())),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "watch party sweep could not list channel viewers");
+                        continue;
+                    }
+                }
+            }
+            if seen.as_ref().is_some_and(|(_, v)| v.contains(&user)) {
+                continue;
+            }
+            match self.channel_perms(user, channel).await {
+                Ok(Some(p)) if p.view => {}
+                Ok(_) => {
+                    if self.drop_unreachable(user, party).await? {
+                        touched += 1;
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, "watch party sweep could not check access"),
+            }
         }
         // 2. Idle parties.
         let idle: Vec<i64> = sqlx::query_scalar(

@@ -31,7 +31,7 @@ export default {
   'lounge.serverDm.moreSettings': 'Open all privacy settings',
 
   // Applications installed in the server and their command permissions (J-05, J-10)
-  'settings.integrationsOverview.noAppsHint': 'Add one from the Apps tab.',
+  'settings.integrationsOverview.noAppsHint': 'Add one from the Bots and Apps tab.',
   'settings.integrationsOverview.addedBy': 'Added by {name}',
   'settings.integrationsOverview.commands': 'Commands',
   'settings.integrationsOverview.commandsNamed': 'Command permissions of {name}',

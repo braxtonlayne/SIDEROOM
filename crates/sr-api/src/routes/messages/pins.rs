@@ -82,7 +82,31 @@ fn gid(c: &sr_chat::Channel) -> Option<sr_events::GuildId> {
     c.guild_id
 }
 
-/// Pin a message (MANAGE_MESSAGES, max 250 per channel).
+/// Tell every client and the search index that a message's pinned flag changed (LNG-MSG-008): a
+/// `MESSAGE_UPDATE`, as Discord sends. `sr_pin_update` marks it for consumers that react to text edits only.
+/// The poll is left out: a broadcast payload has no `me_voted`, so sending it would clear the viewer's votes.
+async fn publish_pin_update(
+    deps: &MessagesDeps,
+    channel: ChannelId,
+    message: MessageId,
+) -> MsgResult<()> {
+    let msg = deps.visible_message(channel, message).await?;
+    let mut data = event_payload(deps, &msg).await?;
+    if let Some(o) = data.as_object_mut() {
+        o.remove("poll");
+        o.insert("sr_pin_update".into(), serde_json::Value::Bool(true));
+    }
+    deps.publish(DomainEvent::MessageEdited {
+        guild: msg.guild_id,
+        channel,
+        message_id: msg.id.get(),
+        data,
+    })
+    .await;
+    Ok(())
+}
+
+/// Pin a message (PIN_MESSAGES, max 250 per channel).
 #[utoipa::path(
     put,
     path = "/channels/{channel_id}/pins/{message_id}",
@@ -113,9 +137,13 @@ pub async fn pin(
         .await?
         .and_then(|c| c.guild_id);
     deps.require_mfa(&gate, user, guild).await?;
+    let acc = deps.access(user, channel_id).await?;
+    // Pinning posts a system message, so a blocked 1:1 DM refuses it like any other write.
+    deps.require_dm_open(&acc, user).await?;
     deps.pin(user, channel_id, message_id).await?;
+    publish_pin_update(&deps, channel_id, message_id).await?;
     let now = deps.now_ms();
-    let ch = deps.access(user, channel_id).await?.channel;
+    let ch = acc.channel;
 
     // System message "X pinned a message to this channel".
     let sys = Message {
@@ -205,8 +233,11 @@ pub async fn unpin(
         .await?
         .and_then(|c| c.guild_id);
     deps.require_mfa(&gate, user, guild).await?;
+    let acc = deps.access(user, channel_id).await?;
+    deps.require_dm_open(&acc, user).await?;
     deps.unpin(user, channel_id, message_id).await?;
-    let ch = deps.access(user, channel_id).await?.channel;
+    publish_pin_update(&deps, channel_id, message_id).await?;
+    let ch = acc.channel;
     let last = deps
         .store
         .list_pins(channel_id)

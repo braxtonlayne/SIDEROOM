@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use sr_core::{ChannelId, UserId};
+use sr_voice_proto::token::TOKEN_TTL_SECS;
 use sr_voice_proto::video::Video;
 use sr_voice_proto::wire::{self, Message, Ready, close, op};
 use sr_voice_proto::{JoinClaims, TokenSigner, VoiceCommand, VoiceRelay};
@@ -504,6 +505,7 @@ pub async fn start(cfg: SfuConfig) -> Result<SfuHandle, StartError> {
             last_counts: metrics::Counts::default(),
             pending_flags: HashMap::new(),
             pending_keyed: HashMap::new(),
+            last_flags: HashMap::new(),
             events: events.clone(),
             live: live.clone(),
         };
@@ -559,6 +561,19 @@ const DROP_WARN_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 const PENDING_FLAGS_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 /// Most keyed notices held for members who have not joined yet.
 const MAX_PENDING_KEYED: usize = 8192;
+
+/// The last flags the gateway sent for a member, and when.
+struct LastFlags {
+    flags: Flags,
+    at: Instant,
+    unix: u64,
+}
+
+/// Whether flags sent at `set_unix` are newer than the token that expires at `exp`, so presenting it (again)
+/// must not undo them. The gateway and the SFU share a clock. Same second: the token wins.
+fn newer_than_token(set_unix: u64, exp: u64) -> bool {
+    exp < set_unix.saturating_add(TOKEN_TTL_SECS)
+}
 
 /// Largest RFC 4571 frame accepted (a WebRTC datagram never exceeds the MTU).
 const TCP_MAX_FRAME: usize = 2048;
@@ -701,6 +716,9 @@ struct Actor {
     pending_flags: HashMap<(ChannelId, UserId), (Flags, Instant)>,
     /// E2EE-keyed notices that arrived before the member joined the SFU (OPS-IMM-001), with their time.
     pending_keyed: HashMap<(ChannelId, UserId), Instant>,
+    /// Latest flags per member, kept for a token's lifetime even when they reached a participant: the client can
+    /// identify again with the token from before a mute. A `Disconnect` keeps them for the same reason.
+    last_flags: HashMap<(ChannelId, UserId), LastFlags>,
     events: tokio::sync::broadcast::Sender<SfuEvent>,
     live: Arc<LiveStats>,
 }
@@ -842,6 +860,8 @@ impl Actor {
             .fetch_add((own.egress_bps.max(0.0) / 8.0) as u64, Ordering::Relaxed);
         self.pending_flags
             .retain(|_, (_, at)| now.saturating_duration_since(*at) <= PENDING_FLAGS_TTL);
+        self.last_flags
+            .retain(|_, f| now.saturating_duration_since(f.at) <= PENDING_FLAGS_TTL);
         self.pending_keyed
             .retain(|_, at| now.saturating_duration_since(*at) <= PENDING_FLAGS_TTL);
         // Participants whose WebSocket stayed away past the resume window are dropped.
@@ -1048,6 +1068,12 @@ impl Actor {
         {
             flags = with_pending(flags, f);
         }
+        if let Some(f) = self.last_flags.get(&(c.channel_id, c.user_id))
+            && now.saturating_duration_since(f.at) <= PENDING_FLAGS_TTL
+            && newer_than_token(f.unix, c.exp)
+        {
+            flags = with_pending(flags, f.flags);
+        }
         let e2ee_keyed = self
             .pending_keyed
             .remove(&(c.channel_id, c.user_id))
@@ -1179,6 +1205,20 @@ impl Actor {
                     tier,
                     video_full,
                 };
+                let key = (channel, user);
+                if self.last_flags.len() < MAX_PENDING_KEYED || self.last_flags.contains_key(&key) {
+                    let unix = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    self.last_flags.insert(
+                        key,
+                        LastFlags {
+                            flags,
+                            at: now,
+                            unix,
+                        },
+                    );
+                }
                 if !self.core.set_flags(now, channel, user, flags) {
                     self.pending_flags.insert((channel, user), (flags, now));
                 }
@@ -1223,6 +1263,7 @@ impl Actor {
             }
             VoiceCommand::CloseRoom { channel } => {
                 self.pending_keyed.retain(|(c, _), _| *c != channel);
+                self.last_flags.retain(|(c, _), _| *c != channel);
                 self.core.close_room(channel);
             }
         }
@@ -1343,6 +1384,15 @@ mod limit_tests {
         assert!(f.deaf);
         assert_eq!(f.tier, 4);
         assert!(f.video_full);
+    }
+
+    #[test]
+    fn flags_override_only_a_token_minted_before_them() {
+        let minted = 1_000;
+        let exp = minted + TOKEN_TTL_SECS;
+        assert!(newer_than_token(minted + 1, exp));
+        assert!(!newer_than_token(minted, exp));
+        assert!(!newer_than_token(minted - 5, exp));
     }
 
     /// Is the server end of `s` still open after a short wait (no EOF)?

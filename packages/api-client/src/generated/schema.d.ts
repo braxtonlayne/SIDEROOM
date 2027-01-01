@@ -2142,8 +2142,8 @@ export interface paths {
         put?: never;
         /**
          * Close an invoice by hand: `mark_paid` (credits the purpose once), `refund_noted` (the operator
-         *     refunded outside this system; a credit already given is reversed) or `dismiss`. The server
-         *     never moves funds.
+         *     refunded outside this system; a credit already given is reversed) or `dismiss` (changes nothing
+         *     else: the member keeps any credit). The server never moves funds.
          */
         post: operations["admin_donations_resolve"];
         delete?: never;
@@ -2254,6 +2254,27 @@ export interface paths {
          *     compare with the operator's own wallet.
          */
         put: operations["admin_donations_set_wallet"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/donations/wallet/gap-limit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change the gap limit of the active wallet without entering the descriptor again. Never below
+         *     the addresses already unused in a row. The operator's own wallet needs the same limit, or it may
+         *     not show later payments.
+         */
+        put: operations["admin_donations_set_gap_limit"];
         post?: never;
         delete?: never;
         options?: never;
@@ -6548,7 +6569,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Pin a message (MANAGE_MESSAGES, max 250 per channel). */
+        /** Pin a message (PIN_MESSAGES, max 250 per channel). */
         put: operations["pin"];
         post?: never;
         /** Unpin a message. */
@@ -8066,7 +8087,8 @@ export interface paths {
         /**
          * Create an invoice: a fresh address derived from the operator's watch-only wallet, the amount
          *     in satoshis locked at the current rate. 503 when the address gap limit is reached or no fresh
-         *     price exists; 403 `SR_FEATURE_DISABLED` when donations are off; 429 over 10 open invoices.
+         *     price exists; 403 `SR_FEATURE_DISABLED` when donations are off; 409 over the open-invoice cap
+         *     (default 3) or the cap of unpaid invoices in 30 days (default 5).
          */
         post: operations["donations_create_invoice"];
         delete?: never;
@@ -10249,8 +10271,7 @@ export interface paths {
         head?: never;
         /**
          * Edit community and safety settings (`MANAGE_GUILD`). Enabling community
-         *     needs a rules and an updates channel plus the verification and content-filter
-         *     levels from the safety checklist.
+         *     needs a rules channel and the verification level from the safety checklist.
          */
         patch: operations["modify_community"];
         trace?: never;
@@ -21833,8 +21854,6 @@ export interface components {
             network?: string | null;
             patron: components["schemas"]["PatronOffer"];
             rate?: null | components["schemas"]["RateView"];
-            /** Format: int32 */
-            rate_lock_minutes: number;
         };
         /** @description What the download modal polls. */
         DownloadJob: {
@@ -22438,6 +22457,21 @@ export interface components {
              *     client still converts with the old rates and says so.
              */
             stale: boolean;
+        };
+        GapHolderView: {
+            /** Format: int32 */
+            count: number;
+            /** @description `0` for an invoice detached from its account. */
+            user_id: string;
+            user_name?: string | null;
+        };
+        GapLimitBody: {
+            /**
+             * Format: int32
+             * @description 1 to 1000, and never below the addresses already unused in a row.
+             */
+            gap_limit: number;
+            reason?: string | null;
         };
         GatewayBotInfo: {
             session_start_limit: components["schemas"]["SessionStartLimit"];
@@ -23410,7 +23444,7 @@ export interface components {
         InvoiceView: {
             address: string;
             anonymous: boolean;
-            /** @description `bitcoin:ADDRESS?amount=BTC&label=...` */
+            /** @description `bitcoin:ADDRESS?amount=BTC&label=...`, for what is still missing (`due_sats`). */
             bip21: string;
             /** @description `sats` as a BTC decimal string. */
             btc: string;
@@ -23426,6 +23460,13 @@ export interface components {
             credited_at_ms?: number | null;
             /** Format: int32 */
             credits?: number | null;
+            /** @description `due_sats` as a BTC decimal string. */
+            due_btc: string;
+            /**
+             * Format: int64
+             * @description What is still to send: the shortfall when underpaid, else `sats`.
+             */
+            due_sats: number;
             /** Format: int64 */
             excess_sats: number;
             /** Format: int64 */
@@ -23437,6 +23478,8 @@ export interface components {
             /** Format: int32 */
             months?: number | null;
             network: string;
+            /** @description The payer may still send to the address: something is missing and it is still watched. */
+            payable: boolean;
             purpose: string;
             /** Format: int64 */
             quote_expires_at_ms: number;
@@ -26872,6 +26915,8 @@ export interface components {
         };
         /** @description What visitors may know about the instance's compliance settings (M-06, D-293 to D-295). */
         PublicComplianceObject: {
+            /** @description Discord sign-in is configured, so the entrance may show its Discord button. */
+            discord_sign_in: boolean;
             /** @description Lock the Doors is on (`invites.locked`, OPS-INV-001): the entrance says the doors are closed. */
             doors_closed: boolean;
             /**
@@ -30993,6 +31038,8 @@ export interface components {
         WalletStatus: {
             /** @description First 8 hex characters of SHA-256 of the descriptor. The descriptor itself is never returned. */
             fingerprint: string;
+            /** @description The accounts holding the unused addresses, most first. */
+            gap_holders: components["schemas"]["GapHolderView"][];
             /** Format: int32 */
             gap_limit: number;
             /** Format: int32 */
@@ -38701,6 +38748,59 @@ export interface operations {
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    admin_donations_set_gap_limit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GapLimitBody"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -57610,6 +57710,14 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -15,6 +15,7 @@ import { usePortalTarget } from '../../theme/ThemeProvider';
 import type { FloatingPlacement } from '../../util/position';
 import { cx } from '../../util/cx';
 import styles from './Overlay.module.css';
+import { useOverlayStack } from './overlayStack';
 import { useFloating } from './useFloating';
 
 /** Preferred placement; flips and shifts automatically at viewport edges. */
@@ -170,6 +171,10 @@ export function Popover({
     [controlled, onOpenChange],
   );
 
+  // On the shared stack, so a dialog around the popover leaves Escape to it, and a list or dialog opened from
+  // inside it takes Escape first.
+  const { isTopmost } = useOverlayStack({ open });
+
   useEffect(() => {
     if (!open) return;
     const returnFocusTo = document.activeElement as HTMLElement | null;
@@ -179,7 +184,7 @@ export function Popover({
       if (root.current && !root.current.contains(t) && !panel.current?.contains(t)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && isTopmost()) {
         e.stopPropagation();
         setOpen(false);
         (root.current?.querySelector('[aria-haspopup]') as HTMLElement | null)?.focus();
@@ -192,7 +197,7 @@ export function Popover({
       document.removeEventListener('keydown', onKey);
       if (returnFocusTo && document.activeElement === document.body) returnFocusTo.focus?.();
     };
-  }, [open, setOpen]);
+  }, [open, setOpen, isTopmost]);
 
   const t = cloneElement(trigger, {
     'aria-haspopup': 'dialog',

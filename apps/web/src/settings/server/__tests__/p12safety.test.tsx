@@ -49,7 +49,7 @@ const community = (over: object = {}) => ({
   ...over,
 });
 
-describe('System messages and the widget (Overview)', () => {
+describe('System messages (Overview)', () => {
   it('saves the system message switches as system_channel_flags', async () => {
     seed({ perms: [MANAGE.guild] });
     const cap = capture();
@@ -58,9 +58,6 @@ describe('System messages and the widget (Overview)', () => {
         HttpResponse.json(guildObj({ system_channel_flags: 4 })),
       ),
       http.get('*/api/v1/guilds/g1/sr/community', () => HttpResponse.json(community())),
-      http.get('*/api/v1/guilds/g1/widget', () =>
-        HttpResponse.json({ enabled: false, channel_id: null }),
-      ),
       http.patch('*/api/v1/guilds/g1', async ({ request }) => {
         await cap.record(request);
         return HttpResponse.json(guildObj());
@@ -84,28 +81,15 @@ describe('System messages and the widget (Overview)', () => {
     expect(cap.calls[0]!.body).toMatchObject({ system_channel_flags: 1 });
   });
 
-  it('turns the widget on and picks its channel', async () => {
+  it('has no server widget card (D-1100)', async () => {
     seed({ perms: [MANAGE.guild] });
-    const cap = capture();
     server.use(
       http.get('*/api/v1/guilds/g1', () => HttpResponse.json(guildObj())),
       http.get('*/api/v1/guilds/g1/sr/community', () => HttpResponse.json(community())),
-      http.get('*/api/v1/guilds/g1/widget', () =>
-        HttpResponse.json({ enabled: false, channel_id: null }),
-      ),
-      http.patch('*/api/v1/guilds/g1/widget', async ({ request }) => {
-        await cap.record(request);
-        const b = (await request.clone().json()) as { enabled?: boolean; channel_id?: string };
-        return HttpResponse.json({ enabled: b.enabled ?? false, channel_id: b.channel_id ?? null });
-      }),
     );
     await openSettings('overview');
-    await userEvent.click(await screen.findByRole('switch', { name: 'Enable the server widget' }));
-    await screen.findByText('Widget settings saved.');
-    await userEvent.selectOptions(screen.getByLabelText('Invite channel'), 'c1');
-    await waitFor(() => expect(cap.calls).toHaveLength(2));
-    expect(cap.calls[0]!.body).toEqual({ enabled: true });
-    expect(cap.calls[1]!.body).toEqual({ channel_id: 'c1' });
+    await screen.findByRole('group', { name: 'Send these messages' });
+    expect(screen.queryByRole('switch', { name: 'Enable the server widget' })).toBeNull();
   });
 });
 

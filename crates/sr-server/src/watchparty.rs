@@ -147,8 +147,14 @@ impl PlayGate for CatalogAndLiveGate {
             .await
     }
 
-    async fn resolve_live(&self, adult: bool, channel_id: i64) -> Result<Resolved, GateError> {
-        self.live.resolve_live(adult, channel_id).await
+    async fn resolve_live(
+        &self,
+        user: i64,
+        adult: bool,
+        guild: Option<i64>,
+        channel_id: i64,
+    ) -> Result<Resolved, GateError> {
+        self.live.resolve_live(user, adult, guild, channel_id).await
     }
 }
 

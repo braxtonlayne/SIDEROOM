@@ -187,6 +187,32 @@ pub struct Invoice {
     pub resolution: Option<Resolution>,
 }
 
+/// Smallest top-up asked for: wallets refuse to send outputs below the dust limit.
+pub const MIN_TOPUP_SATS: i64 = 546;
+
+impl Invoice {
+    /// What the payer still has to send: the shortfall of an underpaid invoice, else the whole amount.
+    pub fn due_sats(&self) -> i64 {
+        if self.state == InvoiceState::Underpaid && self.shortfall_sats > 0 {
+            self.shortfall_sats.max(MIN_TOPUP_SATS)
+        } else {
+            self.sats
+        }
+    }
+
+    /// Whether the payer may still be asked to send to the address: something is missing and the
+    /// watcher still looks at it (the same window as `due_invoices`).
+    pub fn payable(&self, late_watch_days: u32, now_ms: i64) -> bool {
+        match self.state {
+            InvoiceState::Open => true,
+            InvoiceState::Expired | InvoiceState::Underpaid => {
+                now_ms <= self.expires_ms + i64::from(late_watch_days) * 86_400_000
+            }
+            _ => false,
+        }
+    }
+}
+
 /// A transaction as the repository stores it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TxRecord {
@@ -238,7 +264,13 @@ pub fn evaluate(
 ) -> Evaluation {
     let tol = sats * u64::from(tolerance_bps) / 10_000;
     let min_ok = sats.saturating_sub(tol).max(1);
-    let max_ok = sats + tol;
+    // A top-up may have been raised to the dust floor, so it may overshoot by that much.
+    let max_ok = sats
+        + if txs.len() > 1 {
+            tol.max(MIN_TOPUP_SATS.unsigned_abs())
+        } else {
+            tol
+        };
     let received: u64 = txs.iter().map(|t| t.amount_sats).sum();
     let confirmed: u64 = txs
         .iter()
@@ -410,6 +442,11 @@ mod tests {
         assert_eq!(ev(&[tx(10_100, 1, 1)], 2).state, InvoiceState::Confirmed);
         let o = ev(&[tx(10_101, 1, 1)], 2);
         assert_eq!(o.state, InvoiceState::Overpaid);
+        // A top-up may overshoot by the dust floor, no more.
+        let e = ev(&[tx(9_800, 1, 1), tx(746, 1, 1)], 2);
+        assert_eq!(e.state, InvoiceState::Confirmed);
+        let e = ev(&[tx(9_800, 1, 1), tx(747, 1, 1)], 2);
+        assert_eq!(e.state, InvoiceState::Overpaid);
         assert_eq!(o.excess_sats, 101);
         assert!(o.credited());
     }

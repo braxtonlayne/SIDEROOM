@@ -1284,6 +1284,53 @@ impl GuildDirectory for PgGuildDirectory {
         .unwrap_or(false)
     }
 
+    async fn voice_moderation(&self, guild: GuildId, user: UserId) -> Option<(bool, bool)> {
+        // D-1101. A non-member has nothing stored; a failed read refuses the join (fail closed).
+        sqlx::query_as::<_, (bool, bool)>(
+            "SELECT voice_mute, voice_deaf FROM guild_members WHERE guild_id = $1 AND user_id = $2",
+        )
+        .bind(guild.get() as i64)
+        .bind(user.get() as i64)
+        .fetch_optional(&self.pool)
+        .await
+        .map(|row| row.unwrap_or((false, false)))
+        .map_err(|e| tracing::error!(error = %e, "voice_moderation failed"))
+        .ok()
+    }
+
+    async fn set_voice_moderation(
+        &self,
+        guild: GuildId,
+        user: UserId,
+        mute: Option<bool>,
+        deaf: Option<bool>,
+    ) -> bool {
+        sqlx::query(
+            "UPDATE guild_members SET voice_mute = COALESCE($3, voice_mute), \
+             voice_deaf = COALESCE($4, voice_deaf) WHERE guild_id = $1 AND user_id = $2",
+        )
+        .bind(guild.get() as i64)
+        .bind(user.get() as i64)
+        .bind(mute)
+        .bind(deaf)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| tracing::error!(error = %e, "set_voice_moderation failed"))
+        .is_ok()
+    }
+
+    async fn voice_timed_out(&self, user: UserId, guild: GuildId) -> bool {
+        match self.chat.get_member(guild, user).await {
+            Ok(Some(m)) => m.pending || m.is_timed_out(self.clock.now_unix_ms()),
+            // Not a member, or unreadable: they do not keep a room they cannot join.
+            Ok(None) => true,
+            Err(e) => {
+                tracing::error!(error = %e, "voice_timed_out failed");
+                true
+            }
+        }
+    }
+
     async fn voice_session_ended(&self, user: UserId, seconds: i64) {
         // D-392 counts voice seconds; a failure here only means the total is short.
         if let Err(e) = sqlx::query(

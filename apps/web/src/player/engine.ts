@@ -29,6 +29,7 @@ import {
   updatePlaybackState,
   updatePosition,
 } from './mediaSession';
+import { iosAudioSession, isIosDevice } from './platform';
 import {
   currentTrack,
   engineReport,
@@ -39,6 +40,7 @@ import {
   type PlayerState,
 } from './store';
 import type { PlayerTrack } from './types';
+import { useVoiceSession } from '../voice/session';
 
 export { RESUME_KEY };
 
@@ -69,15 +71,23 @@ function saveResume(queue: PlayerTrack[], index: number): void {
   }
 }
 
-/** Put a parked queue back, paused (a browser does not let a fresh page start sound on its own). */
-export function restoreResume(): boolean {
+/**
+ * Put a parked queue back, paused (a browser does not let a fresh page start sound on its own). A library track
+ * is parked without a URL (its presign is made as it starts, and a function cannot be stored), so `presign`
+ * gives it its `resolveSrc` back; without one such an entry is dropped.
+ */
+export function restoreResume(presign?: (trackId: string) => Promise<string>): boolean {
   try {
     const raw = sessionStorage.getItem(RESUME_KEY);
     if (!raw) return false;
     sessionStorage.removeItem(RESUME_KEY);
     const r = JSON.parse(raw) as Resume;
     if (!Array.isArray(r.queue) || r.queue.length === 0) return false;
-    const queue = r.queue.filter((t) => typeof t?.id === 'string' && typeof t.src === 'string');
+    const queue = r.queue.flatMap((t): PlayerTrack[] => {
+      if (typeof t?.id !== 'string' || typeof t.src !== 'string') return [];
+      if (t.src !== '') return [t];
+      return presign ? [{ ...t, resolveSrc: () => presign(t.id) }] : [];
+    });
     if (queue.length === 0) return false;
     const index = Math.min(Math.max(0, Math.trunc(r.index) || 0), queue.length - 1);
     usePlayerStore.setState({ queue, index, status: 'paused', position: 0, error: null });
@@ -167,6 +177,17 @@ export function createPlayerEngine(
   let nextToken = 0;
   let atBoundary = false;
   let destroyed = false;
+  /** The current track failed to load or play: the next press on Play loads it again from the start. */
+  let failed = false;
+  // D-1077: on iOS a `playback` audio session keeps music going under a locked screen. A call needs the
+  // microphone, so the session goes back to `auto` while one is on.
+  const audioSession = iosAudioSession();
+  const syncAudioSession = () => {
+    if (!audioSession) return;
+    const voice = useVoiceSession.getState().status;
+    audioSession.type = voice === 'idle' || voice === 'error' ? 'playback' : 'auto';
+  };
+  const offVoice = audioSession ? useVoiceSession.subscribe(syncAudioSession) : null;
 
   const playing = (): HTMLAudioElement => (decks ? (elements[decks.activeDeck] ?? audio) : audio);
 
@@ -177,7 +198,8 @@ export function createPlayerEngine(
       // An element can feed one MediaElementSource for its whole life: a second engine on the same elements (a
       // strict-mode re-run of the host's effect) takes over the graph the first one built.
       const reused = graphOf.get(audio);
-      const ctx = reused ? reused.ctx : makeContext();
+      // D-1077: no Web Audio graph on iOS, so the element plays on when the screen locks.
+      const ctx = isIosDevice() ? null : reused ? reused.ctx : makeContext();
       if (ctx) {
         graph = reused ?? buildGraph(ctx, elements);
         graphOf.set(audio, graph);
@@ -274,6 +296,8 @@ export function createPlayerEngine(
     const track = currentTrack(s);
     if (!track) return;
     const token = ++loadToken;
+    failed = false;
+    syncAudioSession();
     loadedKey = keyOf(s.index, track);
     handedOver = null;
     deckKey = null;
@@ -286,7 +310,13 @@ export function createPlayerEngine(
       try {
         src = await track.resolveSrc(track);
       } catch {
-        if (token === loadToken) engineReport.status('error', 'resolve');
+        if (token === loadToken) {
+          failed = true;
+          // The track before this one must not play on under the new title.
+          if (decks) decks.stop();
+          else audio.pause();
+          engineReport.status('error', 'resolve');
+        }
         return;
       }
       if (token !== loadToken || destroyed) return;
@@ -317,6 +347,7 @@ export function createPlayerEngine(
       const name = (e as { name?: string } | null)?.name;
       if (name === 'AbortError') return;
       // NotAllowedError: the browser wants a gesture. Stay paused so one press on Play starts it.
+      failed = name !== 'NotAllowedError';
       engineReport.status(name === 'NotAllowedError' ? 'paused' : 'error', name ?? 'play');
     }
   };
@@ -407,6 +438,18 @@ export function createPlayerEngine(
       return;
     }
     const key = keyOf(s.index, track);
+    // Shuffle off, or an earlier row removed: the same track has another index. It keeps playing where it is.
+    if (
+      track === currentTrack(prev) &&
+      s.index !== prev.index &&
+      loadedKey === keyOf(prev.index, track) &&
+      !(s.status === 'loading' && prev.status !== 'loading')
+    ) {
+      if (deckKey === loadedKey) deckKey = key;
+      loadedKey = key;
+      // Neither a key nor null: `refreshNext` below names the decks' next track again, or takes it away.
+      nextKey = '';
+    }
     // `loading` that the element itself reported (`waiting`: a seek, a stall) is the same track buffering, not a new load.
     const entering = s.status === 'loading' && prev.status !== 'loading' && !reportingWaiting;
     if (entering && handedOver === key) {
@@ -421,7 +464,13 @@ export function createPlayerEngine(
     // A new track picked while the element stalls: the store goes loading -> loading with another key, so `entering` is
     // false; load it at once instead of waiting for the old element's `playing`.
     const switchedWhileLoading = s.status === 'loading' && key !== loadedKey && !reportingWaiting;
-    if (entering || switchedWhileLoading || (s.status === 'playing' && key !== loadedKey)) {
+    const retry = failed && s.status === 'playing' && prev.status !== 'playing';
+    if (
+      entering ||
+      switchedWhileLoading ||
+      retry ||
+      (s.status === 'playing' && key !== loadedKey)
+    ) {
       void load();
       return;
     }
@@ -464,6 +513,7 @@ export function createPlayerEngine(
     if (Number.isFinite(el.duration)) engineReport.time(el.currentTime, el.duration);
   });
   const onPlaying = fromPlaying(() => {
+    failed = false;
     if (store.getState().status !== 'playing') engineReport.status('playing');
   });
   const onWaiting = fromPlaying(() => {
@@ -482,6 +532,7 @@ export function createPlayerEngine(
     if (!decks) endedAtBoundary();
   });
   const onError = fromPlaying(() => {
+    failed = true;
     engineReport.status('error', playing().error?.message || 'media');
   });
 
@@ -520,6 +571,7 @@ export function createPlayerEngine(
       destroyed = true;
       if (active === self) active = null;
       unsubscribe();
+      offVoice?.();
       removeActions();
       removeGuard();
       decks?.destroy();

@@ -194,6 +194,18 @@ describe('hls.js engine (CIN-PLY-001)', () => {
     );
   });
 
+  it('reports a playlist that never loaded instead of waiting on it for ever', async () => {
+    const { hls, events } = await make();
+    hls.emit('error', {
+      type: 'networkError',
+      details: 'manifestLoadError',
+      fatal: true,
+      response: { code: 404 },
+    });
+    expect(events.at(-1)).toEqual({ type: 'error', fatal: true, kind: 'other' });
+    expect(hls.restarted).toBe(0);
+  });
+
   it('turns a refused request into an auth error and recovers other failures', async () => {
     const { hls, events } = await make();
     hls.emit('error', { type: 'networkError', fatal: false, response: { code: 403 } });

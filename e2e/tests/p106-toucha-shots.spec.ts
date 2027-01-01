@@ -374,15 +374,17 @@ async function part1(browser: Browser, owner: BrowserContext, w: World) {
       },
       () => page.getByRole('dialog', { name: /emoji picker/i }).last(),
     );
-    await overlay(
-      page,
-      'channel',
-      'GIF picker',
-      async () => {
-        await tap(page.getByRole('button', { name: /GIF picker/i }));
-      },
-      () => page.getByRole('dialog', { name: /GIF/i }).last(),
-    );
+    // No GIF button without a GIF provider (D-1055).
+    if ((await page.getByRole('button', { name: /GIF picker/i }).count()) > 0)
+      await overlay(
+        page,
+        'channel',
+        'GIF picker',
+        async () => {
+          await tap(page.getByRole('button', { name: /GIF picker/i }));
+        },
+        () => page.getByRole('dialog', { name: /GIF/i }).last(),
+      );
     await overlay(
       page,
       'channel',

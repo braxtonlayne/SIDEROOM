@@ -39,6 +39,7 @@ import {
   formatTime,
   useNowPlayingText,
 } from '../../controls';
+import { isIosDevice } from '../../platform';
 import {
   currentTrack,
   cycleRepeat,
@@ -459,9 +460,12 @@ function Knobs() {
   const volume = usePlayerStore((s) => s.volume);
   const muted = usePlayerStore((s) => s.muted);
   const vol = Math.round((muted ? 0 : volume) * 100);
+  // D-1077: iPhone and iPad have no equaliser or balance; the master knob stays.
+  const ios = isIosDevice();
+  const bands: readonly number[] = ios ? [] : KNOB_BANDS;
   return (
     <div className="v-knobs" role="group" aria-label={t('player.skinx.valve.knobs')}>
-      {KNOB_BANDS.map((b) => {
+      {bands.map((b) => {
         const hz = EQ_FREQS[b]!;
         const db = eq[b] ?? 0;
         return (
@@ -493,7 +497,7 @@ function Knobs() {
         valueText={`${vol}%`}
         onValue={(v) => setVolume(v / 100)}
       />
-      <BalanceKnob />
+      {!ios && <BalanceKnob />}
     </div>
   );
 }
@@ -636,11 +640,13 @@ function ToggleBank() {
   const looping = loop.b !== null;
   return (
     <div className="v-bank">
-      <Toggle legend={t('player.skinx.valve.warmth')} state={onOff(eqOn)} on={eqOn}>
-        <EqSwitch className="v-lever-btn" label={t('player.skinx.valve.toneLabel')}>
-          <Lever />
-        </EqSwitch>
-      </Toggle>
+      {!isIosDevice() && (
+        <Toggle legend={t('player.skinx.valve.warmth')} state={onOff(eqOn)} on={eqOn}>
+          <EqSwitch className="v-lever-btn" label={t('player.skinx.valve.toneLabel')}>
+            <Lever />
+          </EqSwitch>
+        </Toggle>
+      )}
       <Toggle
         legend={t('player.skinx.valve.loop')}
         state={
@@ -879,11 +885,13 @@ export function ValveSkin() {
   const t = useT();
   usePitchPolicy(true);
   const text = useNowPlayingText();
+  // D-1077: no level meters, EQ or balance on iPhone and iPad; `data-ios` closes the gaps (valve.css).
+  const ios = isIosDevice();
   return (
     <BackdropFrame skin="valve" scheme="dark" art={<CabinetArt />}>
       <Cheek side="start" />
       <Cheek side="end" />
-      <div className="v-body">
+      <div className="v-body" data-ios={ios || undefined}>
         <div className="v-plate v-brass">
           <Screws slots={[20, 140, 80, 50]} />
           <span className="v-plate-brand" aria-hidden="true">
@@ -894,10 +902,12 @@ export function ValveSkin() {
         </div>
         <Mains />
         <Valve />
-        <div className="v-vus">
-          <VuMeter band="low" label={t('player.skinx.valve.low')} />
-          <VuMeter band="high" label={t('player.skinx.valve.high')} />
-        </div>
+        {!ios && (
+          <div className="v-vus">
+            <VuMeter band="low" label={t('player.skinx.valve.low')} />
+            <VuMeter band="high" label={t('player.skinx.valve.high')} />
+          </div>
+        )}
         <Nixie />
         <Sleeve />
         <Deck />

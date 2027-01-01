@@ -45,6 +45,7 @@ export * from './primitives/Progress/ProgressBar';
 export * from './primitives/State/State';
 export * from './primitives/Kbd/Kbd';
 export * from './primitives/ColorPicker/ColorPicker';
+export * from './primitives/DraftInput/DraftInput';
 export * from './primitives/DateTime/DateTime';
 export * from './primitives/FileDrop/FileDrop';
 export * from './primitives/Settings/SettingsLayout';

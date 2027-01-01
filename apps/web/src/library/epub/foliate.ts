@@ -21,6 +21,9 @@ export interface FoliateView extends HTMLElement {
   goToFraction(f: number): Promise<void>;
   prev(): Promise<void>;
   next(): Promise<void>;
+  /** The page to the left or right, whichever way the book runs. */
+  goLeft(): Promise<void>;
+  goRight(): Promise<void>;
   close?(): void;
   book?: { toc?: TocItem[]; metadata?: { title?: unknown } };
   renderer: HTMLElement & { setStyles?(css: string): void };

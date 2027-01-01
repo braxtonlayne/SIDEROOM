@@ -2056,3 +2056,35 @@
     display: none;
   }
 }
+
+/* ---- D-1077, iPhone and iPad: no VU meters, EQ knobs, balance or tone switch; close their gaps ---- */
+.v-body[data-ios] {
+  grid-template-areas:
+    'plate  plate  mains'
+    'tube   nixie  nixie'
+    'sleeve deck   folio'
+    'sleeve rail   folio'
+    'knobs  knobs  keys'
+    'bank   bank   jack';
+}
+.v-body[data-ios] .v-knobs {
+  grid-template-columns: minmax(0, 8rem);
+  justify-content: center;
+}
+.v-body[data-ios] .v-bank {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@container (max-width: 38rem) {
+  .v-body[data-ios] {
+    grid-template-areas:
+      'plate plate'
+      'nixie mains'
+      'deck  deck'
+      'rail  rail'
+      'keys  keys'
+      'knobs knobs'
+      'jack  jack'
+      'bank  bank'
+      'folio folio';
+  }
+}

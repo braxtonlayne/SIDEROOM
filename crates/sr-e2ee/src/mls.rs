@@ -523,7 +523,12 @@ impl CallClient {
         let MlsMessageBodyIn::Welcome(w) = msg.extract() else {
             return Err(MlsError::Malformed);
         };
-        let staged = StagedWelcome::new_from_welcome(&self.provider, &join_config(), w, None)
+        // The same call is joined again after an error or a new session: what the store still holds of the
+        // old copy must not refuse it.
+        let staged = StagedWelcome::build_from_welcome(&self.provider, &join_config(), w)
+            .map_err(mls)?
+            .replace_old_group()
+            .build()
             .map_err(mls)?;
         let group = staged.into_group(&self.provider).map_err(mls)?;
         if group.ciphersuite() != CIPHERSUITE {
@@ -543,7 +548,10 @@ impl CallClient {
 
     /// Forget the group (left the call).
     pub fn leave(&mut self) {
-        self.group = None;
+        if let Some(mut g) = self.group.take() {
+            // The store is in memory only; a leftover would do no harm, because `join` replaces it.
+            let _ = g.delete(self.provider.storage());
+        }
     }
 }
 
@@ -804,5 +812,29 @@ mod tests {
         b2.join(c.welcome.as_ref().unwrap(), &r).unwrap();
         assert_eq!(a.members().unwrap().len(), 2);
         assert_eq!(secrets(&a), secrets(&b2));
+    }
+
+    #[test]
+    fn a_session_can_leave_and_join_the_same_call_again() {
+        let (ua, ub) = (User::new(1), User::new(2));
+        let mut a = ua.client();
+        a.create_group(b"g", None).unwrap();
+        let mut b = ub.client();
+        let r = roster(&[1, 2]);
+        for leaves in [true, false, true] {
+            let c = a.commit(&[b.key_package().unwrap()], &r).unwrap().unwrap();
+            a.commit_accepted().unwrap();
+            b.join(c.welcome.as_ref().unwrap(), &r).unwrap();
+            assert_eq!(a.members().unwrap().len(), 2);
+            assert_eq!(secrets(&a), secrets(&b));
+            if leaves {
+                b.leave();
+                assert!(!b.has_group());
+            }
+        }
+        // And start one again under the same id.
+        a.leave();
+        a.create_group(b"g", None).unwrap();
+        assert_eq!(a.members().unwrap().len(), 1);
     }
 }

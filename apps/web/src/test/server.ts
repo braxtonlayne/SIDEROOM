@@ -11,7 +11,7 @@ export const server = setupServer(
   http.get('*/api/v1/sr/emojis/:id/url', () =>
     HttpResponse.json({ message: 'Unknown emoji' }, { status: 404 }),
   ),
-  http.get('*/api/v1/sr/auth/discord/pending', () => HttpResponse.json(null)),
+  http.get('*/api/v1/sr/auth/discord/pending', () => HttpResponse.json({ pending: false })),
   // No sign-in waiting on a second factor (D-557): the 2FA page falls back to the default methods.
   http.get('*/api/v1/sr/auth/2fa/methods', () =>
     HttpResponse.json({ message: "That doesn't match our list." }, { status: 401 }),

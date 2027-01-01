@@ -1494,13 +1494,13 @@ Agent defaults from the wave-32 handoffs (waves 32 and 33 merged by the owner). 
 
 ## Phase 116 (2026-12-26, whole-codebase audit fix wave, owner-delegated)
 
-D-1053 to D-1104 were made from the audit, D-1105 to D-1109 while planning, D-1110 during round 1. "Planned" rows describe intent only.
+D-1053 to D-1104 were made from the audit, D-1105 to D-1109 while planning, D-1110 and D-1111 during round 1, D-1112 to D-1124 during round 2. "Planned" rows describe intent only.
 
 | ID | Decision | Status |
 |---|---|---|
-| D-1053 | **Cinema and Library activity sharing stays on by default; live activity goes to friends only unless the member widens reading to server mates.** A one-time notice offers "Turn off", and Library totals respect the reading audience. Narrows D-120 (friends and server mates) to the default D-229 set; the owner may overrule. | Wave 116. Planned, round 2; not built. |
+| D-1053 | **Cinema and Library activity sharing stays on by default; live activity goes to friends only unless the member widens reading to server mates.** A one-time notice offers "Turn off", and Library totals respect the reading audience. Narrows D-120 (friends and server mates) to the default D-229 set; the owner may overrule. | Wave 116. Built in round 2, awaiting CI. |
 | D-1054 | **A scheduled message is checked again at send time, as if sent then.** A block or closed DMs, a timeout or freeze, or an account that is not active stops it for good; an unreadable check is retried. Suggestions and status rings are refused while restricted; tickets stay allowed. Suggestions also apply the Verification Level and AutoMod, and do not require Send Messages. | Wave 116. Built in round 1, awaiting CI. |
-| D-1055 | **GIF search is hidden while no working provider is configured**; `tenor` no longer counts as one. Replaces P11-MSG-2. | Wave 116. Planned, round 2; not built. |
+| D-1055 | **GIF search is hidden while no working provider is configured**; `tenor` no longer counts as one. Replaces P11-MSG-2. | Wave 116. Built in round 2, awaiting CI. |
 | D-1056 | **The server withholds channels a member cannot view (`GUILD_CREATE`, access changes, read states) and the web hides them too**, bots included. | Wave 116. Built in round 1, awaiting CI. |
 | D-1057 | **The bulk channel route needs Manage Channels in every channel it changes; `lock_permissions` needs Manage Roles.** Amends D-575. | Wave 116. Built in round 1, awaiting CI. |
 | D-1058 | **An account holds at most 25 gateway sessions and may IDENTIFY at most 30 times in 60 seconds** (close `4008`). Amends D-666. | Wave 116. Built in round 1, awaiting CI. |
@@ -1513,47 +1513,60 @@ D-1053 to D-1104 were made from the audit, D-1105 to D-1109 while planning, D-11
 | D-1065 | **Server moderators see reported content only if they can view the channel and read its history.** Amends D-214. | Wave 116. Built in round 1, awaiting CI. |
 | D-1066 | **Files of a withdrawn submission are purged 14 days after withdrawal**, unless held. | Wave 116. Built in round 1, awaiting CI. |
 | D-1067 | **The mentions inbox needs Read Message History as well as View Channel.** | Wave 116. Built in round 1, awaiting CI. |
-| D-1068 | **Donation addresses are never reused; 5 unpaid invoices per member per 30 days; staff can raise the gap limit.** Donations stay off until this is built. | Wave 116. Planned, round 2; not built. |
+| D-1068 | **Donation addresses are never reused; 5 unpaid invoices per member per 30 days; staff can raise the gap limit.** Donations stay off until this is built. | Wave 116. Built in round 2, awaiting CI. |
 | D-1069 | **Starboard never reposts from a channel or thread that @everyone cannot view.** | Wave 116. Built in round 1, awaiting CI. |
 | D-1070 | **The server Verification Level is enforced** on posts, threads, reactions, votes, crossposts and scheduled sends; role holders, the owner, bots and DMs are exempt. The mail warning is worded conditionally (the web cannot tell whether mail is set up). | Wave 116. Built in round 1, awaiting CI. |
-| D-1071 | **The Explicit Content Filter is hidden until something scans media.** Amends the examples in D-012. | Wave 116. Planned, round 2; not built. |
-| D-1072 | **"Rate lock minutes" is removed;** the rate is fixed for the life of the invoice. | Wave 116. Planned, round 2; not built. |
+| D-1071 | **The Explicit Content Filter is hidden until something scans media.** Amends the examples in D-012. | Wave 116. Built in round 2, awaiting CI. |
+| D-1072 | **"Rate lock minutes" is removed;** the rate is fixed for the life of the invoice. | Wave 116. Built in round 2, awaiting CI. |
 | D-1073 | **The bridge mirrors a message Discord would refuse as empty as a placeholder, and a refused message never blocks the queue.** | Wave 116. Planned, round 3; not built. |
 | D-1074 | **The transcode worker probes videos;** the server probes in-process only when `SR_FFPROBE` is set. An older worker (no `probe` capability) is not handed probe jobs. | Wave 116. Built in round 1, awaiting CI. |
-| D-1075 | **Starting something else leaves the watch party.** | Wave 116. Planned, round 2; not built. |
-| D-1076 | **In the paged reader the plain wheel scrolls and never zooms.** | Wave 116. Planned, round 2; not built. |
-| D-1077 | **On iPhone and iPad, playback with the screen locked comes before the equaliser and crossfade.** | Wave 116. Planned, round 2; not built. |
+| D-1075 | **Starting something else leaves the watch party.** | Wave 116. Built in round 2, awaiting CI. |
+| D-1076 | **In the paged reader the plain wheel scrolls and never zooms.** | Wave 116. Built in round 2, awaiting CI. |
+| D-1077 | **On iPhone and iPad, playback with the screen locked comes before the equaliser and crossfade.** | Wave 116. Built in round 2, awaiting CI. |
 | D-1078 | **Push to Talk gets an on-screen hold-to-talk button.** | Wave 116. Planned, round 3; not built. |
-| D-1079 | **Audio tracks that cannot be converted are dropped with a warning;** they do not block the file. | Wave 116. Planned, round 2; not built. |
-| D-1080 | **One failed conversion does not hold back the others.** | Wave 116. Planned, round 2; not built. |
+| D-1079 | **Audio tracks that cannot be converted are dropped with a warning;** they do not block the file. | Wave 116. Built in round 2, awaiting CI. |
+| D-1080 | **One failed conversion does not hold back the others.** | Wave 116. Built in round 2, awaiting CI. |
 | D-1081 | **A text-channel Activity ends once nobody in it has been connected for 5 minutes.** | Wave 116. Planned, round 3; not built. |
-| D-1082 | **The master pause switch pauses sharing, and says so.** It keeps its D-190 meaning. | Wave 116. Planned, round 2; not built. |
-| D-1083 | **The Activity "Status" card is removed.** | Wave 116. Planned, round 2; not built. |
-| D-1084 | **The Welcome Screen editor is hidden for launch.** | Wave 116. Planned, round 2; not built. |
-| D-1085 | **The Community updates channel is no longer required or shown.** Replaces that part of P10-LFE-1. | Wave 116. Planned, round 2; not built. |
-| D-1086 | **The three disabled composer "+" entries are removed.** | Wave 116. Planned, round 2; not built. |
+| D-1082 | **The master pause switch pauses sharing, and says so.** It keeps its D-190 meaning. | Wave 116. Built in round 2, awaiting CI. |
+| D-1083 | **The Activity "Status" card is removed.** | Wave 116. Built in round 2, awaiting CI. |
+| D-1084 | **The Welcome Screen editor is hidden for launch.** | Wave 116. Built in round 2, awaiting CI. |
+| D-1085 | **The Community updates channel is no longer required or shown.** Replaces that part of P10-LFE-1. | Wave 116. Built in round 2, awaiting CI. |
+| D-1086 | **The three disabled composer "+" entries are removed.** | Wave 116. Built in round 2, awaiting CI. |
 | D-1087 | **On a phone, Return starts a new line and the Send button sends.** | Wave 116. Planned, round 3; not built. |
 | D-1088 | **Vanity links and bulk ban are API-only at launch; same-host Activity mode stays test-only.** Their pages moved to round 4. | Wave 116. Planned, round 4; not built. The API stays as it is. |
 | D-1089 | **"This wasn't me" restores the old email address after a completed change**, signs out every device and makes the password unusable; it works 7 days and only for a verified old address. Staff changes sign out only. Amends D-167; amended by D-1110. | Wave 116. Built in round 1, awaiting CI. |
 | D-1090 | **The host can revoke every guest link at once, and a member's links end when that member leaves the activity or server.** | Wave 116. Built in round 1, awaiting CI. |
 | D-1091 | **Scheduling is text only at launch, and says so.** | Wave 116. Built in round 1, awaiting CI. |
 | D-1092 | **Buttons and menus on private (ephemeral) bot replies are shown disabled, with a reason.** Full support is round 4 (D-1109). | Wave 116. Built in round 1, awaiting CI. |
-| D-1093 | **The thread and forum-post menu gets Close, Reopen, Edit tags and Pin.** | Wave 116. Planned, round 2; not built. |
-| D-1094 | **Dismiss never takes back a credit;** only "Refund noted" does. | Wave 116. Planned, round 2; not built. |
+| D-1093 | **The thread and forum-post menu gets Close, Reopen, Edit tags and Pin.** | Wave 116. Built in round 2, awaiting CI. |
+| D-1094 | **Dismiss never takes back a credit;** only "Refund noted" does. | Wave 116. Built in round 2, awaiting CI. |
 | D-1095 | **Staff can remove a reported status ring from its case; a report alone does not hide it.** | Wave 116. Built in round 1, awaiting CI. |
 | D-1096 | **"Bridge the whole server" is off unless the operator sets `SR_BRIDGE__ALLOW_WHOLE_SERVER`;** existing whole-server bridges are paused at start. "Only bridge these" is unchanged. The mode's own faults are not fixed (round 5). | Wave 116. Built in round 1, awaiting CI. |
 | D-1097 | **When the whole-server mode returns, deleting a channel or role here only disconnects it;** nothing is deleted on Discord. | Wave 116. Planned, round 5; not built. The mode is off (D-1096). |
 | D-1098 | **When the whole-server mode returns, a private channel stays private on both sides.** Amends P35B-Q6 for the first sync. | Wave 116. Planned, round 5; not built. The mode is off (D-1096). |
 | D-1099 | **"Let people apply to join" is hidden for launch;** the API and stored forms stay. | Wave 116. Built in round 1, awaiting CI. The applicant side is round 4 (D-1109). |
-| D-1100 | **The Server widget card is removed;** no public widget is published. | Wave 116. Planned, round 2; not built. |
-| D-1101 | **An automatic voice reconnect keeps the member's place, and a server mute or deafen lasts until a moderator lifts it.** | Wave 116. Planned, round 2; not built. |
+| D-1100 | **The Server widget card is removed;** no public widget is published. | Wave 116. Built in round 2, awaiting CI. |
+| D-1101 | **An automatic voice reconnect keeps the member's place, and a server mute or deafen lasts until a moderator lifts it.** | Wave 116. Built in round 2, awaiting CI. |
 | D-1102 | **A platform timeout or case freeze ends the call the member is in;** a ban or suspension closes their media at once. Extends D-421 and D-423. | Wave 116. Built in round 1, awaiting CI. |
 | D-1103 | **An incoming DM or group call sends a push to members with no connected session.** | Wave 116. Planned, round 3; not built. |
 | D-1104 | **Staff can erase a suspended, deactivated or banned account, and a banned person cannot return with the same verified email** (the D-326 archive is matched; no separate hash). | Wave 116. Built in round 1, awaiting CI. |
 | D-1105 | **Duplicate Channel is done by the server** (`copy_from_channel_id`); copying a source with overwrites needs Manage Roles. | Wave 116. Built in round 1, awaiting CI. |
-| D-1106 | **"Show during onboarding" is removed until there is a Channels & Roles page;** every question is shown. | Wave 116. Planned, round 2; not built. The page is round 4. |
+| D-1106 | **"Show during onboarding" is removed until there is a Channels & Roles page;** every question is shown. | Wave 116. Built in round 2, awaiting CI. The page is round 4. |
 | D-1107 | **The submissions switch (`platform.ingest_queues`) stays off by default, as in D-404;** GO-LIVE says to turn it on, the upload page tells staff when it is off, and publishers get "Publish now". | Wave 116. Built in round 1, awaiting CI. |
 | D-1108 | **A channel created inside a category starts with that category's permissions** unless the request names its own. | Wave 116. Built in round 1, awaiting CI. |
 | D-1109 | **When applying to join is built it replaces the open Join in the Directory; an invite still lets people in.** D-1099 and D-1092 end when their round 4 groups merge. | Wave 116. Planned, round 4; not built. |
 | D-1110 | **Restoring an old email also removes sign-in methods an attacker could have added:** passkeys, the Discord sign-in link (identity record kept), OAuth grants and tokens, activity tokens, push subscriptions and trusted devices. Two-factor settings go only if set up after the change was requested; bots are untouched. Amends D-1089. | Wave 116. Built in round 1, awaiting CI. |
 | D-1111 | **Legal holds stack.** A second hold on content that is already held is accepted, and the content stays frozen until the last hold is released; it used to be refused as a conflict. An automatic hold for the same case, scope and reason is reused, so repeated reports make one hold. (Commit bfdb184d3 cites D-1065 for this by mistake.) | Wave 116. Built in round 1, awaiting CI. |
+| D-1112 | **With no known length, only someone who controls playback can end a watch party item.** A probed video length wins over the typed runtime. | Wave 116, group 2B. Built in round 2, awaiting CI. |
+| D-1113 | **A server TV channel plays only in that server's watch party, tuned as the member who asks, and a member who loses sight of the party's bound channel is removed from the party.** | Wave 116, group 2B. Built in round 2, awaiting CI. |
+| D-1114 | **Withdrawn titles are deleted from stored TV schedules,** manual and override blocks included. | Wave 116, group 2B. Built in round 2, awaiting CI. |
+| D-1115 | **Marking read automatically and "Mark as read" are separate paths.** The explicit action covers the newest message even when it is not loaded; the automatic one covers only loaded messages and respects Mark Unread. | Wave 116, group 2D. Built in round 2, awaiting CI. |
+| D-1116 | **Members of a DM or group DM may pin,** except in a 1:1 DM closed by a block. | Wave 116, group 2E. Built in round 2, awaiting CI. |
+| D-1117 | **Succeeded background job rows are deleted after 7 days;** singleton, one-off and dead rows stay. | Wave 116, group 2E. Built in round 2, awaiting CI. |
+| D-1118 | **Settings choices:** the "Incoming call sound" switch is the voice setting the ringer reads; the push delay select (read by nothing, D-191) is removed; the activity notice is a non-modal banner; a server mate who is not a friend needs the "everyone" reading audience to count in any Library "people you know" total. | Wave 116, group 2F. Built in round 2, awaiting CI. |
+| D-1119 | **Permission-change audit entries use Discord's shape:** the target is the channel and the options name the role or member. | Wave 116, group 2G. Built in round 2, awaiting CI. |
+| D-1120 | **Profile word rules run when a member joins or changes,** skip administrators and server managers, and alert once per unchanged name per server run. | Wave 116, group 2G. Built in round 2, awaiting CI. |
+| D-1121 | **Saving the same wallet key written another way reuses the saved wallet,** so its address counter is kept. | Wave 116, group 2I. Built in round 2, awaiting CI. |
+| D-1122 | **An owner who may not write in threads (a timeout, or a forum that denies replies) cannot rename, close, retag or change the auto-archive time of their own thread.** Deleting their own forum post is unchanged. | Wave 116, group 2J. Built in round 2, awaiting CI. |
+| D-1123 | **For a jukebox track of unknown length, an "ended" report counts as a skip vote unless it comes from the DJ or whoever queued it.** Where most listeners cannot read the track and its adder has left, the DJ, a moderator or a vote skips it. | Wave 116, group 2N. Built in round 2, awaiting CI. |
+| D-1124 | **Jukebox listening outlives the channel view only while the member is in that channel's call; a 24/7 room stops following when the player is closed or given other music, and never resumes a paused player.** | Wave 116, group 2N. Built in round 2, awaiting CI. |

@@ -80,6 +80,40 @@ describe('Entrance pages editor', () => {
     expect(preview.querySelector('br')).not.toBeNull();
   }, 20_000);
 
+  it('keeps what is typed while a save reloads the page text', async () => {
+    asStaff({ perms: ['STAFF_BASIC', 'MANAGE_ENTRANCE'] });
+    let saved = false;
+    let release = () => {};
+    const reload = new Promise<void>((r) => (release = r));
+    let answered = false;
+    server.use(
+      http.get('*/api/v1/sr/entrance/copy', async () => {
+        if (!saved) return HttpResponse.json({});
+        await reload;
+        answered = true;
+        return HttpResponse.json({ 'no-invitation': 'One.' });
+      }),
+      http.put('*/api/v1/admin/entrance/copy/no-invitation', () => {
+        saved = true;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const user = userEvent.setup();
+    openAdmin('entrance');
+    const box = () => screen.getAllByLabelText('Markdown')[0]!;
+    await screen.findAllByLabelText('Markdown', {}, { timeout: 10_000 });
+    await user.type(box(), 'One.');
+    await user.click(screen.getAllByRole('button', { name: 'Save' })[0]!);
+    const dialog = await screen.findByRole('dialog', { name: /Save No invitation page/ });
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    await user.type(box(), ' Two.');
+    release();
+    await waitFor(() => expect(answered).toBe(true));
+    expect(await screen.findByText('Customised by staff.')).toBeInTheDocument();
+    expect(box()).toHaveValue('One. Two.');
+  }, 20_000);
+
   it('refuses text over 16 KiB', async () => {
     asStaff({ perms: ['STAFF_BASIC', 'MANAGE_ENTRANCE'] });
     server.use(http.get('*/api/v1/sr/entrance/copy', () => HttpResponse.json({})));

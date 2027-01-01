@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, type RefObject } from 'react';
 
-/** Q77: one stack for Modal, Drawer and Menu. Only the topmost overlay handles Escape, Tab and scroll lock. */
+/** Q77: one stack for Modal, Drawer, Menu, Popover and Select lists. Only the topmost takes Escape and Tab. */
 export const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 interface StackEntry {
   id: symbol;
   lock: boolean;
+  /** Leaves Tab to the overlay below: its focus trap stays on while this one is on top. */
+  passTab: boolean;
 }
 
 const stack: StackEntry[] = [];
@@ -37,11 +39,13 @@ export interface OverlayStackOptions {
   lockScroll?: boolean;
   /** Called on Escape while this overlay is topmost. Omit when the overlay handles Escape itself. */
   onEscape?: () => void;
+  /** For a list whose focus stays in its control (Select): the dialog under it keeps trapping Tab. */
+  passTab?: boolean;
 }
 
 export interface OverlayStackHandle {
-  /** True when this overlay is the topmost open overlay. */
-  isTopmost: () => boolean;
+  /** True when this overlay is the topmost open overlay; for Tab, overlays that pass Tab on are skipped. */
+  isTopmost: (forTab?: boolean) => boolean;
 }
 
 /** Registers an open overlay on the shared stack and routes Escape to the topmost one only. */
@@ -49,16 +53,24 @@ export function useOverlayStack({
   open,
   lockScroll = false,
   onEscape,
+  passTab = false,
 }: OverlayStackOptions): OverlayStackHandle {
   const id = useRef<symbol>(Symbol('overlay'));
   const escRef = useRef(onEscape);
   escRef.current = onEscape;
-  const isTopmost = useCallback(() => stack[stack.length - 1]?.id === id.current, []);
+  const isTopmost = useCallback((forTab = false) => {
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const entry = stack[i]!;
+      if (forTab && entry.passTab) continue;
+      return entry.id === id.current;
+    }
+    return false;
+  }, []);
 
   useEffect(() => {
     if (!open) return;
     const entryId = id.current;
-    push({ id: entryId, lock: lockScroll });
+    push({ id: entryId, lock: lockScroll, passTab });
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || !escRef.current || !isTopmost()) return;
       e.stopPropagation();
@@ -69,7 +81,7 @@ export function useOverlayStack({
       document.removeEventListener('keydown', onKey, true);
       pop(entryId);
     };
-  }, [open, lockScroll, isTopmost]);
+  }, [open, lockScroll, passTab, isTopmost]);
 
   return { isTopmost };
 }
@@ -107,7 +119,7 @@ function firstNonClose(container: HTMLElement | null | undefined): HTMLElement |
 export interface FocusTrapOptions {
   open: boolean;
   containerRef: RefObject<HTMLElement | null>;
-  isTopmost: () => boolean;
+  isTopmost: (forTab?: boolean) => boolean;
   /** Element to focus on open; defaults to `[data-autofocus]`, the first focusable, else the container. */
   initialFocusRef?: RefObject<HTMLElement | null>;
   /**
@@ -143,8 +155,11 @@ export function useFocusTrap({
 
     const onKey = (e: KeyboardEvent) => {
       const el = containerRef.current;
-      if (e.key !== 'Tab' || !el || !isTopmost()) return;
-      const items = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE));
+      if (e.key !== 'Tab' || !el || !isTopmost(true)) return;
+      // Tab never stops on tabindex="-1" (a Select's chevron), so it must not count as the first or last stop.
+      const items = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+        (item) => item.getAttribute('tabindex') !== '-1',
+      );
       if (items.length === 0) {
         e.preventDefault();
         el.focus();

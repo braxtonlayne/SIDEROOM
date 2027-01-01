@@ -219,6 +219,38 @@ describe.runIf(built)('a call secured end to end (MLS in WASM, relay, media keys
     expect(stale).toBeNull(); // C's call stopped and wiped its keys
   });
 
+  it('a member who reloads and rejoins is re-added, whether or not they held the lowest leaf', async () => {
+    const relay = new Relay();
+    const a = await member(api, relay, '1');
+    settle(relay);
+    let b = await member(api, relay, '2');
+    settle(relay);
+    for (const id of ['2', '1']) {
+      // The page is gone but the voice state stays: no leave, a new session says hello.
+      relay.members.get(id)!.call.stop();
+      const back = await member(api, relay, id);
+      settle(relay);
+      const other = id === '2' ? a : b;
+      expect(back.call.state.status).toBe('secure');
+      expect(back.call.state.epoch).toBe(other.call.state.epoch);
+      expect(other.call.state.members.map((x) => x.userId).sort()).toEqual(['1', '2']);
+      expect(hears(back, other) && hears(other, back)).toBe(true);
+      if (id === '2') b = back;
+    }
+  });
+
+  it('a member who started over after an error is added again', async () => {
+    const relay = new Relay();
+    const a = await member(api, relay, '1');
+    settle(relay);
+    const b = await member(api, relay, '2');
+    settle(relay);
+    (b.call as unknown as { recover(e: unknown): void }).recover(new Error('refused'));
+    settle(relay);
+    expect(b.call.state.status).toBe('secure');
+    expect(hears(a, b) && hears(b, a)).toBe(true);
+  });
+
   it('when the leader leaves, the next member commits after the fallback', async () => {
     const relay = new Relay();
     const a = await member(api, relay, '1');

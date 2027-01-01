@@ -24,7 +24,10 @@ export type FrameCommand =
   | { cmd: 'play' }
   | { cmd: 'pause' }
   | { cmd: 'seek'; seconds: number }
-  | { cmd: 'rate'; rate: number };
+  | { cmd: 'rate'; rate: number }
+  /** 0..1. */
+  | { cmd: 'volume'; volume: number }
+  | { cmd: 'mute'; muted: boolean };
 
 /** The provider of an embed address, or `null` when it is not one of the two privacy-enhanced embeds. */
 export function providerOfSrc(src: string | null | undefined): FrameProvider | null {
@@ -134,6 +137,10 @@ export function commandMessage(provider: FrameProvider, c: FrameCommand): string
         return call('seekTo', [c.seconds, true]);
       case 'rate':
         return call('setPlaybackRate', [c.rate]);
+      case 'volume':
+        return call('setVolume', [Math.round(c.volume * 100)]);
+      case 'mute':
+        return call(c.muted ? 'mute' : 'unMute', []);
     }
   }
   switch (c.cmd) {
@@ -145,6 +152,10 @@ export function commandMessage(provider: FrameProvider, c: FrameCommand): string
       return JSON.stringify({ method: 'setCurrentTime', value: c.seconds });
     case 'rate':
       return JSON.stringify({ method: 'setPlaybackRate', value: c.rate });
+    case 'volume':
+      return JSON.stringify({ method: 'setVolume', value: c.volume });
+    case 'mute':
+      return JSON.stringify({ method: 'setMuted', value: c.muted });
   }
 }
 

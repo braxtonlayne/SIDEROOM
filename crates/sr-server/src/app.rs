@@ -1375,7 +1375,11 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> anyhow::Res
             .with_live_region(live_policy.gif.clone()),
         ))
     } else {
-        if !gif_cfg.provider.is_empty() {
+        if gif_cfg.provider.eq_ignore_ascii_case("tenor") {
+            tracing::warn!(
+                "GIF search is off: the Tenor API has been discontinued. Remove [gif] provider."
+            );
+        } else if !gif_cfg.provider.is_empty() {
             tracing::warn!(
                 "gif.provider is set but unsupported or missing gif.api_key; the GIF picker stays off"
             );
@@ -1432,6 +1436,8 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> anyhow::Res
         }),
     );
     call_recorder.bind(messages.clone());
+
+    let profile_rules = spawn_profile_rules(lag_bus.tap(), settings_deps.clone(), messages.clone());
 
     // The feature modules speak as the system user (and send scheduled messages as their authors) through the
     // message stack; the scheduler job dispatches what is due.
@@ -2299,6 +2305,7 @@ pub async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> anyhow::Res
     apps_gc_task.abort();
     resume_cards_task.abort();
     events_voice_listener.abort();
+    profile_rules.abort();
     metrics_task.abort();
     search_consumer.abort();
     scrapbook_consumer.abort();
@@ -2428,6 +2435,37 @@ fn integration_status(
             (!cfg.gif.provider.is_empty()).then(|| cfg.gif.provider.clone()),
         ),
     ]
+}
+
+/// The AutoMod "flag words in profiles" rules (LNG-SSET-059), run when a member joins or is
+/// changed (a new nickname). Events are handled one at a time, in order.
+fn spawn_profile_rules(
+    mut events: futures::stream::BoxStream<'static, crate::lag_bus::TapItem>,
+    settings: Arc<SettingsDeps>,
+    messages: Arc<routes::messages::MessagesDeps>,
+) -> tokio::task::JoinHandle<()> {
+    use futures::StreamExt as _;
+    tokio::spawn(async move {
+        let watch = routes::settings::community::ProfileWatch::default();
+        while let Some(item) = events.next().await {
+            let (guild, user) = match item {
+                Ok(
+                    sr_events::DomainEvent::MemberJoined { guild, user, .. }
+                    | sr_events::DomainEvent::MemberUpdated { guild, user, .. },
+                ) => (guild, user),
+                Ok(sr_events::DomainEvent::MemberLeft { guild, user }) => {
+                    watch.forget(guild, user);
+                    continue;
+                }
+                _ => continue,
+            };
+            if let Some(verdict) = watch.check(&settings, guild, user).await {
+                messages
+                    .publish_automod_alerts(Some(settings.as_ref()), guild, &verdict, None)
+                    .await;
+            }
+        }
+    })
 }
 
 /// `ws(s)://<host>/gateway` from `server.public_url`: the URL READY offers for resuming (the one

@@ -165,13 +165,11 @@ describe('Activity Privacy', () => {
     expect(watching).toBeChecked();
     expect(await axeViolations(document.body)).toEqual([]);
     await user.click(watching);
-    await user.click(screen.getByRole('switch', { name: /Share the live TV I'm watching/ }));
     await user.click(screen.getByRole('switch', { name: /Hide age-restricted titles/ }));
-    await user.click(screen.getByRole('switch', { name: /Pause my watch and reading history/ }));
-    await waitFor(() => expect(patches).toHaveLength(4));
+    await user.click(screen.getByRole('switch', { name: /Pause sharing what I watch and read/ }));
+    await waitFor(() => expect(patches).toHaveLength(3));
     expect(patches).toEqual([
       { activity: { share_cinema: false } },
-      { activity: { share_tv: false } },
       { activity: { hide_age_restricted: false } },
       { activity: { paused: true } },
     ]);

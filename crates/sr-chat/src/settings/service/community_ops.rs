@@ -156,15 +156,14 @@ impl<R: SettingsRepository> SettingsService<R> {
         new.screening_description = screening_description;
         new.screening_rules = screening_rules;
         if new.community_enabled && !old.community_enabled {
-            let (Some(rules), Some(updates)) = (new.rules_channel_id, new.updates_channel_id)
-            else {
+            let Some(rules) = new.rules_channel_id else {
                 return Err(SettingsError::invalid(
                     "rules_channel_id",
                     "COMMUNITY_REQUIREMENTS",
-                    "a rules channel and an updates channel are required",
+                    "a rules channel is required",
                 ));
             };
-            community::enable_community(&mut new, &safety, rules, updates)?;
+            community::enable_community(&mut new, &safety, rules)?;
         } else if !new.community_enabled && old.community_enabled {
             community::disable_community(&mut new);
         }

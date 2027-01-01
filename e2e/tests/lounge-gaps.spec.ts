@@ -67,7 +67,7 @@ test.describe('Lounge gaps', () => {
     // The "started a thread" notice also links the thread by name (D-701), so pick the chip itself.
     const chip = log.locator('.lng-thread-chip').filter({ hasText: `Side ${stamp}` });
     await expect(chip).toBeVisible();
-    await pane.getByRole('button', { name: 'Close thread' }).click();
+    await pane.getByRole('button', { name: 'Close panel' }).click();
     await expect(pane).toHaveCount(0);
     await page.getByRole('button', { name: 'Threads' }).click();
     await expect(
@@ -76,7 +76,7 @@ test.describe('Lounge gaps', () => {
     await page.keyboard.press('Escape');
     await chip.click();
     await expect(pane).toBeVisible();
-    await pane.getByRole('button', { name: 'Close thread' }).click();
+    await pane.getByRole('button', { name: 'Close panel' }).click();
 
     // Mark Unread moves the NEW divider before the chosen message (manual ack on the server).
     await log.getByText(`charlie ${stamp}`).click({ button: 'right' });
@@ -185,11 +185,11 @@ test.describe('Lounge gaps', () => {
     await dialog.getByRole('textbox', { name: 'Thread name' }).fill(`Free ${stamp}`);
     await dialog.getByRole('button', { name: 'Create Thread' }).click();
     await expect(page.getByRole('complementary', { name: `Thread: Free ${stamp}` })).toBeVisible();
-    await page.getByRole('button', { name: 'Close thread' }).click();
+    await page.getByRole('button', { name: 'Close panel' }).click();
     await page.getByRole('button', { name: 'Open sticker picker' }).click();
     await expect(page.getByText('This server has no stickers yet.')).toBeVisible();
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: 'Open GIF picker' }).click();
-    await expect(page.getByText(/GIFs are not set up/)).toBeVisible();
+    // No working GIF provider (D-1055): the composer has no GIF button.
+    await expect(page.getByRole('button', { name: 'Open GIF picker' })).toHaveCount(0);
   });
 });

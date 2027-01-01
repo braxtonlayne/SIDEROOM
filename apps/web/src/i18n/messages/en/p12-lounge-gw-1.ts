@@ -11,7 +11,6 @@ export default {
   'lounge.guildProfile.themeHint': 'Off uses your account theme.',
   'lounge.guildProfile.themePrimary': 'Primary colour',
   'lounge.guildProfile.themeAccent': 'Accent colour',
-  'settings.activity.shareTv': "Share the live TV I'm watching",
   'settings.activity.saveFailed': "Couldn't save that choice. Try again.",
   'lounge.fullProfile.statFollowers': '{count, plural, one {# follower} other {# followers}}',
   'lounge.fullProfile.statSubscribers': '{count, plural, one {# subscriber} other {# subscribers}}',

@@ -165,6 +165,20 @@ export const markMessageUnread = (channelId: string, messageId: string) =>
     retries: 0,
   });
 
+/** At most this many channels in one `ackBulk`. */
+export const ACK_BULK_MAX = 100;
+
+export const ackBulk = (readStates: { channel_id: string; message_id: string }[]) =>
+  apiFetch<void>('/read-states/ack-bulk', {
+    method: 'POST',
+    json: { read_states: readStates },
+    retries: 0,
+  });
+
+/** Everything the viewer can see in the server, up to each channel's newest message. */
+export const ackGuild = (guildId: string) =>
+  apiFetch<void>(`/guilds/${guildId}/ack`, { method: 'POST', json: {}, retries: 0 });
+
 const reactionPath = (channelId: string, messageId: string, emoji: string) =>
   `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`;
 

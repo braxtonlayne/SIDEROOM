@@ -353,6 +353,21 @@ describe('Shelf item page', () => {
     expect(seen.patches).toEqual([{ title: 'Alien (Director’s Cut)' }]);
   });
 
+  it('does not send a year that is not a number', async () => {
+    const user = userEvent.setup();
+    const seen = useShelfApi({ detail: detail(item('1'), { can_edit: true }) });
+    renderAt('/cinema/shelves/1');
+    await user.click(await screen.findByRole('button', { name: 'Edit details' }));
+    const year = await screen.findByRole('textbox', { name: 'Year' });
+    await user.clear(year);
+    await user.type(year, '2o19');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(
+      await screen.findByText('Enter the year in digits, or leave it empty.'),
+    ).toBeInTheDocument();
+    expect(seen.patches).toEqual([]);
+  });
+
   it('fetches details from the lookup provider and sends the provider id, not an attribution text', async () => {
     const user = userEvent.setup();
     const seen = useShelfApi({ detail: detail(item('1'), { can_edit: true }), providers: true });

@@ -37,9 +37,6 @@ export default {
   'lounge.composer.uploadFile': 'Upload a File',
   'lounge.composer.createThread': 'Create Thread',
   'lounge.composer.createPoll': 'Create Poll',
-  'lounge.composer.useApps': 'Use Apps (no apps installed)',
-  'lounge.composer.shareCinema': 'Share from Cinema (coming soon)',
-  'lounge.composer.shareLibrary': 'Share from Library (coming soon)',
   'lounge.composer.uploadFiles': 'Upload files',
   'lounge.composer.message': 'Message {target}',
   'lounge.composer.slowmodePlaceholder':

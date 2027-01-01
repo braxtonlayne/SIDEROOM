@@ -75,9 +75,17 @@ States: `open`, `seen` (in mempool), `confirming` (1..depth-1 confirmations), `c
 * **No automatic refunds.** Underpaid, expired-with-payment and overpaid cases are listed for staff, who resolve them by
   hand (`mark_paid`, `refund_noted`, `dismiss`) with a note. The server cannot spend; a refund is made by the operator in
   their own wallet and then recorded.
+* **Dismiss** changes nothing else; only `refund_noted` reverses a credit. A dismiss is refused (409) while a credit is
+  active and not yet final (`finality_confirmations`).
+* **Short payments**: the address, QR code and `bip21` ask only for what is still missing (`due_sats`), at least 546 sat.
+  With more than one transaction, an invoice counts as overpaid only above the larger of the tolerance and 546 sat. No
+  address is shown once the invoice is no longer watched (`payable` false).
 * **Gap limit**: an invoice address is index `next_index`; allocation is refused (503) when `gap_limit` (default 20)
   consecutive addresses before it have never received anything, so a restore from the xpub always finds every paid
   address. Staff raise the limit in Admin.
+  Addresses are never reused. One member gets at most `max_unpaid_invoices_per_30_days` (default 5, 1..20) invoices
+  without a payment in any 30 days, checked with the allocation. Staff are alerted at 75% of the limit and can change it
+  without the descriptor.
 * **Rate**: USD cents per BTC from the operator-configured sources (median of the answers, at most 10% spread), cached
   for `rate_cache_secs`, locked into the invoice. When all sources fail the last good rate is used for at most
   `rate_max_age_secs` (900) and the invoice is flagged `rate.stale`; beyond that invoice creation fails with 503.
@@ -115,7 +123,7 @@ installation has no wallet or `enabled` is false: 403 `SR_FEATURE_DISABLED` on c
 | Route | Body / query | Result |
 |---|---|---|
 | `GET /donations/config` | | `{enabled, network, confirmations, invoice_expiry_minutes, patron:{price_cents, max_months, days_per_month, grace_days, perks}, levels:[{level, threshold_cents, perks}], free_perks, invite_credit_price_cents, min_donation_cents, rate:{cents_per_btc, source, age_secs, stale}\|null, hosting:{cost_cents, donated_this_month_cents}}` |
-| `POST /donations/invoices` | `{purpose:"donate"\|"patron"\|"server_level"\|"invite_credit", usd_cents?, months?, guild_id?, credits?, anonymous?}` | 201 `Invoice`. `patron` needs `months` (1..12), `server_level` needs `guild_id` (member of it) and `usd_cents >= 100`, `donate` needs `usd_cents >= min`, `invite_credit` needs `credits` (1..10). 503 on gap limit or no fresh rate. 429 over 10 open invoices |
+| `POST /donations/invoices` | `{purpose:"donate"\|"patron"\|"server_level"\|"invite_credit", usd_cents?, months?, guild_id?, credits?, anonymous?}` | 201 `Invoice`. `patron` needs `months` (1..12), `server_level` needs `guild_id` (member of it) and `usd_cents >= 100`, `donate` needs `usd_cents >= min`, `invite_credit` needs `credits` (1..10). 503 on gap limit or no fresh rate. 409 over the open-invoice cap (default 3) or the unpaid cap (default 5 in 30 days) |
 | `GET /donations/invoices` | `before?`, `limit?` (<= 50) | `{items: Invoice[], next_before}` own invoices, newest first |
 | `GET /donations/invoices/{id}` | | `Invoice` (404 for other people's) |
 | `POST /donations/invoices/{id}/check` | | the "I've paid" button: polls this invoice now (at most once per 10 s per invoice), returns `Invoice` |
@@ -129,14 +137,15 @@ installation has no wallet or `enabled` is false: 403 `SR_FEATURE_DISABLED` on c
 
 `Invoice`: `{id, purpose, state, usd_cents, sats, btc, address, bip21, network, guild_id, months, credits, anonymous,
 rate:{cents_per_btc, source, stale}, confirmations_required, confirmations, received_sats, confirmed_sats,
-shortfall_sats, excess_sats, late, created_at_ms, expires_at_ms, quote_expires_at_ms, credited_at_ms, explorer_url,
+shortfall_sats, excess_sats, payable, due_sats, due_btc, late, created_at_ms, expires_at_ms, quote_expires_at_ms, credited_at_ms, explorer_url,
 txs:[{txid, amount_sats, confirmations, dropped}], resolution:null|{kind}}`.
 
 ### Admin (`MANAGE_DONATIONS`)
 | Route | Notes |
 |---|---|
-| `GET /admin/donations/status` | health: wallet configured, network, fingerprint (first 8 hex of SHA-256 of the descriptor), next index, gap used/limit, last watcher run and error, chain tip, rate sources status, counts by state, unresolved count. Never returns the descriptor |
+| `GET /admin/donations/status` | health: wallet configured, network, fingerprint (first 8 hex of SHA-256 of the descriptor), next index, gap used/limit, `gap_holders`, last watcher run and error, chain tip, rate sources status, counts by state, unresolved count. Never returns the descriptor |
 | `PUT /admin/donations/wallet` | `{descriptor, network, gap_limit?, reason}`: validates watch-only, derives and returns the first 3 addresses, activates it (older wallets keep being watched). Access log `donations.wallet.set` |
+| `PUT /admin/donations/wallet/gap-limit` | `{gap_limit, reason}`; 1..1000, never below the unused run; 204; 409 with no wallet. Access log `donations.wallet.gap_limit` |
 | `POST /admin/donations/wallet/test` | `{descriptor, network}` returns the first 5 receive addresses without saving |
 | `GET /admin/donations/config`, `PATCH /admin/donations/config` | the `DonationConfig` (prices, thresholds, perks, depths, expiry). Patch needs `reason`; validated; access log `donations.config.set` |
 | `GET /admin/donations/invoices` | `state?`, `purpose?`, `user_id?`, `q?` (id, address or txid prefix), `before?`, `limit?` |

@@ -9,7 +9,7 @@ import {
   useToast,
 } from '@sideroom/ui';
 import { useRouter } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import pkg from '../../../package.json';
 import { useT } from '../../i18n';
 import { ApiError } from '../../api/client';
@@ -60,8 +60,13 @@ function Body({
   onSignedOut,
   inline,
   draft,
-  setDraft,
-}: UserSettingsProps & { draft: UserPrefs; setDraft: Dispatch<SetStateAction<UserPrefs>> }) {
+  setPrefs,
+  resetDraft,
+}: UserSettingsProps & {
+  draft: UserPrefs;
+  setPrefs: (patch: Partial<UserPrefs>) => void;
+  resetDraft: () => void;
+}) {
   const t = useT();
   const layoutLabels = useSettingsLayoutLabels();
   const toast = useToast();
@@ -110,7 +115,10 @@ function Body({
   const onSave = async () => {
     setSaving(true);
     try {
-      if (prefsDirty) savePrefs(draft);
+      if (prefsDirty) {
+        savePrefs(draft);
+        resetDraft();
+      }
       if (profile.dirty) await profile.save();
       toast.show({ title: t('settings.saved'), duration: 2000 });
     } catch (e) {
@@ -124,10 +132,9 @@ function Body({
     }
   };
   const onReset = () => {
-    setDraft(saved);
+    resetDraft();
     profile.reset();
   };
-  const setPrefs = (patch: Partial<UserPrefs>) => setDraft((d) => ({ ...d, ...patch }));
 
   const doLogout = async () => {
     setOutBusy(true);
@@ -172,7 +179,7 @@ function Body({
         {section === 'account' && <AccountSection me={me} onSignedOut={onSignedOut} />}
         {section === 'profile' && <ProfileSection form={profile} />}
         {section === 'privacy' && <PrivacySection />}
-        {section === 'activity' && <ActivitySection {...prefsProps} />}
+        {section === 'activity' && <ActivitySection />}
         {section === 'apps' && <AuthorizedAppsSection />}
         {section === 'modules' && <ModulesSection />}
         {section === 'devices' && <DevicesSection onSignedOut={onSignedOut} />}
@@ -212,19 +219,34 @@ function Body({
   );
 }
 
+/**
+ * The unsaved draft is the keys this person changed, laid over the saved preferences. A key that matches what
+ * is saved is not a change, so it follows the account again.
+ */
+function changedOnly(edits: Partial<UserPrefs>, saved: UserPrefs): Partial<UserPrefs> {
+  const out: Record<string, unknown> = { ...edits };
+  let dropped = false;
+  for (const [key, value] of Object.entries(edits)) {
+    if (JSON.stringify(value) !== JSON.stringify(saved[key as keyof UserPrefs])) continue;
+    delete out[key];
+    dropped = true;
+  }
+  return dropped ? (out as Partial<UserPrefs>) : edits;
+}
+
 /** Full-screen User Settings (LNG-USET-001). The theme preview follows the unsaved draft. */
 export function UserSettings(props: UserSettingsProps) {
   usePrefsSync();
   const saved = useSavedPrefs();
-  const [draft, setDraft] = useState<UserPrefs>(saved);
-  // The account copy can arrive after first paint: follow it until the person starts editing.
-  const touched = useRef(false);
-  const setDraftTracked: Dispatch<SetStateAction<UserPrefs>> = (v) => {
-    touched.current = true;
-    setDraft(v);
-  };
+  // Only what was changed here is kept. A copy of everything would write older choices back over newer ones:
+  // the account copy arriving late, another device, or a switch that saves at once (Voice & Video).
+  const [edits, setEdits] = useState<Partial<UserPrefs>>({});
+  const draft = useMemo<UserPrefs>(() => ({ ...saved, ...edits }), [saved, edits]);
+  const setPrefs = (patch: Partial<UserPrefs>) =>
+    setEdits((e) => changedOnly({ ...e, ...patch }, usePrefsStore.getState().prefs));
+  const resetDraft = () => setEdits({});
   useEffect(() => {
-    if (!touched.current) setDraft(saved);
+    setEdits((e) => changedOnly(e, saved));
   }, [saved]);
   const dark = useMediaQuery('(prefers-color-scheme: dark)');
   const platformThemes = usePlatformThemeDefaults();
@@ -246,7 +268,7 @@ export function UserSettings(props: UserSettingsProps) {
       {...applied.data}
     >
       <ToastProvider>
-        <Body {...props} draft={draft} setDraft={setDraftTracked} />
+        <Body {...props} draft={draft} setPrefs={setPrefs} resetDraft={resetDraft} />
       </ToastProvider>
     </ThemeProvider>
   );

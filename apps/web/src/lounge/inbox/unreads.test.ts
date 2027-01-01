@@ -34,3 +34,32 @@ describe('unreadRows', () => {
     expect(rows[2]).toMatchObject({ name: 'bob', guildId: undefined });
   });
 });
+
+describe('unreadRows without a read state', () => {
+  it('lists a channel that was never opened, and not one that has no message yet', () => {
+    const rows = unreadRows({ n: ch('n'), e: ch('e', { last_message_id: null }) }, {});
+    expect(rows.map((r) => r.channelId)).toEqual(['n']);
+  });
+});
+
+describe('unreadRows and mute settings', () => {
+  const notif = (muted: boolean, channels: string[] = []) => ({
+    muted,
+    channels: Object.fromEntries(channels.map((id) => [id, { muted: true }])),
+  });
+  const channels = {
+    cat: ch('cat', { type: 4 }),
+    m: ch('m'),
+    under: ch('under', { parent_id: 'cat' }),
+    ping: ch('ping'),
+    open: ch('open'),
+    other: ch('other', { guild_id: 'g2' }),
+  };
+  const read = { ping: rs('ping', '100', 1) };
+
+  it('leaves muted channels and servers out unless they mention the viewer', () => {
+    const mutes = { g1: notif(false, ['m', 'cat', 'ping']), g2: notif(true) };
+    const rows = unreadRows(channels, read, mutes as never);
+    expect(rows.map((r) => r.channelId)).toEqual(['ping', 'open']);
+  });
+});

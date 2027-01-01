@@ -26,6 +26,7 @@ import {
   arrowStep,
   buildSpreads,
   clamp,
+  lastShownPage,
   parsePageParam,
   percentAt,
   pickVariant,
@@ -326,6 +327,9 @@ function ReaderView({ manifest, series, initialIndex, baseMs }: ViewProps) {
 
   const latest = useRef({ index, dirty: false });
   latest.current.index = index;
+  // A ref: switching the mode alone must not count as a page turn and save.
+  const spreadsRef = useRef(spreads);
+  spreadsRef.current = spreads;
   const sync = useProgressSync({
     chapterId: chapter.id,
     baseMs,
@@ -333,7 +337,7 @@ function ReaderView({ manifest, series, initialIndex, baseMs }: ViewProps) {
     pageCount: count,
     current: () => {
       const i = Math.min(latest.current.index, Math.max(0, count - 1));
-      return { pageIndex: i, percent: percentAt(i, count) };
+      return { pageIndex: i, percent: percentAt(lastShownPage(spreadsRef.current, i), count) };
     },
     jump: (p) => setIndex(clamp(p.page_index, 0, Math.max(0, count - 1))),
   });
@@ -342,7 +346,9 @@ function ReaderView({ manifest, series, initialIndex, baseMs }: ViewProps) {
     if (!latest.current.dirty || count === 0) return;
     latest.current.dirty = false;
     const i = Math.min(latest.current.index, count - 1);
-    const pct = percentAt(i, count);
+    // In double-page mode the second page of the spread has been read too (WEBMEDIA-16).
+    const seen = lastShownPage(spreadsRef.current, i);
+    const pct = percentAt(seen, count);
     void syncSave({
       chapterId: chapter.id,
       seriesId: series.id,
@@ -352,7 +358,7 @@ function ReaderView({ manifest, series, initialIndex, baseMs }: ViewProps) {
       pageCount: count,
       pageIndex: i,
       percent: pct,
-      completed: i >= count - 1,
+      completed: seen >= count - 1,
     }).then((ok) => {
       // A save that failed is tried again with the next page turn.
       if (!ok) latest.current.dirty = true;
@@ -555,14 +561,18 @@ function ReaderView({ manifest, series, initialIndex, baseMs }: ViewProps) {
 
   /* ------------------------------------------------------------ strip */
   const stripRefs = useRef<(HTMLElement | null)[]>([]);
-  const skipScroll = useRef(false);
+  // The page the observer last reported. A page number rather than a flag: a report of the page that is already
+  // current changes no state, and a flag left set by it would swallow the next jump (WEBMEDIA-8).
+  const seenByScroll = useRef<number | null>(null);
   useEffect(() => {
-    if (!strip) return;
-    // Jump (slider, Home/End, bookmark, initial position) scrolls the strip; scroll-driven updates do not.
-    if (skipScroll.current) {
-      skipScroll.current = false;
+    if (!strip) {
+      seenByScroll.current = null;
       return;
     }
+    // Jump (slider, Home/End, bookmark, initial position) scrolls the strip; scroll-driven updates do not.
+    const seen = seenByScroll.current;
+    seenByScroll.current = null;
+    if (seen === index) return;
     stripRefs.current[index]?.scrollIntoView?.({ block: 'start' });
   }, [strip, index]);
   useEffect(() => {
@@ -572,7 +582,7 @@ function ReaderView({ manifest, series, initialIndex, baseMs }: ViewProps) {
         for (const e of entries) {
           if (!e.isIntersecting) continue;
           const i = Number((e.target as HTMLElement).dataset.index);
-          skipScroll.current = true;
+          seenByScroll.current = i;
           setIndex(i);
         }
       },
@@ -582,8 +592,19 @@ function ReaderView({ manifest, series, initialIndex, baseMs }: ViewProps) {
     return () => io.disconnect();
   }, [strip, count]);
 
+  // A new page starts at its top (D-1076): in fit width and original the stage keeps its own scroll position.
+  useEffect(() => {
+    const el = stageRef.current;
+    if (strip || !el) return;
+    el.scrollTop = 0;
+    el.scrollLeft = 0;
+  }, [strip, index]);
+
   /* --------------------------------------------------------- stage tap */
   const onStageClick = (e: React.MouseEvent) => {
+    // A click on the end card, or in a dialog it opened (portals bubble here too), is never a tap zone (WEBMEDIA-10).
+    const target = e.target as Element;
+    if (!e.currentTarget.contains(target) || target.closest('.lib-endcard')) return;
     if (zoom.wasDrag() || zoom.zoomed) return;
     const r = e.currentTarget.getBoundingClientRect();
     const dir =

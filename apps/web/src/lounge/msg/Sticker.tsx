@@ -1,35 +1,26 @@
 import { Tooltip } from '@sideroom/ui';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { apiFetch } from '../../api/client';
 import { useT } from '../../i18n';
 import { useSavedPrefs } from '../../settings/user/prefs';
 import type { StickerItem } from '../data';
+import { createSignedUrlCache, useSignedUrl, type SignedUrlResponse } from './signedUrl';
 import { useAnimatedSrc } from './staticFrame';
 
-const cache = new Map<string, Promise<string | null>>();
+const cache = createSignedUrlCache();
+const keyOf = (guildId: string | undefined, id: string) => `${guildId ?? ''}:${id}`;
 
-/** Signed CDN URL of a guild sticker (cached for the session; null when it cannot be resolved). */
+/** Signed CDN URL of a guild sticker (cached until shortly before it ends; null when it cannot be resolved). */
 export function stickerUrl(guildId: string | undefined, id: string): Promise<string | null> {
-  const key = `${guildId ?? ''}:${id}`;
-  let p = cache.get(key);
-  if (!p) {
-    // A guild's own sticker, else a default-pack sticker (platform sticker, no server of its own, D-289).
-    p = (
-      guildId
-        ? apiFetch<{ url: string }>(`/guilds/${guildId}/stickers/${id}/url?size=256`, {
-            retries: 0,
-          })
-        : Promise.reject(new Error('no server'))
-    )
-      .catch(() => apiFetch<{ url: string }>(`/stickers/${id}/url?size=256`, { retries: 0 }))
-      .then((r) => r.url)
-      .catch(() => {
-        cache.delete(key);
-        return null;
-      });
-    cache.set(key, p);
-  }
-  return p;
+  // A guild's own sticker, else a default-pack sticker (platform sticker, no server of its own, D-289).
+  return cache.get(keyOf(guildId, id), () =>
+    (guildId
+      ? apiFetch<SignedUrlResponse>(`/guilds/${guildId}/stickers/${id}/url?size=256`, {
+          retries: 0,
+        })
+      : Promise.reject(new Error('no server'))
+    ).catch(() => apiFetch<SignedUrlResponse>(`/stickers/${id}/url?size=256`, { retries: 0 })),
+  );
 }
 
 /** Test hook. */
@@ -44,16 +35,11 @@ export function Sticker({
   guildId: string | undefined;
 }) {
   const t = useT();
-  const [url, setUrl] = useState<string | null>(null);
+  const url = useSignedUrl(cache, keyOf(guildId, sticker.id), () =>
+    stickerUrl(guildId, sticker.id),
+  );
   const [active, setActive] = useState(false);
   const shown = useAnimatedSrc(url, useSavedPrefs().stickerAnimation, active);
-  useEffect(() => {
-    let live = true;
-    void stickerUrl(guildId, sticker.id).then((u) => live && setUrl(u));
-    return () => {
-      live = false;
-    };
-  }, [guildId, sticker.id]);
   return (
     <Tooltip content={sticker.name}>
       <span

@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axeViolations } from '../../../../../packages/ui/src/test-axe';
 import { http, HttpResponse, server } from '../../test/server';
@@ -175,6 +175,105 @@ describe('reader', () => {
     await waitFor(() => expect(shown()).toHaveLength(1)); // cover alone
     await user.keyboard('{ArrowLeft}');
     await waitFor(() => expect(shown()).toHaveLength(2)); // pages 2 and 3
+  });
+
+  it('marks the chapter read on the last two-page spread (WEBMEDIA-16)', async () => {
+    useLibraryApi();
+    serveChapter(manifest(1, { pages: pages(5) }));
+    const save = vi.spyOn(localProgress, 'save');
+    const user = userEvent.setup();
+    const view = renderAt('/library/r/c1');
+    await screen.findByTestId('reader-status');
+    await user.keyboard('d');
+    await waitFor(() => expect(shown()).toHaveLength(1));
+    await user.keyboard('{ArrowLeft}{ArrowLeft}'); // RTL: the spread of pages 4 and 5
+    await waitFor(() =>
+      expect(screen.getByTestId('reader-status')).toHaveTextContent('Page 4 of 5'),
+    );
+    view.unmount(); // flushes at once
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pageIndex: 3, percent: 100, completed: true }),
+    );
+    save.mockRestore();
+  });
+
+  it('a jump in long strip mode scrolls, also after the observer reported the current page', async () => {
+    let report: IntersectionObserverCallback | undefined;
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(cb: IntersectionObserverCallback, o?: IntersectionObserverInit) {
+          if (o?.rootMargin) report = cb; // the strip's own observer
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const scrolled: (string | null)[] = [];
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (
+      this: Element,
+    ) {
+      scrolled.push(this.getAttribute('data-index'));
+    });
+    useLibraryApi();
+    serveChapter(manifest(1, { reading_direction: 'vertical', pages: pages(3) }));
+    const user = userEvent.setup();
+    renderAt('/library/r/c1');
+    await screen.findByTestId('reader-status');
+    await waitFor(() => expect(report).toBeDefined());
+    const first = document.querySelector('.lib-strip-item[data-index="0"]')!;
+    act(() =>
+      report!(
+        [{ isIntersecting: true, target: first } as unknown as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      ),
+    );
+    await user.keyboard('{End}');
+    await waitFor(() => expect(scrolled).toContain('2'));
+    scroll.mockRestore();
+    vi.unstubAllGlobals();
+  });
+
+  it('a plain wheel does not zoom, Ctrl+wheel does, and a new page starts at its top (D-1076)', async () => {
+    useLibraryApi();
+    serveChapter(manifest(1));
+    const user = userEvent.setup();
+    renderAt('/library/r/c1');
+    await screen.findByTestId('reader-status');
+    const stage = screen.getByRole('main', { name: 'Chapter pages' });
+    const spread = () => document.querySelector<HTMLElement>('.lib-spread')!;
+    const wheel = (ctrlKey: boolean) => {
+      const e = new WheelEvent('wheel', { deltaY: -200, ctrlKey, bubbles: true, cancelable: true });
+      act(() => {
+        stage.dispatchEvent(e);
+      });
+      return e;
+    };
+    expect(wheel(false).defaultPrevented).toBe(false);
+    expect(spread().style.transform).toContain('scale(1)');
+    expect(wheel(true).defaultPrevented).toBe(true);
+    expect(spread().style.transform).not.toContain('scale(1)');
+    Object.defineProperty(stage, 'scrollTop', { configurable: true, writable: true, value: 120 });
+    await user.keyboard('{ArrowLeft}');
+    await waitFor(() => expect(stage.scrollTop).toBe(0));
+  });
+
+  it('a click on the end card is not a tap zone (WEBMEDIA-10)', async () => {
+    useLibraryApi();
+    serveChapter(manifest(1, { reading_direction: 'ltr' }));
+    const user = userEvent.setup();
+    const { router } = renderAt('/library/r/c1');
+    await screen.findByTestId('reader-status');
+    await user.keyboard('{ArrowRight}{ArrowRight}{ArrowRight}');
+    const end = await screen.findByRole('region', { name: 'End of chapter' });
+    const stage = screen.getByRole('main', { name: 'Chapter pages' });
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({ left: 0, width: 900 } as DOMRect);
+    fireEvent.click(end, { clientX: 100 }); // the left third: back a page
+    fireEvent.click(end, { clientX: 800 }); // the right third: on to the next chapter
+    expect(screen.getByTestId('reader-status')).toHaveTextContent('End of chapter');
+    expect(router.state.location.pathname).not.toContain('/c2');
   });
 
   it('bookmarks the current page with B and lists it in the panel', async () => {

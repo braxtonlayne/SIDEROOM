@@ -5,6 +5,7 @@ import { Badge, CounterBadge } from '../primitives/Badge/Badge';
 import { Button } from '../primitives/Button/Button';
 import { Checkbox, Radio, RadioGroup, Switch } from '../primitives/Controls/Controls';
 import { ConfirmDialog, Modal } from '../primitives/Modal/Modal';
+import { DraftInput } from '../primitives/DraftInput/DraftInput';
 import { Field } from '../primitives/Input/Field';
 import { PasswordInput, TextArea, TextInput } from '../primitives/Input/TextInput';
 import { Notice, ToastProvider } from '../primitives/Feedback/Feedback';
@@ -62,6 +63,24 @@ export const Inputs = () => (
     />
   </div>
 );
+
+/** The text stays as typed until the box is left; every usable number is taken at once. */
+export const DraftInputNumber = () => {
+  const [minutes, setMinutes] = useState(30);
+  return (
+    <DraftInput
+      value={minutes}
+      format={String}
+      parse={(text) => {
+        const n = Number(text);
+        return text.trim() !== '' && Number.isFinite(n) ? n : undefined;
+      }}
+      onCommit={setMinutes}
+    >
+      {(box) => <TextInput label="Minutes" inputMode="numeric" {...box} />}
+    </DraftInput>
+  );
+};
 
 export const Toggles = () => {
   const [v, setV] = useState('b');

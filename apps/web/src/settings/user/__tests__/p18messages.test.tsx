@@ -92,3 +92,58 @@ describe('Delete all my messages', () => {
     );
   });
 });
+
+describe('Delete all my messages with a passkey (AUTH-5)', () => {
+  it('collects the second factor in the re-auth dialog and sends the request again', async () => {
+    signedIn();
+    let proven = false;
+    let posts = 0;
+    server.use(
+      http.get(PATH, () =>
+        HttpResponse.json({ count: 1, reactions: 0, poll_votes: 0, last: null }),
+      ),
+      http.post(PATH, () => {
+        posts += 1;
+        return proven
+          ? HttpResponse.json({ id: '5', state: 'queued' }, { status: 202 })
+          : HttpResponse.json(
+              {
+                code: 50035,
+                message: 'Invalid Form Body',
+                errors: { mfa: { _errors: [{ code: 'required', message: 'Second factor.' }] } },
+              },
+              { status: 400 },
+            );
+      }),
+      // A member, not staff: the admin route refuses and the member route opens the window.
+      http.get('*/api/v1/admin/reauth', () =>
+        HttpResponse.json({ code: 50013, message: 'Missing Access' }, { status: 403 }),
+      ),
+      http.post('*/api/v1/admin/reauth', () =>
+        HttpResponse.json({ code: 50013, message: 'Missing Access' }, { status: 403 }),
+      ),
+      http.get('*/api/v1/sr/auth/reauth', () =>
+        HttpResponse.json({ fresh: false, enrolled: true, window_secs: 900 }),
+      ),
+      http.post('*/api/v1/sr/auth/reauth', () => {
+        proven = true;
+        return HttpResponse.json({ fresh: true, enrolled: true, window_secs: 900 });
+      }),
+    );
+    openSettings('privacy');
+    await screen.findByText(/would be removed/);
+    await userEvent.click(screen.getByRole('button', { name: 'Delete my messages' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Delete all my messages?' });
+    await userEvent.type(within(dialog).getByLabelText(/Type your username, alice/), 'alice');
+    await userEvent.type(within(dialog).getByLabelText('Current password'), 'hunter22');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete messages' }));
+    const reauth = await screen.findByRole('dialog', { name: 'Confirm it is you' });
+    await userEvent.type(
+      await within(reauth).findByLabelText('Code from your authenticator app'),
+      '123456',
+    );
+    await userEvent.click(within(reauth).getByRole('button', { name: 'Confirm' }));
+    expect(await screen.findByText(/Started\. It runs in the background/)).toBeInTheDocument();
+    expect(posts).toBe(2);
+  });
+});

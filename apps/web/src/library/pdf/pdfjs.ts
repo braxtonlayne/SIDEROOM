@@ -15,6 +15,8 @@ export interface PdfPageLike {
   getViewport(o: { scale: number }): PdfViewportLike;
   render(o: { canvasContext: CanvasRenderingContext2D; viewport: PdfViewportLike }): {
     promise: Promise<void>;
+    /** Stops the drawing and frees the canvas at once; `promise` then rejects. */
+    cancel?(): void;
   };
 }
 export interface PdfDocumentLike {
@@ -71,14 +73,20 @@ export async function openPdf(
   return lib.getDocument(src).promise;
 }
 
-/** Draws page `n` (1-based) of `doc` into `canvas`, scaled so it is `width` CSS pixels wide. */
+/**
+ * Draws page `n` (1-based) of `doc` into `canvas`, scaled so it is `width` CSS pixels wide. Aborting `signal`
+ * cancels the drawing, so the canvas can be drawn on again at once.
+ */
 export async function renderPdfPage(
   doc: PdfDocumentLike,
   n: number,
   canvas: HTMLCanvasElement,
   width: number,
+  signal?: AbortSignal,
 ): Promise<void> {
   const page = await doc.getPage(n);
+  // A newer page was asked for while this one loaded: the canvas is that one's now.
+  if (signal?.aborted) return;
   const base = page.getViewport({ scale: 1 });
   const scale = base.width > 0 ? width / base.width : 1;
   const viewport = page.getViewport({ scale });
@@ -86,7 +94,14 @@ export async function renderPdfPage(
   if (!ctx) throw new Error('canvas 2d unavailable');
   canvas.width = Math.ceil(viewport.width);
   canvas.height = Math.ceil(viewport.height);
-  await page.render({ canvasContext: ctx, viewport }).promise;
+  const task = page.render({ canvasContext: ctx, viewport });
+  const cancel = () => task.cancel?.();
+  signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    await task.promise;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+  }
 }
 
 /**

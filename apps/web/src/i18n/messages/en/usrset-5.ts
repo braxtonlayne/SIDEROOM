@@ -2,23 +2,16 @@ export default {
   'settings.activity.title': 'Activity Privacy',
   'settings.activity.shareTitle': 'Share what I watch and read',
   'settings.activity.shareDesc':
-    'Friends and people in your shared servers can see it on your profile and next to your name.',
+    'Friends can see what you are watching. For reading, you choose who can see it below. Trending and similar totals count you without your name.',
   'settings.activity.shareWatching': "Share what I'm watching",
   'settings.activity.shareReading': "Share what I'm reading",
   'settings.activity.hideAge': 'Hide age-restricted titles',
   'settings.activity.hideAgeDesc':
     'Never show a title that is marked 18+, even when sharing is on.',
-  'settings.activity.status': 'Status',
-  'settings.activity.asStatus': 'Show my current activity as my status',
-  'settings.activity.detected': 'Share detected activities',
-  'settings.activity.detectedDesc':
-    'Include activities from connected apps once connections are available.',
   'settings.activity.history': 'History',
-  'settings.activity.pause': 'Pause my watch and reading history',
+  'settings.activity.pause': 'Pause sharing what I watch and read',
   'settings.activity.pauseDesc':
-    'Stop recording new entries. What is already recorded stays until you clear it.',
-  'settings.activity.unavailable':
-    'Nothing publishes your activity yet, and the watch and reading history lives with Cinema and Library. These choices are saved to your account now and apply as soon as those features share activity.',
+    'Nobody sees new activity while this is on. Your history and progress are still saved for you. To stop saving what you watch, use Pause watch history below.',
   'settings.app.languageTitle': 'Language',
   'settings.app.languageRegion': 'Language and region',
   'settings.app.regionLabel': 'Region and date format',

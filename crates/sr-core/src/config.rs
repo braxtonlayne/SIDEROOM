@@ -300,14 +300,18 @@ impl Default for UnfurlConfig {
     }
 }
 
-/// `[gif]`: the GIF picker's provider (LNG-EXP-005). Empty `provider` switches the
-/// feature off; the picker then says no provider is connected. The server proxies every
-/// request and every preview, so members' browsers never contact the provider. `country` and
-/// `locale` are bootstrap values; a saved `platform.integrations` row wins (D-254). The key stays here.
+/// Providers that still answer. Empty since the Tenor API was discontinued (D-1055), so GIF
+/// search is off whatever `[gif]` says and the web app does not draw it.
+const WORKING_GIF_PROVIDERS: &[&str] = &[];
+
+/// `[gif]`: the GIF picker's provider (LNG-EXP-005). Without a working provider the feature is
+/// off. When one works, the server proxies every request and every preview, so members' browsers
+/// never contact the provider. `country` and `locale` are bootstrap values; a saved
+/// `platform.integrations` row wins (D-254). The key stays here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GifConfig {
-    /// `"tenor"` or empty (off).
+    /// Empty (off). `"tenor"` is still read but no longer works.
     pub provider: String,
     /// The provider API key. Treat as a secret (`SR_GIF__API_KEY_FILE` works).
     pub api_key: Secret,
@@ -334,7 +338,10 @@ impl Default for GifConfig {
 impl GifConfig {
     /// Whether the picker has a usable provider.
     pub fn enabled(&self) -> bool {
-        self.provider.eq_ignore_ascii_case("tenor") && !self.api_key.expose().is_empty()
+        WORKING_GIF_PROVIDERS
+            .iter()
+            .any(|p| self.provider.eq_ignore_ascii_case(p))
+            && !self.api_key.expose().is_empty()
     }
 }
 
@@ -890,6 +897,22 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_discontinued_gif_provider_leaves_the_picker_off() {
+        let gif = |provider: &str| {
+            Config::from_figment(
+                &Figment::from(Serialized::defaults(Config::default())).merge(Toml::string(
+                    &format!("[gif]\nprovider = \"{provider}\"\napi_key = \"made-up\""),
+                )),
+            )
+            .unwrap()
+            .gif
+        };
+        assert!(!gif("tenor").enabled());
+        assert!(!gif("Tenor").enabled());
+        assert!(!gif("").enabled());
+    }
 
     #[test]
     fn ingest_roots_accept_a_list_or_a_comma_separated_string() {

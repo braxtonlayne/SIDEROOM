@@ -111,6 +111,8 @@ export interface ControllerDeps {
    * sends op 101 `hello` so the server does not drop it after 10 seconds. Default: off.
    */
   e2eeDeclared?: () => boolean;
+  /** This client's gateway session id, to tell its own voice state from another device's. */
+  sessionId?(): string | null;
 }
 
 export type SoundResult = { ok: true } | { ok: false; message: string };
@@ -121,6 +123,8 @@ export const HINT_DEBOUNCE_MS = 200;
 // (`t` is shadowed by the join target inside the start path.)
 const e2eeUnsupportedText = () => t('voice.e2ee.unsupported');
 const e2eeFailedText = () => t('voice.e2ee.failed');
+const mutedByModeratorText = () => t('voice.controller.mutedByModerator');
+const deafenedByModeratorText = () => t('voice.controller.deafenedByModerator');
 
 export const DM_GUILD_ID = '@me';
 export const SERVER_WAIT_MS = 10_000;
@@ -130,6 +134,7 @@ export const MAX_MIC_RECOVERIES = 3;
 const defaultDeps = (): ControllerDeps => ({
   createEngine: (events) => new RtcVoiceEngine(events),
   sendGateway: (op, d) => getGateway()?.send(op, d) ?? false,
+  sessionId: () => getGateway()?.session ?? null,
   subscribe: onDispatch,
   currentUserId: () => useStore.getState().currentUserId,
   voiceStatesOf: (g) => useStore.getState().voiceStates[g] ?? {},
@@ -151,6 +156,10 @@ export class VoiceController {
   private lastTarget: JoinTarget | null = null;
   /** We have seen our own voice state for the target channel (so a later "left" is a real disconnect). */
   private joinedSeen = false;
+  /** The gateway session our voice state was last seen under; null until the gateway confirms the join. */
+  private confirmedSession: string | null = null;
+  /** A voice reconnect was asked for and its new server has not arrived. */
+  private awaitingServer = false;
   private server: VoiceServerInfo | null = null;
   private started = false;
   private waitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -241,6 +250,8 @@ export class VoiceController {
     this.target = { ...target, pttForced: !!target.pttForced };
     this.lastTarget = this.target;
     this.joinedSeen = false;
+    this.confirmedSession = null;
+    this.awaitingServer = false;
     this.server = null;
     this.started = false;
     this.rejoins = 0;
@@ -263,7 +274,13 @@ export class VoiceController {
         .filter((v) => v.channel_id === target.channelId)
         .map((v) => v.user_id),
     );
-    this.sendState();
+    if (!this.sendState()) {
+      this.fail({
+        code: 'gateway',
+        message: 'Not connected to SIDE ROOM. Reconnecting, try again in a moment.',
+      });
+      return;
+    }
     this.armWait();
     this.applyKeys();
     this.applyPtt();
@@ -718,11 +735,16 @@ export class VoiceController {
 
   // ---- gateway ----
 
-  private sendState(): boolean {
+  /**
+   * Say our voice state. `reconnect`: we lost the connection to the call we are in and need a new voice server;
+   * the gateway keeps our place (server mute, stage role, the call). False when the gateway is down: only a
+   * first join fails then, everything else is said again on READY / RESUMED (VOICE-7).
+   */
+  private sendState(reconnect = false): boolean {
     const t = this.target;
     if (!t) return false;
     const s = useVoiceSession.getState();
-    const ok = this.deps.sendGateway(Op.VOICE_STATE_UPDATE, {
+    return this.deps.sendGateway(Op.VOICE_STATE_UPDATE, {
       guild_id: t.guildId === DM_GUILD_ID ? null : t.guildId,
       channel_id: t.channelId,
       self_mute: s.selfMute,
@@ -731,13 +753,8 @@ export class VoiceController {
       ...((this.deps.publishVideo ?? VIDEO_PUBLISH)
         ? { self_video: s.camera, self_stream: s.screen }
         : {}),
+      ...(reconnect ? { sr_reconnect: true, sr_prev_session: this.confirmedSession } : {}),
     });
-    if (!ok)
-      this.fail({
-        code: 'gateway',
-        message: 'Not connected to SIDE ROOM. Reconnecting, try again in a moment.',
-      });
-    return ok;
   }
 
   private armWait(): void {
@@ -756,14 +773,23 @@ export class VoiceController {
     const d = (data ?? {}) as Record<string, unknown>;
     const t = this.target;
     if (event === 'READY') {
-      // A brand-new gateway session knows nothing of our voice state: say it again.
+      // A brand-new gateway session knows nothing of our voice state: say it again. Once the gateway had
+      // confirmed us, this is a reconnect: it keeps our place, and never takes it from a second device.
       if (t) {
-        this.sendState();
+        const reconnect = this.confirmedSession !== null || this.awaitingServer;
+        // Still owed an answer: if this is lost too, RESUMED must say "reconnect" again, never a plain join.
+        if (reconnect) this.awaitingServer = true;
+        this.sendState(reconnect);
         this.armWait();
       }
       return;
     }
     if (!t) return;
+    if (event === 'RESUMED') {
+      // Whatever we tried to say while the socket was down is lost.
+      if (this.sendState(this.awaitingServer) && !this.started) this.armWait();
+      return;
+    }
     if (event === 'E2EE_MLS') {
       this.e2ee?.call.onMessage(d);
       return;
@@ -798,6 +824,15 @@ export class VoiceController {
       }
       // Stream ops (18 to 22) are answered with `channel_id: null`; a refused stream op never ends the call.
       if (d.channel_id === null) return;
+      // Our state went while a change was on its way (a moderator disconnected us): that, and nothing to send.
+      if (d.code === 'not_in_voice') {
+        this.dropped();
+        return;
+      }
+      if (d.code === 'joined_elsewhere') {
+        this.takenOver();
+        return;
+      }
       const code = String(d.code ?? '');
       this.fail({
         code: 'refused',
@@ -818,6 +853,7 @@ export class VoiceController {
         token: String(d.token ?? ''),
         ...(Array.isArray(d.ice_servers) ? { ice_servers: d.ice_servers } : {}),
       } as VoiceServerInfo;
+      this.awaitingServer = false;
       // A new server for a live session (node move / re-key): reconnect to it.
       if (this.started) {
         this.teardownEngine();
@@ -830,33 +866,22 @@ export class VoiceController {
   private onOwnState(v: VoiceState): void {
     const t = this.target;
     if (!t) return;
+    // Our user under another session, after the gateway confirmed this one: a second device took over (VOICE-3).
+    const mine = this.deps.sessionId?.() ?? null;
+    if (v.session_id && mine && v.session_id !== mine) {
+      if (this.confirmedSession === mine) {
+        this.takenOver();
+        return;
+      }
+    } else if (v.session_id && v.channel_id !== null) {
+      this.confirmedSession = v.session_id;
+    }
     // A refusal to leave the old guild can echo a state for another guild: only ours counts.
     if ((v.guild_id ?? DM_GUILD_ID) !== t.guildId) return;
     if (v.channel_id === null) {
       // Disconnected by a moderator or the server (not by us: leave() clears the target first, rejoin()
       // clears joinedSeen first).
-      if (this.joinedSeen) {
-        const keep = {
-          selfMute: useVoiceSession.getState().selfMute,
-          selfDeaf: useVoiceSession.getState().selfDeaf,
-        };
-        this.dropCaptures();
-        this.teardownEngine();
-        clearTimeout(this.waitTimer);
-        this.offDispatch?.();
-        this.offDispatch = null;
-        this.target = null;
-        this.joinedSeen = false;
-        this.server = null;
-        resetSession({
-          ...keep,
-          status: 'error',
-          error: { code: 'disconnected', message: 'You were disconnected from voice.' },
-        });
-        this.cue('selfLeave');
-        this.applyPtt();
-        this.applyKeys();
-      }
+      if (this.joinedSeen) this.dropped();
       return;
     }
     let cameraDropped = false;
@@ -879,15 +904,42 @@ export class VoiceController {
       );
     }
     this.joinedSeen = true;
-    const wasSuppressed = useVoiceSession.getState().suppressed;
+    const { suppressed: wasSuppressed, serverMute, serverDeaf } = useVoiceSession.getState();
     patchSession({ serverMute: !!v.mute, serverDeaf: !!v.deaf, suppressed: !!v.suppress });
     // Invited to speak from the stage audience: the viewer unmutes themselves (Discord).
     if (wasSuppressed && !v.suppress) this.noteInvited();
+    // A server mute is kept on the membership, so it can greet a join (D-1101).
+    if (v.mute && !serverMute) patchSession({ notice: mutedByModeratorText() });
+    else if (v.deaf && !serverDeaf) patchSession({ notice: deafenedByModeratorText() });
     this.engine?.setDeafened(!!v.deaf || useVoiceSession.getState().selfDeaf);
     this.recompute();
     this.maybeStart();
     // The server keeps `self_video` across a move: say the camera is off, from the new channel.
     if (cameraDropped) this.announceVideo();
+  }
+
+  /** The server no longer has us in voice: tear down and say so, sending nothing. */
+  private dropped(): void {
+    const keep = {
+      selfMute: useVoiceSession.getState().selfMute,
+      selfDeaf: useVoiceSession.getState().selfDeaf,
+    };
+    this.dropCaptures();
+    this.teardownEngine();
+    clearTimeout(this.waitTimer);
+    this.offDispatch?.();
+    this.offDispatch = null;
+    this.target = null;
+    this.joinedSeen = false;
+    this.server = null;
+    resetSession({
+      ...keep,
+      status: 'error',
+      error: { code: 'disconnected', message: 'You were disconnected from voice.' },
+    });
+    this.cue('selfLeave');
+    this.applyPtt();
+    this.applyKeys();
   }
 
   private onOtherState(userId: string, channelId: string | null): void {
@@ -1184,8 +1236,10 @@ export class VoiceController {
       this.server = null;
       patchSession({ status: 'connecting' });
       this.armWait();
-    } else if (e.code === 'replaced' || e.code === 'full') {
-      this.fail({ code: e.code === 'full' ? 'refused' : 'replaced', message: e.message });
+    } else if (e.code === 'replaced') {
+      this.takenOver();
+    } else if (e.code === 'full') {
+      this.fail({ code: 'refused', message: e.message });
     } else {
       this.rejoin();
     }
@@ -1205,21 +1259,40 @@ export class VoiceController {
       return;
     }
     patchSession({ status: 'reconnecting' });
-    // The gateway echoes our own leave as VOICE_STATE_UPDATE with `channel_id: null`. That echo is not a
-    // disconnect by the server: forget the join confirmation so onOwnState ignores it, and let the echo of the
-    // join below confirm it again (RDY-VOX-002: a slow first connect used to end the call right here).
+    // A state without a channel while we reconnect is not a disconnect (the SFU may have just given up on the
+    // old connection, RDY-VOX-002): forget the join confirmation; the new state confirms it again.
     this.joinedSeen = false;
-    // Spec 4.5: a repeated op 4 for the channel we are in issues no new VOICE_SERVER_UPDATE, so leave first.
-    const t = this.target;
-    const s = useVoiceSession.getState();
-    this.deps.sendGateway(Op.VOICE_STATE_UPDATE, {
-      guild_id: t.guildId === DM_GUILD_ID ? null : t.guildId,
-      channel_id: null,
-      self_mute: s.selfMute,
-      self_deaf: s.selfDeaf,
+    this.awaitingServer = true;
+    // While the gateway is down there is nothing to wait for: RESUMED or READY asks again.
+    if (this.sendState(true)) this.armWait();
+    else clearTimeout(this.waitTimer);
+  }
+
+  /**
+   * Another device has this call now. Tear down without saying anything to the gateway: a leave or a share
+   * stop from here would act on that device's state.
+   */
+  private takenOver(): void {
+    const { selfMute, selfDeaf } = useVoiceSession.getState();
+    this.teardownEngine();
+    clearTimeout(this.waitTimer);
+    this.offDispatch?.();
+    this.offDispatch = null;
+    this.target = null;
+    this.joinedSeen = false;
+    this.confirmedSession = null;
+    this.server = null;
+    this.started = false;
+    this.stopCaptures();
+    resetSession({
+      selfMute,
+      selfDeaf,
+      status: 'error',
+      error: { code: 'replaced', message: t('voice.controller.joinedElsewhere') },
     });
-    this.sendState();
-    this.armWait();
+    this.cue('selfLeave');
+    this.applyPtt();
+    this.applyKeys();
   }
 
   private fail(error: NonNullable<ReturnType<typeof useVoiceSession.getState>['error']>): void {

@@ -1,5 +1,6 @@
 /* Thread pane, threads popover, thread chip (LNG-THR UI) */
 .lng-thread-pane {
+  position: relative;
   flex: none;
   display: flex;
   flex-direction: column;

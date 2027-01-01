@@ -141,7 +141,7 @@ describe('threads in the Lounge', () => {
     expect(await within(pane).findByRole('button', { name: 'Following' })).toBeInTheDocument();
     expect(calls.some((c) => c.key === 'PUT /channels/t1/thread-members/@me')).toBe(true);
     expect(await axeViolations(container)).toEqual([]);
-    await userEvent.click(within(pane).getByRole('button', { name: 'Close thread' }));
+    await userEvent.click(within(pane).getByRole('button', { name: 'Close panel' }));
     await waitFor(() =>
       expect(screen.queryByRole('complementary', { name: /Thread:/ })).not.toBeInTheDocument(),
     );

@@ -1,0 +1,10 @@
+/* A profile's own background fills the window, however short the page is (the dark page background showed
+   below it). The renderer's container is stretched, so its theme colours and picture come with it. */
+.pp-public {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 100dvh;
+}
+.pp-public > .pp-root {
+  flex: 1 0 auto;
+}

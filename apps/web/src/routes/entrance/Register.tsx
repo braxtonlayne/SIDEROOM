@@ -32,7 +32,11 @@ function fieldErrorsFrom(e: ApiError): Partial<Record<Field, string>> {
 export function Register() {
   const t = useT();
   const [code] = useState(() => heldInviteCode());
-  const { minimum_age: minimumAge, doors_closed: doorsClosed } = useCompliancePublic();
+  const {
+    minimum_age: minimumAge,
+    doors_closed: doorsClosed,
+    discord_sign_in: discordSignIn,
+  } = useCompliancePublic();
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -59,7 +63,6 @@ export function Register() {
       .then((d) => {
         if (!live || !d) return;
         setDiscord(d);
-        if (d.email) setEmail((v) => v || d.email!);
         if (!userEdited.current)
           setUsername(
             d.username
@@ -193,12 +196,14 @@ export function Register() {
           </button>
         </p>
       ) : (
-        <>
-          <DiscordButton href={discordStartUrl('register')}>
-            {t('entrance.login.discord')}
-          </DiscordButton>
-          <Divider>{t('entrance.register.divider')}</Divider>
-        </>
+        discordSignIn && (
+          <>
+            <DiscordButton href={discordStartUrl('register')}>
+              {t('entrance.login.discord')}
+            </DiscordButton>
+            <Divider>{t('entrance.register.divider')}</Divider>
+          </>
+        )
       )}
       <form className="ent-form" onSubmit={onSubmit} noValidate>
         <FormError>{formError ?? (doorsClosed ? t('entrance.doors.closed') : null)}</FormError>

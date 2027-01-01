@@ -20,6 +20,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { useT } from '../../../i18n';
 import { useReducedMotionPref } from '../../../settings/user/gifAutoplay';
 import { activeGraph } from '../../engine';
+import { isIosDevice } from '../../platform';
 import { usePlayerStore } from '../../store';
 import type { PlayerSkin } from '../../types';
 import './backdrop.css';
@@ -185,6 +186,8 @@ export function SpectrumBars({
   className?: string;
   bands?: number;
 }) {
+  // D-1077: no analyser on iPhone and iPad, so the bars would never move.
+  if (isIosDevice()) return null;
   return (
     <div
       className={`sr-ply-bd-spectrum${className ? ` ${className}` : ''}`}
@@ -218,6 +221,8 @@ export function LedMeter({
   segments?: number;
   source?: '--bd-level' | '--bd-low' | '--bd-high';
 }) {
+  // D-1077: no analyser on iPhone and iPad, so the meter would never move.
+  if (isIosDevice()) return null;
   return (
     <div
       className={`sr-ply-bd-leds${className ? ` ${className}` : ''}`}

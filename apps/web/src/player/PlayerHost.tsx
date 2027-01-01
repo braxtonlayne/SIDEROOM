@@ -6,6 +6,7 @@
  */
 import { lazy, Suspense, useEffect, useRef, type ComponentType } from 'react';
 import { isPlayerShortcut, matchCustomShortcut } from '../lounge/shortcuts';
+import { presignTrack } from '../music/search/api';
 import { usePrefsStore } from '../settings/user/prefs';
 import { ThemedOverlayRoot } from '../settings/user/ThemedOverlayRoot';
 import { createPlayerEngine, restoreResume } from './engine';
@@ -77,7 +78,7 @@ export default function PlayerHost() {
     // The skins' focus timer and notes pad become wave 32's shared timer and encrypted scratchpad. Loaded on
     // its own so the notes store and its crypto stay out of the player's first chunk.
     void import('./toolsWiring').then((m) => m.wireSkinTools());
-    restoreResume();
+    restoreResume(presignTrack);
     const engine = createPlayerEngine(audio, nextRef.current ? { nextAudio: nextRef.current } : {});
     // MUS-SKN-002: the sleep timer's fade and pause (the store only holds when).
     const stopSleep = startSleepWatcher(() => engine.graph());

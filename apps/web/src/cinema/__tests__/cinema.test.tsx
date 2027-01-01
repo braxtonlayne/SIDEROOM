@@ -61,6 +61,32 @@ describe('cinema chrome', () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it('drops Discover from the nav while the storefront is off: the page only leads to Shelves', async () => {
+    switchStudySurfacesOn(['platform.storefront_categories']);
+    useCinemaApi();
+    renderAt('/cinema/my-list');
+    const nav = await screen.findByRole('navigation', { name: 'Cinema' });
+    expect(within(nav).queryByRole('link', { name: 'Discover' })).toBeNull();
+    expect(within(nav).getByRole('link', { name: 'My list' })).toBeInTheDocument();
+  });
+
+  it('links the contributor boards from the footer only while uploads are on', async () => {
+    useCinemaApi();
+    const first = renderAt('/cinema/my-list');
+    expect(await screen.findByRole('link', { name: 'Top contributors' })).toBeInTheDocument();
+    first.unmount();
+    switchStudySurfacesOn(['platform.ingest_queues']);
+    renderAt('/cinema/my-list');
+    await screen.findByRole('link', { name: 'About this library' });
+    expect(screen.queryByRole('link', { name: 'Top contributors' })).toBeNull();
+  });
+
+  it('shows the activity notice over the player, which has no Cinema page around it', async () => {
+    useCinemaApi();
+    renderAt('/cinema/watch/1');
+    expect(await screen.findByRole('button', { name: 'Keep sharing' })).toBeInTheDocument();
+  });
+
   it('the avatar menu lists the cinema destinations', async () => {
     useCinemaApi();
     const user = userEvent.setup();

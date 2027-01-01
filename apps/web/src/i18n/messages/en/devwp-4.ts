@@ -150,7 +150,7 @@ export default {
   // Watch party: title and episode picker
   'watchparty.titlePicker.select': 'Select',
   'watchparty.titlePicker.searchLabel': 'Search the cinema',
-  'watchparty.titlePicker.searchPlaceholder': 'Title, show or film',
+  'watchparty.titlePicker.searchPlaceholder': 'Search by title',
   'watchparty.titlePicker.searching': 'Searching',
   'watchparty.titlePicker.unavailable': 'Search is unavailable right now.',
   'watchparty.titlePicker.nothingFound': 'Nothing found.',

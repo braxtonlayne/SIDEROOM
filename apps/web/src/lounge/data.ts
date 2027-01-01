@@ -90,6 +90,8 @@ export interface GuildPermissions {
   moderate: boolean;
   /** Delete others' messages, remove reactions, end polls. */
   manageMessages?: boolean;
+  /** Close, reopen, pin, lock and delete anyone's thread or forum post. */
+  manageThreads?: boolean;
   /** Pin and unpin messages (Manage Messages also allows it). */
   pinMessages?: boolean;
   /** Use @everyone, @here and every role mention. */
@@ -151,6 +153,12 @@ export interface ChannelPermissions {
   sendTts?: boolean;
   /** CREATE_PUBLIC_THREADS. */
   createThreads?: boolean;
+  /** MANAGE_THREADS, inherited by the threads of this channel. */
+  manageThreads?: boolean;
+  /** SEND_MESSAGES_IN_THREADS: reply in threads, and edit your own. */
+  sendInThreads?: boolean;
+  /** BYPASS_SLOWMODE (Manage Messages and Manage Channels bypass it too). */
+  bypassSlowmode?: boolean;
   /** Voice: join, talk, use voice activity (without it push-to-talk is required), and moderate others. */
   connect?: boolean;
   speak?: boolean;
@@ -207,6 +215,8 @@ export interface DmChannel {
   lastMessageAt: string;
   unread: boolean;
   mentionCount: number;
+  /** Last message the viewer has read; drives the "NEW" divider. */
+  lastReadMessageId?: Snowflake | null;
 }
 
 export interface VoiceMember {

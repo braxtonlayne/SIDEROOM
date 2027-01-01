@@ -1,7 +1,8 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse, server } from '../../test/server';
-import { GifPicker, loadFavorites, toggleFavorite, type Gif } from './GifPicker';
+import { ExpressionPicker } from './ExpressionPicker';
+import { GifPicker, loadFavorites, resetGifsEnabled, toggleFavorite, type Gif } from './GifPicker';
 
 const gif = (id: string): Gif => ({
   id,
@@ -10,6 +11,47 @@ const gif = (id: string): Gif => ({
   preview_url: `/cdn/external/sig/${id}`,
   width: 200,
   height: 120,
+});
+
+describe('GIF tab of the expression picker', () => {
+  beforeEach(() => resetGifsEnabled());
+
+  const picker = () => (
+    <ExpressionPicker
+      initial="gifs"
+      guildId={undefined}
+      onEmoji={vi.fn()}
+      onSticker={vi.fn()}
+      onGif={vi.fn()}
+    />
+  );
+
+  it('is not drawn when the server has no working provider', async () => {
+    let asked = false;
+    server.use(
+      http.get('*/api/v1/gifs/config', () => {
+        asked = true;
+        return HttpResponse.json({ enabled: false });
+      }),
+    );
+    render(picker());
+    await waitFor(() => expect(asked).toBe(true));
+    expect(screen.queryByRole('tab', { name: 'GIFs' })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Emoji' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('is drawn and selected when a provider works', async () => {
+    server.use(
+      http.get('*/api/v1/gifs/config', () => HttpResponse.json({ enabled: true })),
+      http.get('*/api/v1/gifs/categories', () => HttpResponse.json({ categories: [] })),
+      http.get('*/api/v1/gifs/trending', () => HttpResponse.json({ results: [] })),
+    );
+    render(picker());
+    expect(await screen.findByRole('tab', { name: 'GIFs' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+  });
 });
 
 describe('GifPicker', () => {

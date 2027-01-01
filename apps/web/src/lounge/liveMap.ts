@@ -63,6 +63,9 @@ export const PERM = {
   SEND_TTS_MESSAGES: 1n << 12n,
   CREATE_PUBLIC_THREADS: 1n << 35n,
   MANAGE_EVENTS: 1n << 33n,
+  MANAGE_THREADS: 1n << 34n,
+  SEND_MESSAGES_IN_THREADS: 1n << 38n,
+  BYPASS_SLOWMODE: 1n << 52n,
   CREATE_EVENTS: 1n << 44n,
 } as const;
 
@@ -101,6 +104,7 @@ export function toGuildPermissions(base: bigint): GuildPermissions {
     createInvite: has(PERM.CREATE_INSTANT_INVITE),
     moderate: has(PERM.MODERATE_MEMBERS),
     manageMessages: has(PERM.MANAGE_MESSAGES),
+    manageThreads: has(PERM.MANAGE_THREADS),
     mentionEveryone: has(PERM.MENTION_EVERYONE),
     pinMessages: has(PERM.PIN_MESSAGES),
     createEvents: has(PERM.CREATE_EVENTS),
@@ -178,6 +182,9 @@ function permissionsFromBits(bits: bigint): ChannelPermissions {
     createInvite: has(PERM.CREATE_INSTANT_INVITE),
     sendTts: has(PERM.SEND_TTS_MESSAGES),
     createThreads: has(PERM.CREATE_PUBLIC_THREADS),
+    manageThreads: has(PERM.MANAGE_THREADS),
+    sendInThreads: has(PERM.SEND_MESSAGES_IN_THREADS),
+    bypassSlowmode: has(PERM.BYPASS_SLOWMODE),
     connect: has(PERM.CONNECT),
     speak: has(PERM.SPEAK),
     useVad: has(PERM.USE_VAD),
@@ -237,12 +244,29 @@ export function isUnread(c: S.Channel, rs: S.ReadState | undefined): boolean {
   return !read || cmpId(last, read) > 0;
 }
 
+/**
+ * Whether a text or voice channel is private: @everyone (the role whose id is the guild id) cannot view
+ * it. `everyone` is that role's permission bits; unknown means not private unless an overwrite says so.
+ */
+function hiddenFromEveryone(
+  c: S.Channel,
+  guildId: Snowflake,
+  everyone: string | undefined,
+): boolean {
+  if (c.type !== 0 && c.type !== 2) return false;
+  const o = c.permission_overwrites?.find((x) => x.id === guildId && x.type !== 1);
+  if (toBig(o?.deny) & PERM.VIEW_CHANNEL) return true;
+  if (toBig(o?.allow) & PERM.VIEW_CHANNEL || everyone === undefined) return false;
+  return !(toBig(everyone) & (PERM.VIEW_CHANNEL | PERM.ADMINISTRATOR));
+}
+
 export function toLoungeChannel(
   c: S.Channel,
   guildId: Snowflake,
   rs: S.ReadState | undefined,
   canSend: boolean,
   permissions?: ChannelPermissions,
+  everyone?: string,
 ): Channel {
   return {
     id: c.id,
@@ -257,6 +281,7 @@ export function toLoungeChannel(
     lastReadMessageId: rs?.last_message_id ?? null,
     canSend: permissions ? permissions.send : canSend,
     ...(c.nsfw ? { nsfw: true } : {}),
+    ...(hiddenFromEveryone(c, guildId, everyone) ? { locked: true } : {}),
     ...(permissions ? { permissions } : {}),
     ...(c.rate_limit_per_user ? { slowmodeSeconds: c.rate_limit_per_user } : {}),
     ...(c.user_limit ? { userLimit: c.user_limit } : {}),
@@ -274,6 +299,7 @@ export function toDmChannel(c: S.Channel, rs: S.ReadState | undefined): DmChanne
     lastMessageAt: snowflakeTime(c.last_message_id),
     unread: isUnread(c, rs),
     mentionCount: rs?.mention_count ?? 0,
+    lastReadMessageId: rs?.last_message_id ?? null,
   };
 }
 

@@ -1,7 +1,8 @@
-import { useEffect, useId, useState } from 'react';
+import { useId, useState } from 'react';
 import { cx } from '../../util/cx';
 import { isHexColor } from '../../util/contrast';
 import { useUiStrings } from '../../util/uiStrings';
+import { DraftInput } from '../DraftInput/DraftInput';
 import styles from './ColorPicker.module.css';
 
 export const DEFAULT_SWATCHES = [
@@ -42,6 +43,13 @@ function normalize(hex: string): string {
   return withHash;
 }
 
+const asIs = (hex: string) => hex;
+/** While typing only all six digits count: `#abc` is also the start of `#abcdef`. */
+const typedHex = (text: string) =>
+  /^#?[0-9a-fA-F]{6}$/.test(text.trim()) ? normalize(text) : undefined;
+/** Once typing is over the three-digit short form counts too. */
+const enteredHex = (text: string) => (isHexColor(normalize(text)) ? normalize(text) : undefined);
+
 /** DS-PRIM-013: swatches + hex field + eyedropper (where the browser supports `EyeDropper`). */
 export function ColorPicker({
   label,
@@ -55,9 +63,6 @@ export function ColorPicker({
   const words = useUiStrings();
   const [internal, setInternal] = useState(defaultValue);
   const current = value ?? internal;
-  const [text, setText] = useState(current);
-  useEffect(() => setText(current), [current]);
-  const invalid = text !== current && !isHexColor(normalize(text));
   const canEyedrop = typeof window !== 'undefined' && 'EyeDropper' in window;
 
   const commit = (hex: string) => {
@@ -91,19 +96,24 @@ export function ColorPicker({
         <label htmlFor={`${id}-hex`} className={styles.hexLabel}>
           {words.colorHex}
         </label>
-        <input
-          id={`${id}-hex`}
-          className={styles.hex}
-          value={text}
-          maxLength={7}
-          spellCheck={false}
-          aria-invalid={invalid || undefined}
-          onChange={(e) => {
-            setText(e.target.value);
-            if (isHexColor(normalize(e.target.value))) commit(e.target.value);
-          }}
-          onBlur={() => setText(current)}
-        />
+        <DraftInput
+          value={current}
+          format={asIs}
+          parse={typedHex}
+          finish={enteredHex}
+          onCommit={commit}
+        >
+          {(box, draft) => (
+            <input
+              {...box}
+              id={`${id}-hex`}
+              className={styles.hex}
+              maxLength={7}
+              spellCheck={false}
+              aria-invalid={(draft !== null && !enteredHex(draft)) || undefined}
+            />
+          )}
+        </DraftInput>
         {canEyedrop && (
           <button
             type="button"

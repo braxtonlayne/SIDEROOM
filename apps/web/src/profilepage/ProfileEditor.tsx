@@ -30,6 +30,7 @@ import {
   SINGLETONS,
   emptyDoc,
   type BlockKind,
+  type GalleryItem,
   type ProfileDoc,
   type ProfileMedia,
   type ProfilePage,
@@ -47,6 +48,29 @@ export function cleanDoc(doc: ProfileDoc): ProfileDoc {
         : [];
       return { ...b, config: { ...b.config, items } };
     }),
+  };
+}
+
+/** The document without one uploaded picture, as the server leaves it when the picture is deleted. */
+export function withoutMedia(doc: ProfileDoc, id: string): ProfileDoc {
+  const bg = doc.style.background;
+  return {
+    ...doc,
+    style:
+      bg && bg.image_id === id
+        ? { ...doc.style, background: { kind: 'pattern', pattern: bg.pattern ?? 'none' } }
+        : doc.style,
+    blocks: doc.blocks.map((b) =>
+      b.type === 'gallery' && Array.isArray(b.config.items)
+        ? {
+            ...b,
+            config: {
+              ...b.config,
+              items: (b.config.items as GalleryItem[]).filter((i) => i.image_id !== id),
+            },
+          }
+        : b,
+    ),
   };
 }
 
@@ -102,6 +126,11 @@ export function ProfileEditor() {
     setProblems([]);
     try {
       const m = await uploadMedia(kind, file);
+      // A new background replaces the old one on the server, so Revert must not bring the old one back.
+      if (kind === 'background') {
+        const old = media.filter((x) => x.kind === 'background');
+        setSaved((cur) => old.reduce((d, x) => withoutMedia(d, x.id), cur));
+      }
       setMedia((cur) => [...cur.filter((x) => kind === 'gallery' || x.kind !== 'background'), m]);
       return m;
     } catch (e) {
@@ -116,7 +145,11 @@ export function ProfileEditor() {
   /** Delete a picture on the server (it also leaves the saved document there). */
   const dropMedia = (id: string) => {
     setMedia((cur) => cur.filter((x) => x.id !== id));
-    deleteMedia(id).catch(() => setProblems([t('lounge.profileEditor.uploadFailed')]));
+    deleteMedia(id).then(
+      // Gone from the stored page too, so Revert must not bring the reference back.
+      () => setSaved((cur) => withoutMedia(cur, id)),
+      () => setProblems([t('lounge.profileEditor.uploadFailed')]),
+    );
   };
 
   const myGuilds = useGuilds().map((g) => ({ id: g.id, name: g.name }));
@@ -313,10 +346,17 @@ export function ProfileEditor() {
                   onRemoveMedia={dropMedia}
                   showcase={page.data?.showcase ?? []}
                   onConfig={(config) =>
-                    setDoc({
-                      ...doc,
-                      blocks: doc.blocks.map((b) => (b.id === block.id ? { ...b, config } : b)),
-                    })
+                    setDoc((cur) => ({
+                      ...cur,
+                      blocks: cur.blocks.map((b) =>
+                        b.id === block.id
+                          ? {
+                              ...b,
+                              config: typeof config === 'function' ? config(b.config) : config,
+                            }
+                          : b,
+                      ),
+                    }))
                   }
                 />
                 <Button variant="danger" onClick={() => remove(block.id)}>
@@ -329,7 +369,12 @@ export function ProfileEditor() {
               <h2 className="us-card-title">{t('lounge.profileEditor.styleTitle')}</h2>
               <StylePanel
                 style={doc.style}
-                onChange={(style) => setDoc({ ...doc, style })}
+                onChange={(style) =>
+                  setDoc((cur) => ({
+                    ...cur,
+                    style: typeof style === 'function' ? style(cur.style) : style,
+                  }))
+                }
                 media={media}
                 uploading={uploading}
                 onUploadBackground={(f) => upload('background', f)}

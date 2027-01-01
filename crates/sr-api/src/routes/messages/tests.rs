@@ -84,6 +84,17 @@ impl crate::routes::guilds::backend::AuditSink for AuditLog {
     }
 }
 
+/// Closes every 1:1 DM once `.0` is set, as a block would.
+#[derive(Default)]
+struct Blocked(std::sync::atomic::AtomicBool);
+
+#[async_trait]
+impl super::deps::DmSendGate for Blocked {
+    async fn dm_closed(&self, _channel: ChannelId, _user: UserId) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 struct Env {
     app: Router,
     backend: MemoryBackend,
@@ -98,6 +109,7 @@ struct Env {
     jobs: Arc<rich_tests::RecordingScheduler>,
     web: Arc<rich_tests::FakeWeb>,
     audit: Arc<AuditLog>,
+    blocked: Arc<Blocked>,
 }
 
 async fn env_with(entitlements: Arc<dyn UploadEntitlements>) -> Env {
@@ -157,6 +169,7 @@ async fn env_build(
     let mut settings = ApiSettings::default();
     settings.rate_limit.enabled = false;
     let audit = Arc::new(AuditLog::default());
+    let blocked = Arc::new(Blocked::default());
     let parts = Arc::new(sr_library::multipart::MemoryPartStore::new(storage.clone()));
     let deps = MessagesDeps::new(
         backend.clone(),
@@ -175,6 +188,7 @@ async fn env_build(
         b"messages-test-secret-0123456789ab".to_vec(),
     ))
     .with_audit(audit.clone())
+    .with_dm_gate(blocked.clone())
     .with_multipart(sr_library::MultipartWiring::new(parts.clone()).with_part_size(16 * MIB));
     let deps = match size {
         Some(rx) => deps.with_live_size_policy(rx),
@@ -219,6 +233,7 @@ async fn env_build(
         jobs,
         web,
         audit,
+        blocked,
     }
 }
 
@@ -1071,6 +1086,14 @@ async fn pins_flow() {
         e.status(Method::PUT, &pin, "owner").await,
         StatusCode::NO_CONTENT
     );
+    // Every client (and the search index) hears that the message itself changed.
+    match next_event(&mut ev).await {
+        DomainEvent::MessageEdited { data, .. } => {
+            assert_eq!(data["id"], id.as_str());
+            assert_eq!(data["pinned"], true);
+        }
+        other => panic!("{other:?}"),
+    }
     match next_event(&mut ev).await {
         DomainEvent::MessageSent { data, .. } => {
             assert_eq!(data["type"], 6);
@@ -1114,6 +1137,13 @@ async fn pins_flow() {
         e.status(Method::DELETE, &pin, "owner").await,
         StatusCode::NO_CONTENT
     );
+    match next_event(&mut ev).await {
+        DomainEvent::MessageEdited { data, .. } => {
+            assert_eq!(data["id"], id.as_str());
+            assert_eq!(data["pinned"], false);
+        }
+        other => panic!("{other:?}"),
+    }
     match next_event(&mut ev).await {
         DomainEvent::ChannelPinsUpdated { last_pin_ms, .. } => assert_eq!(last_pin_ms, None),
         other => panic!("{other:?}"),
@@ -3173,4 +3203,60 @@ async fn automod_reads_edits() {
     assert_eq!(v["content"], "hi", "unchanged");
     let (s, v) = e.patch(&path, "bob", json!({ "content": "hello" })).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// Members of a 1:1 or group DM may pin; a block closes pinning in the 1:1 DM (it would post into it).
+#[tokio::test]
+async fn pins_work_in_dms_and_respect_a_block() {
+    let e = env().await;
+    let (dm, group) = (ChannelId::new(777), ChannelId::new(778));
+    {
+        let mut d = e.backend.data();
+        for (id, kind) in [
+            (dm, sr_chat::ChannelType::Dm),
+            (group, sr_chat::ChannelType::GroupDm),
+        ] {
+            d.channels.insert(id, sr_chat::Channel::new(id, None, kind));
+            d.recipients.insert((id, UserId::new(OWNER)));
+            d.recipients.insert((id, UserId::new(BOB)));
+        }
+    }
+    let send = |method: Method, path: String, body: Body| {
+        let req = Request::builder()
+            .method(method)
+            .uri(format!("/api/v1/channels/{path}"))
+            .header("authorization", "Bot bob")
+            .header("content-type", "application/json")
+            .body(body)
+            .unwrap();
+        e.app.clone().oneshot(req)
+    };
+    let mut ids = Vec::new();
+    for channel in [dm, group] {
+        let resp = send(
+            Method::POST,
+            format!("{channel}/messages"),
+            Body::from(json!({ "content": "keep this" }).to_string()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        ids.push(id_of(&serde_json::from_slice(&bytes).unwrap()));
+    }
+    for (channel, id) in [(dm, &ids[0]), (group, &ids[1])] {
+        for method in [Method::PUT, Method::DELETE] {
+            let resp = send(method, format!("{channel}/pins/{id}"), Body::empty())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        }
+    }
+    e.blocked
+        .0
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let resp = send(Method::PUT, format!("{dm}/pins/{}", ids[0]), Body::empty())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }

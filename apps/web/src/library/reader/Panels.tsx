@@ -60,6 +60,7 @@ export function SettingsPanel({ open, onClose, seriesId, prefs }: SettingsPanelP
           ]}
           disabled={prefs.mode === 'strip'}
         />
+        {prefs.mode !== 'strip' && <p className="lib-muted">{t('library.reader.zoomHint')}</p>}
         <SegmentedControl
           label={t('library.panels.settings.background')}
           value={prefs.background}

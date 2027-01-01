@@ -50,6 +50,7 @@ import {
 import { CROSSFADE_MAX_SEC } from '../../types';
 import { Art, BackdropFrame, LedMeter, SpectrumBars } from './frame';
 import { EqSwitch, LibraryButton, resetHandlers, snapDetent } from './parts';
+import { isIosDevice } from '../../platform';
 import './circuit.css';
 
 /* Painted readouts: made-up console jargon printed on the artwork, the way the old skins did. */
@@ -705,21 +706,27 @@ function Meters() {
   const t = useT();
   const repeat = usePlayerStore((s) => s.repeat);
   const shuffle = usePlayerStore((s) => s.shuffle);
+  // D-1077: no level meters on iPhone and iPad; the panel keeps its flag buttons.
+  const ios = isIosDevice();
   return (
     <Panel className="nc-meters" tone="steel">
-      <Art className="nc-meter-tag">{PAINT.left}</Art>
-      <div className="nc-meter-l">
-        <LedMeter className="nc-led" segments={32} />
-      </div>
-      <Art className="nc-meter-tag">{PAINT.right}</Art>
-      <Art className="nc-meter-r">
-        <MeterRow segments={32} />
-      </Art>
-      <Art className="nc-db">
-        {DB.map((d) => (
-          <span key={d}>{d}</span>
-        ))}
-      </Art>
+      {!ios && (
+        <>
+          <Art className="nc-meter-tag">{PAINT.left}</Art>
+          <div className="nc-meter-l">
+            <LedMeter className="nc-led" segments={32} />
+          </div>
+          <Art className="nc-meter-tag">{PAINT.right}</Art>
+          <Art className="nc-meter-r">
+            <MeterRow segments={32} />
+          </Art>
+          <Art className="nc-db">
+            {DB.map((d) => (
+              <span key={d}>{d}</span>
+            ))}
+          </Art>
+        </>
+      )}
       <div className="nc-flags">
         <Art className="nc-limiter">{PAINT.limiter}</Art>
         <button
@@ -791,6 +798,8 @@ function TrackTable() {
 }
 
 export function CircuitSkin() {
+  // D-1077: no spectrum, meters, EQ or crossfade on iPhone and iPad; `data-ios` closes the gaps (circuit.css).
+  const ios = isIosDevice();
   return (
     <BackdropFrame skin="circuit" scheme="dark">
       <div className="nc-body">
@@ -801,16 +810,16 @@ export function CircuitSkin() {
           <span className="nc-scan" />
         </Art>
         <Header />
-        <div className="nc-grid">
+        <div className="nc-grid" data-ios={ios || undefined}>
           <Cover />
           <Deck />
           <Radar />
           <Pads />
-          <Spectrum />
+          {!ios && <Spectrum />}
           <Art className="nc-hazard nc-hazard-a" />
           <Transport />
           <Fader />
-          <Knobs />
+          {!ios && <Knobs />}
           <TrackTable />
           <Meters />
         </div>

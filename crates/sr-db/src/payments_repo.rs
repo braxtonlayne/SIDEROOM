@@ -471,6 +471,63 @@ impl PaymentRepo for PgPaymentRepo {
         }
     }
 
+    async fn wallets(&self) -> PayResult<Vec<Wallet>> {
+        let rows = dynq(format!(
+            "SELECT {WALLET_COLS} FROM payment_wallets ORDER BY id"
+        ))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(pe)?;
+        rows.iter().map(wallet_from).collect()
+    }
+
+    async fn reactivate_wallet(&self, id: i64, network: &str, gap_limit: u32) -> PayResult<Wallet> {
+        let mut tx = self.pool.begin().await.map_err(pe)?;
+        sqlx::query("UPDATE payment_wallets SET active = FALSE WHERE active")
+            .execute(&mut *tx)
+            .await
+            .map_err(pe)?;
+        let row = dynq(format!(
+            "UPDATE payment_wallets SET active = TRUE, gap_limit = $3, \
+             network = CASE WHEN EXISTS (SELECT 1 FROM payment_wallets o WHERE o.id <> $1 \
+               AND o.network = $2 AND o.fingerprint = payment_wallets.fingerprint) \
+             THEN network ELSE $2 END \
+             WHERE id = $1 RETURNING {WALLET_COLS}"
+        ))
+        .bind(id)
+        .bind(network)
+        .bind(i32::try_from(gap_limit).unwrap_or(20))
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(pe)?
+        .ok_or(PayError::NotFound)?;
+        tx.commit().await.map_err(pe)?;
+        wallet_from(&row)
+    }
+
+    async fn gap_holders(&self, wallet_id: i64) -> PayResult<Vec<(i64, u32)>> {
+        let rows = sqlx::query(
+            "SELECT COALESCE(p.user_id, 0) AS holder, count(*)::bigint AS n FROM payment_invoices p \
+             WHERE p.wallet_id = $1 AND p.derivation_index >= COALESCE((SELECT max(i.derivation_index) + 1 \
+               FROM payment_invoices i WHERE i.wallet_id = $1 \
+               AND EXISTS (SELECT 1 FROM payment_txs t WHERE t.invoice_id = i.id)), 0) \
+             GROUP BY holder ORDER BY n DESC, holder LIMIT 50",
+        )
+        .bind(wallet_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(pe)?;
+        rows.iter()
+            .map(|r| {
+                let n: i64 = r.try_get("n").map_err(pe)?;
+                Ok((
+                    r.try_get::<i64, _>("holder").map_err(pe)?,
+                    u32::try_from(n).unwrap_or(u32::MAX),
+                ))
+            })
+            .collect()
+    }
+
     async fn config(&self) -> PayResult<DonationConfig> {
         let v: Option<Value> = sqlx::query_scalar("SELECT data FROM payment_config WHERE id = 1")
             .fetch_optional(&self.pool)
@@ -503,6 +560,7 @@ impl PaymentRepo for PgPaymentRepo {
         wallet_id: i64,
         new: NewInvoice,
         max_open: u32,
+        max_unpaid: u32,
         derive: &(dyn Fn(u32) -> PayResult<String> + Send + Sync),
     ) -> PayResult<Invoice> {
         let mut tx = self.pool.begin().await.map_err(pe)?;
@@ -519,14 +577,28 @@ impl PaymentRepo for PgPaymentRepo {
         let gap: i32 = w.try_get("gap_limit").map_err(pe)?;
         let open: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM payment_invoices WHERE user_id = $1 \
-             AND state IN ('open', 'seen', 'confirming', 'underpaid')",
+             AND (state IN ('open', 'seen', 'confirming') OR (state = 'underpaid' AND expires_ms > $2))",
         )
         .bind(new.user_id)
+        .bind(new.created_ms)
         .fetch_one(&mut *tx)
         .await
         .map_err(pe)?;
         if open >= i64::from(max_open) {
             return Err(PayError::TooManyOpen);
+        }
+        // Counted under the wallet's row lock, with the allocation below (D-1068 of wave 116).
+        let unpaid: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM payment_invoices i WHERE i.user_id = $1 AND i.created_ms > $2 \
+             AND NOT EXISTS (SELECT 1 FROM payment_txs t WHERE t.invoice_id = i.id)",
+        )
+        .bind(new.user_id)
+        .bind(new.created_ms - 30 * DAY_MS)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(pe)?;
+        if unpaid >= i64::from(max_unpaid) {
+            return Err(PayError::TooManyUnpaid);
         }
         let used_max: Option<i32> = sqlx::query_scalar(
             "SELECT max(i.derivation_index) FROM payment_invoices i WHERE i.wallet_id = $1 \
@@ -855,6 +927,7 @@ impl PaymentRepo for PgPaymentRepo {
         note: &str,
         by: i64,
         plan: &CreditPlan,
+        final_confirmations: u32,
         now_ms: i64,
     ) -> PayResult<SaveOutcome> {
         let mut tx = self.pool.begin().await.map_err(pe)?;
@@ -863,13 +936,21 @@ impl PaymentRepo for PgPaymentRepo {
             return Err(PayError::Conflict("the invoice is already closed".into()));
         }
         let active = Self::credit_active(&mut tx, invoice_id).await?;
+        // Under the invoice's row lock, which the watcher also takes. A dismissed invoice is no
+        // longer watched, so a credit whose payment can still be replaced could never be reversed.
+        if kind == ResolutionKind::Dismiss
+            && active
+            && inv.confirmations.unwrap_or(0) < final_confirmations
+        {
+            return Err(PayError::not_final(final_confirmations));
+        }
         let mut credit = CreditChange::None;
         match kind {
             ResolutionKind::MarkPaid if !active => {
                 self.apply_plan(&mut tx, invoice_id, plan, now_ms).await?;
                 credit = CreditChange::Applied;
             }
-            ResolutionKind::RefundNoted | ResolutionKind::Dismiss if active => {
+            ResolutionKind::RefundNoted if active => {
                 self.revert_credit(&mut tx, invoice_id, now_ms).await?;
                 credit = CreditChange::Reverted;
             }
@@ -1087,7 +1168,8 @@ impl PaymentRepo for PgPaymentRepo {
         let rows = dynq(format!(
             "SELECT {GRANT_COLS} FROM entitlement_grants WHERE ($1::text IS NULL OR kind = $1) \
              AND ($2::bigint IS NULL OR user_id = $2) AND ($3::bigint IS NULL OR guild_id = $3) \
-             AND (NOT $4 OR revoked_ms IS NULL) AND ($5::bigint IS NULL OR id < $5) \
+             AND (NOT $4 OR (revoked_ms IS NULL AND (ends_ms IS NULL OR ends_ms > $7))) \
+             AND ($5::bigint IS NULL OR id < $5) \
              ORDER BY id DESC LIMIT $6"
         ))
         .bind(f.kind.map(GrantKind::as_str))
@@ -1096,6 +1178,7 @@ impl PaymentRepo for PgPaymentRepo {
         .bind(f.active_only)
         .bind(f.before_id)
         .bind(i64::from(f.limit.clamp(1, 200)))
+        .bind(f.now_ms)
         .fetch_all(&self.pool)
         .await
         .map_err(pe)?;

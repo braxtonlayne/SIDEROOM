@@ -7,7 +7,7 @@ Phase 3. Spec: doc 08, ADR-0006.
 - [x] **DON-PAY-002** [BE] `PaymentProvider` trait (create invoice, poll/subscribe status) for BTC now, Lightning/Monero later
 - [x] **DON-PAY-003** [BE] Descriptor/xpub validation + watch-only BDK wallet (persisted derivation index, gap limit handling) *(phase 8: own BIP-32/84 derivation on secp256k1, no BDK, see the spec)*
 - [x] **DON-PAY-004** [BE] Address-per-invoice derivation, BIP21 URI builder
-- [x] **DON-PAY-005** [BE] Price oracle (two configurable sources, median, 30-min rate lock, failure fallback)
+- [x] **DON-PAY-005** [BE] Price oracle (two configurable sources, median, 30-min rate lock, failure fallback) *(wave 116 round 2: the separate rate lock setting is removed, D-1072; awaiting CI)*
 - [x] **DON-PAY-006** [BE] Esplora watcher job (mempool seen, confirmations, reorg handling, idempotent tx matching)
 - [x] **DON-PAY-007** [BE] Invoice state machine (open/seen/confirmed/expired/underpaid/overpaid) + late-payment crediting
 - [x] **DON-PAY-008** [GW] `SR_INVOICE_UPDATE` dispatch *(named `SR_PAYMENT_UPDATE`)*

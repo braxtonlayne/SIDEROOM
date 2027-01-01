@@ -1040,26 +1040,33 @@ Built features of waves 64 and 65 that no row named; each was checked in code on
 
 Nothing has been compiled or run on this branch, so every row is open and awaiting CI. Details: `docs/dev/handoff/p116-1a.md` to `p116-1n.md`.
 
-- [ ] **SEC-AUD-593** [BE] Critical: Gateway (1A): hidden channels and read states are not sent, access changes are pushed, status survives, session limits, a kick during connect, a restriction ends a call (D-1056, D-1058, D-1102); `crates/sr-gateway/src/channel_sync.rs`. Built, awaiting CI.
-- [ ] **SEC-AUD-594** [BE] Critical: Channels (1B): a channel in a private category starts private, server-side duplicate, bulk move permissions, onboarding role assignment (D-1057, D-1105, D-1108). Built, awaiting CI.
-- [ ] **SEC-AUD-595** [BE] High: Deletion and holds (1C): soft channel delete (`channels_all`, view `channels`, job `purge_deleted_channels`), stacked holds (`moderation_hold_rows`) and takedowns, temporary voice rooms keep category privacy (D-1059). Built, awaiting CI.
-- [ ] **SEC-AUD-596** [BE] High: Accounts that end (1D): staff erasure of banned accounts with the ban kept, sessions and push tied together, personal rows deleted, session purge job (D-1060, D-1061, D-1104). Built, awaiting CI.
-- [ ] **SEC-AUD-597** [BE] Critical: Sign-in history is written; email changes are cancelled by password changes and reverted by "This wasn't me" (1E, D-1089, D-1110). Built, awaiting CI.
-- [ ] **SEC-AUD-598** [BE] Critical: Moderation (1F): own cases, hidden-channel view, second factor on suspend, ring removal (`POST /moderation/cases/{case_id}/ring/remove`), own restrictions (`crates/sr-moderation/src/self_cases.rs`; D-1063, D-1065, D-1095). Built, awaiting CI.
-- [ ] **SEC-AUD-599** [BE] High: Posting checks (1G): scheduled sends, AutoMod on edits and thread titles, Verification Level, suggestions (D-1054, D-1070). Built, awaiting CI.
-- [ ] **SEC-AUD-600** [BE] Critical: Leaks (1H): Starboard, thread permissions, Scrapbook, event notices, mentions, bot interactions, whole-server bridge switch (D-1067, D-1069, D-1096). Built, awaiting CI.
-- [ ] **SEC-AUD-601** [SEC] Critical: Network safety (1I): nested-JSON crash, pinned hosts, storage redirects, forged game sender ids, guest links (D-1090). Built, awaiting CI.
-- [ ] **SEC-AUD-602** [OPS] High: Keys and operations (1J): rotation covers every sealed value, env text kept as typed, recovery, upgrade and object-backup pages (D-1062). Built, awaiting CI.
-- [ ] **SEC-AUD-603** [FE] High: Web live state (1K): captures end with the channel, hidden channels, group DM members, reconnect, sign-out purge and push. Built, awaiting CI.
-- [ ] **SEC-AUD-604** [BE] Critical: Cinema (1L): the worker probes uploads, leases follow the worker's job list, abandoned uploads are aborted (D-1074). Built, awaiting CI.
-- [ ] **SEC-AUD-605** [BE] Critical: Submissions (1M): a submission reaches only its own chapters, Publish now, size checks, withdrawn files purged (D-1066, D-1107). Built, awaiting CI.
-- [ ] **SEC-AUD-606** [FE] High: Lost work and honest buttons (1N): notes conflicts, staff confirmations, composer, invites, hidden apply-to-join and private-reply buttons (D-1091, D-1092, D-1099). Built, awaiting CI.
+- [x] **SEC-AUD-593** [BE] Critical: Gateway (1A): hidden channels and read states are not sent, access changes are pushed, status survives, session limits, a kick during connect, a restriction ends a call (D-1056, D-1058, D-1102); `crates/sr-gateway/src/channel_sync.rs`. Proven by CI on #167 (c0a2788f7).
+- [x] **SEC-AUD-594** [BE] Critical: Channels (1B): a channel in a private category starts private, server-side duplicate, bulk move permissions, onboarding role assignment (D-1057, D-1105, D-1108). Proven by CI on #167 (c0a2788f7).
+- [x] **SEC-AUD-595** [BE] High: Deletion and holds (1C): soft channel delete (`channels_all`, view `channels`, job `purge_deleted_channels`), stacked holds (`moderation_hold_rows`) and takedowns, temporary voice rooms keep category privacy (D-1059). Proven by CI on #167 (c0a2788f7).
+- [x] **SEC-AUD-596** [BE] High: Accounts that end (1D): staff erasure of banned accounts with the ban kept, sessions and push tied together, personal rows deleted, session purge job (D-1060, D-1061, D-1104). Proven by CI on #167 (c0a2788f7).
+- [x] **SEC-AUD-597** [BE] Critical: Sign-in history is written; email changes are cancelled by password changes and reverted by "This wasn't me" (1E, D-1089, D-1110). Proven by CI on #167 (c0a2788f7).
+- [x] **SEC-AUD-598** [BE] Critical: Moderation (1F): own cases, hidden-channel view, second factor on suspend, ring removal (`POST /moderation/cases/{case_id}/ring/remove`), own restrictions (`crates/sr-moderation/src/self_cases.rs`; D-1063, D-1065, D-1095). Proven by CI on #167 (c0a2788f7).
+- [x] **SEC-AUD-599** [BE] High: Posting checks (1G): scheduled sends, AutoMod on edits and thread titles, Verification Level, suggestions (D-1054, D-1070). Proven by CI on #167 (c0a2788f7).
+- [x] **SEC-AUD-600** [BE] Critical: Leaks (1H): Starboard, thread permissions, Scrapbook, event notices, mentions, bot interactions, whole-server bridge switch (D-1067, D-1069, D-1096). Proven by CI on #167 (c0a2788f7).
+- [x] **SEC-AUD-601** [SEC] Critical: Network safety (1I): nested-JSON crash, pinned hosts, storage redirects, forged game sender ids, guest links (D-1090). Proven by CI on #167 (c0a2788f7).
+- [x] **SEC-AUD-602** [OPS] High: Keys and operations (1J): rotation covers every sealed value, env text kept as typed, recovery, upgrade and object-backup pages (D-1062). Proven by CI on #167 (c0a2788f7).
+- [x] **SEC-AUD-603** [FE] High: Web live state (1K): captures end with the channel, hidden channels, group DM members, reconnect, sign-out purge and push. Proven by CI on #167 (c0a2788f7).
+- [x] **SEC-AUD-604** [BE] Critical: Cinema (1L): the worker probes uploads, leases follow the worker's job list, abandoned uploads are aborted (D-1074). Proven by CI on #167 (c0a2788f7).
+- [x] **SEC-AUD-605** [BE] Critical: Submissions (1M): a submission reaches only its own chapters, Publish now, size checks, withdrawn files purged (D-1066, D-1107). Proven by CI on #167 (c0a2788f7).
+- [x] **SEC-AUD-606** [FE] High: Lost work and honest buttons (1N): notes conflicts, staff confirmations, composer, invites, hidden apply-to-join and private-reply buttons (D-1091, D-1092, D-1099). Proven by CI on #167 (c0a2788f7).
 - [ ] **SEC-AUD-607** [BE] Low, not scheduled: a staff email change still leaves the address unverified; it needs a product choice (1E).
 - [ ] **SEC-AUD-608** [BE] Medium, not scheduled: takedown uphold, reject, restore and withdraw are not refused to a subject who holds `MANAGE_TAKEDOWNS`; owner decision (1F, D-1063).
 - [ ] **SEC-AUD-609** [BE] Medium, not scheduled: `DraftOps::owned` in `crates/sr-cinema/src/drafts.rs` returns every episode of a new title, also after publication, so the first submitter still sees other members' unpublished episode metadata (1M).
-- [ ] **SEC-AUD-610** [CI] Medium, not scheduled: the `upgrade` drill of `prod-smoke.sh` leaves the previous server running while it migrates, which UPGRADE.md now forbids for this release.
+- [x] **SEC-AUD-610** [CI] Medium: the `upgrade` drill of `prod-smoke.sh` stops the previous server before it migrates, as UPGRADE.md asks. Proven by the `upgrade` job on #167 (c0a2788f7).
 - [ ] **SEC-AUD-611** [OPS] Low, not scheduled: a sealed text column with an unusual name slips past the key-rotation classification drill (1J).
 - [ ] **SEC-AUD-612** [BE] Low, not scheduled: a private thread newly visible only through `MANAGE_THREADS` is not pushed, and a category that loses its last visible child stays until reconnect (1A).
 - [ ] **SEC-AUD-613** [FE] Low, not scheduled: notification setting: the mail warning of D-1070 is shown whenever the level is above None, because the web cannot tell whether mail is configured (1G).
 - [ ] **SEC-AUD-614** [FE] Low, not scheduled: a case manager without `MANAGE_ACCOUNTS` sees an account id for an appeal with no case, and deleting a note has no revision check (1N).
 - [ ] **SEC-AUD-615** [FE] Low, not scheduled: the member submission page still says "Checking the file" while no worker is connected (1L).
+
+## Wave 116, round 2: audit fixes (2026-12-27)
+
+Nothing was built or run by the builders, so these rows are open and awaiting CI. Details: `docs/dev/handoff/p116-2a.md` to `p116-2o.md`.
+
+- [ ] **SEC-AUD-616** [BE] High: server mute and deafen are stored on the membership (`guild_members.voice_mute`, `voice_deaf`, migration `3130_voice_server_mute.sql`) and survive rejoin and reconnect (2A, D-1101).
+- [ ] **SEC-AUD-617** [BE] High: donation address limits: route `PUT /admin/donations/wallet/gap-limit`, setting `max_unpaid_invoices_per_30_days`, `rate_lock_minutes` removed (2I, D-1068, D-1072).

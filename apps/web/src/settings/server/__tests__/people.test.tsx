@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router';
 import { createAppRouter } from '../../../router';
 import userEvent from '@testing-library/user-event';
+import { emitDispatch } from '../../../store/events';
 import {
   capture,
   http,
@@ -28,6 +29,26 @@ async function rowAction(what: string, name: string) {
 }
 
 describe('Members', () => {
+  it('drops the "timed out" mark when someone else lifts the timeout', async () => {
+    seed({ perms: [MANAGE.kick, MANAGE.ban, MANAGE.roles] });
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    // The list handlers are added by openSettings, so this one goes in after it.
+    await openSettings('members');
+    await screen.findByText('3 members');
+    const update = (communication_disabled_until: string | null) =>
+      act(() =>
+        emitDispatch('GUILD_MEMBER_UPDATE', {
+          guild_id: 'g1',
+          user: { id: '2', username: 'bob' },
+          communication_disabled_until,
+        }),
+      );
+    update(until);
+    expect(await within(row('bob')).findByText(/timed out/i)).toBeInTheDocument();
+    update(null);
+    await waitFor(() => expect(within(row('bob')).queryByText(/timed out/i)).toBeNull());
+  });
+
   it('lists and searches members with their roles', async () => {
     seed({ perms: [MANAGE.kick, MANAGE.ban, MANAGE.roles] });
     await openSettings('members');

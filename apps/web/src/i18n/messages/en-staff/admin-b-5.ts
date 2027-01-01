@@ -26,6 +26,8 @@ export default {
   'admin.donations.invoices.resolveTitle': 'Resolve this invoice',
   'admin.donations.invoices.resolveDescription':
     'No funds move from here. Mark paid credits the purpose once; refund noted records a refund you made in your own wallet and takes any credit back.',
+  'admin.donations.invoices.dismissDescription':
+    'Closes this without changing anything. The member keeps any credit they received.',
   'admin.donations.invoices.resolve': 'Resolve',
   'admin.donations.invoices.resolution': 'Resolution',
   'admin.donations.invoices.markPaid': 'Mark paid',
@@ -73,7 +75,7 @@ export default {
   'admin.donations.overview.onNetwork': 'on {network}',
   'admin.donations.overview.nextIndex': 'Next address index',
   'admin.donations.overview.unusedInARow': 'Unused in a row',
-  'admin.donations.overview.gapValue': '{used} of {limit}',
+  'admin.donations.overview.gapValue': '{used} of {limit} addresses in a row unused',
   'admin.donations.overview.gapReached': 'gap limit reached',
   'admin.donations.overview.noWallet': 'No wallet yet.',
   'admin.donations.overview.invoices90': 'Invoices (last 90 days)',

@@ -329,7 +329,49 @@ describe('LibraryManagerPanel (MUS-LIB-001)', () => {
     await user.click(screen.getByRole('tab', { name: 'Recent' }));
     expect(await screen.findByRole('button', { name: 'Play Song 1' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Clear history' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Clear listening history?' });
+    expect(playlistsApi.clearRecent).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole('button', { name: 'Clear history' }));
     await waitFor(() => expect(playlistsApi.clearRecent).toHaveBeenCalled());
+  });
+
+  it('asks before it deletes a playlist', async () => {
+    const user = userEvent.setup();
+    const pl = {
+      id: '3',
+      owner_type: 'user' as const,
+      owner_id: '5',
+      name: 'Mine',
+      description: '',
+      item_count: 0,
+      created_ms: 1,
+      updated_ms: 1,
+      can_edit: true,
+    };
+    vi.mocked(playlistsApi.listOwnPlaylists).mockResolvedValue([pl]);
+    vi.mocked(playlistsApi.getPlaylist).mockResolvedValue({ playlist: pl, items: [], hidden: 0 });
+    vi.mocked(playlistsApi.deletePlaylist).mockResolvedValue(undefined);
+    wrap(<LibraryManagerPanel />);
+    await user.click(screen.getByRole('tab', { name: 'Playlists' }));
+    await user.click(await screen.findByRole('button', { name: /Mine/ }));
+    await user.click(await screen.findByRole('button', { name: 'Delete playlist' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Delete playlist?' });
+    expect(playlistsApi.deletePlaylist).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole('button', { name: 'Delete playlist' }));
+    await waitFor(() => expect(playlistsApi.deletePlaylist).toHaveBeenCalledWith('3'));
+  });
+
+  it('loads the tracks past the first page', async () => {
+    const user = userEvent.setup();
+    vi.mocked(searchApi.fetchLibrary).mockImplementation(async (query) => ({
+      items: query.offset ? [T2] : [T1],
+      total: 2,
+    }));
+    wrap(<LibraryManagerPanel />);
+    await user.click(await screen.findByRole('button', { name: 'Load more' }));
+    expect(await screen.findByRole('button', { name: 'Play Song 2' })).toBeInTheDocument();
+    expect(searchApi.fetchLibrary).toHaveBeenLastCalledWith({ limit: 50, offset: 1 });
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
   });
 
   it('drives the EQ and the crossfade through the player port', async () => {

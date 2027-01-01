@@ -104,7 +104,16 @@ pub trait PlayGate: Send + Sync {
     /// now needs the account's age confirmation when it is restricted. The party's media then names the
     /// channel: `title_id` and `asset_id` carry the TV channel id, `live` is set, there is no duration and
     /// nobody seeks (everybody follows the live edge). The default knows no channels.
-    async fn resolve_live(&self, _adult: bool, _channel_id: i64) -> Result<Resolved, GateError> {
+    ///
+    /// `user` is the account asking, so a server or personal channel is checked for them. A server's channel
+    /// plays only in a party of that server: `guild` is the party's server (`None` for a private or DM party).
+    async fn resolve_live(
+        &self,
+        _user: i64,
+        _adult: bool,
+        _guild: Option<i64>,
+        _channel_id: i64,
+    ) -> Result<Resolved, GateError> {
         Err(GateError::NotFound)
     }
 }

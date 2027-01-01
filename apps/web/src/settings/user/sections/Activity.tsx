@@ -10,22 +10,21 @@ import {
   type ActivitySettings,
   type ShareReading,
 } from '../activitySettings';
-import { Card, SectionTitle, Unavailable } from '../parts';
+import { Card, SectionTitle } from '../parts';
 import {
   CinemaDefaultsCard,
   CinemaHistoryCard,
   LibraryDefaultsCard,
   ReadingHistoryCard,
 } from './ActivityHistory';
-import type { PrefsFormProps } from './Appearance';
 
 /**
  * Activity Privacy (LNG-USET-017, 018): what SIDE ROOM may show friends and shared servers about what you
- * watch and read. The five sharing choices live on the server in the settings blob (`activity.*`, G-58,
- * D-190) and take effect at once: the gateway, trending, ratings and the profile read them. The status
- * choices stay in the browser preferences and are saved with the usual Save changes bar.
+ * watch and read. The sharing choices live on the server in the settings blob (`activity.*`, G-58,
+ * D-190) and take effect at once: the gateway, trending, ratings and the profile read them. The Live TV switch
+ * is not shown, because nothing reads it (D-1053).
  */
-export function ActivitySection({ prefs, setPrefs }: PrefsFormProps) {
+export function ActivitySection() {
   const t = useT();
   const activity = useActivitySettings();
   const shareReading = useShareReading();
@@ -59,12 +58,6 @@ export function ActivitySection({ prefs, setPrefs }: PrefsFormProps) {
             checked={activity.share_cinema}
             disabled={off}
             onChange={toggle('share_cinema')}
-          />
-          <Switch
-            label={t('settings.activity.shareTv')}
-            checked={activity.share_tv}
-            disabled={off}
-            onChange={toggle('share_tv')}
           />
           <Switch
             label={t('settings.activity.shareReading')}
@@ -108,21 +101,6 @@ export function ActivitySection({ prefs, setPrefs }: PrefsFormProps) {
           {failed && <p role="alert">{t('settings.activity.saveFailed')}</p>}
         </div>
       </Card>
-      <Card id="us-activity-status" title={t('settings.activity.status')}>
-        <div className="us-stack">
-          <Switch
-            label={t('settings.activity.asStatus')}
-            checked={prefs.activityAsStatus}
-            onChange={(e) => setPrefs({ activityAsStatus: e.target.checked })}
-          />
-          <Switch
-            label={t('settings.activity.detected')}
-            description={t('settings.activity.detectedDesc')}
-            checked={prefs.shareDetectedActivities}
-            onChange={(e) => setPrefs({ shareDetectedActivities: e.target.checked })}
-          />
-        </div>
-      </Card>
       <Card id="us-history" title={t('settings.activity.history')}>
         <Switch
           label={t('settings.activity.pause')}
@@ -131,7 +109,6 @@ export function ActivitySection({ prefs, setPrefs }: PrefsFormProps) {
           disabled={off}
           onChange={toggle('paused')}
         />
-        <Unavailable>{t('settings.activity.unavailable')}</Unavailable>
       </Card>
       <CinemaHistoryCard />
       <CinemaDefaultsCard />

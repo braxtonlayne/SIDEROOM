@@ -4,7 +4,7 @@ import { insertAt, toggleWrap, typingLabel } from '../composerText';
 import type { Channel, Member, Message, Presence, Role } from '../data';
 import { isJumbo, parseMarkdown, setMarkdownEngine, testFallbackEngine } from '../markdown';
 import { buildMemberRows } from '../memberGroups';
-import { buildRows } from '../messageRows';
+import { buildRows, grewAtEnd } from '../messageRows';
 import {
   SHORTCUTS,
   isDrawerShortcut,
@@ -91,6 +91,18 @@ describe('buildRows', () => {
         (r) => r.kind === 'new',
       ),
     ).toBe(false);
+  });
+});
+
+describe('grewAtEnd', () => {
+  const rows = (...ids: string[]) =>
+    buildRows(
+      ids.map((id) => msg(id, 'u1', '2026-03-01T10:00:00Z')),
+      { atStart: false },
+    );
+  it('tells an added message from a window fetched again that ends earlier', () => {
+    expect(grewAtEnd(rows('a', 'b', 'c'), 'b')).toBe(true);
+    expect(grewAtEnd(rows('a', 'b'), 'd')).toBe(false);
   });
 });
 

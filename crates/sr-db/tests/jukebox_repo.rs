@@ -148,8 +148,8 @@ async fn two_racing_ends_advance_the_queue_once() {
         .unwrap();
     let first = d.snapshot.doc.session.current.unwrap();
     clock.0.store(10_002_000, Ordering::SeqCst);
-    let a = svc.ended(CHANNEL, GUILD, first, 50);
-    let b = svc.ended(CHANNEL, GUILD, first, 50);
+    let a = svc.ended(CHANNEL, GUILD, 1, first, 50);
+    let b = svc.ended(CHANNEL, GUILD, 1, first, 50);
     let (ra, rb) = tokio::join!(a, b);
     ra.unwrap();
     rb.unwrap();

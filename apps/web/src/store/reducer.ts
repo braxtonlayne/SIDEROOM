@@ -17,6 +17,7 @@ import type {
   VoiceState,
 } from './types';
 import { mentionCounts } from './mentionGate';
+import { readingAt } from './reading';
 
 /** Key used in `channelIdsByGuild` for DM / group DM channels. */
 export const DM_GUILD = '@me';
@@ -277,7 +278,14 @@ function removeFromWindow(
   const drop = new Set(messageIds);
   return {
     messages,
-    windows: { ...s.windows, [channelId]: { ...w, ids: w.ids.filter((i) => !drop.has(i)) } },
+    windows: {
+      ...s.windows,
+      [channelId]: {
+        ...w,
+        ids: w.ids.filter((i) => !drop.has(i)),
+        ...(w.buffer ? { buffer: w.buffer.filter((i) => !drop.has(i)) } : {}),
+      },
+    },
   };
 }
 
@@ -300,15 +308,26 @@ export function putServerMessage(s: StoreData, msg: Message): Partial<StoreData>
     // Only append live messages when the window reaches the newest message.
     let ids = w.ids;
     let hasMoreBefore = w.hasMoreBefore;
+    let atLatest = w.atLatest;
     if (w.atLatest || ids.includes(msg.id)) {
-      ids = insertSorted(ids, msg.id);
-      if (ids.length > MAX_WINDOW) {
-        for (const old of ids.slice(0, ids.length - MAX_WINDOW)) delete messages[old];
-        ids = ids.slice(ids.length - MAX_WINDOW);
-        hasMoreBefore = true;
+      // Old messages are only dropped while the reader is at the bottom. Someone reading a full window
+      // keeps every row: it stops at where it is, and scrolling down fetches the rest.
+      const reading = readingAt.has(msg.channel_id);
+      const newest = ids.at(-1);
+      const full = reading && ids.length >= MAX_WINDOW && !ids.includes(msg.id);
+      if (full && newest !== undefined && cmpId(msg.id, newest) > 0) atLatest = false;
+      else {
+        ids = insertSorted(ids, msg.id);
+        if (!reading && ids.length > MAX_WINDOW) {
+          for (const old of ids.slice(0, ids.length - MAX_WINDOW)) delete messages[old];
+          ids = ids.slice(ids.length - MAX_WINDOW);
+          hasMoreBefore = true;
+        }
       }
     }
-    window = { ...w, ids, pending, hasMoreBefore };
+    // A page is on its way: its answer may have been read before this message existed.
+    const buffer = w.buffer && !w.buffer.includes(msg.id) ? [...w.buffer, msg.id] : w.buffer;
+    window = { ...w, ids, pending, hasMoreBefore, atLatest, ...(buffer ? { buffer } : {}) };
   }
   messages[msg.id] = { ...messages[msg.id], ...msg };
   const ch = s.channels[msg.channel_id];
@@ -421,10 +440,14 @@ function staleWindows(
   const messages: Record<string, Message> = only ? s.messages : {};
   for (const [cid, w] of Object.entries(s.windows)) {
     if (only && !only.has(cid)) continue;
-    if (!w.ids.length && !w.pending.length) continue;
+    // A request in flight was asked before the reconnect: a new epoch drops its answer, so loading
+    // ends here and the lists (which watch the epoch) ask again.
+    if (!w.ids.length && !w.pending.length && !(only && w.loading)) continue;
+    const epoch = (w.epoch ?? 0) + 1;
     windows[cid] = w.ids.length
-      ? { ...w, loading: false, error: null, stale: true }
-      : { ...emptyWindow(), pending: w.pending };
+      ? { ...w, loading: false, error: null, stale: true, buffer: undefined, epoch }
+      : // Nothing but unsent messages: the history is still to be read.
+        { ...emptyWindow(), pending: w.pending, unloaded: true, epoch };
     if (!only) {
       for (const id of [...w.ids, ...w.pending]) {
         const m = s.messages[id];
@@ -901,7 +924,8 @@ export function reduceDispatch(
       const answerId = Number(d.answer_id);
       const mine = str(d.user_id) === s.currentUserId;
       const answer_counts = results.answer_counts.map((c) =>
-        c.id === answerId
+        // The viewer's own optimistic vote already counted this one.
+        c.id === answerId && !(mine && c.me_voted === add)
           ? {
               ...c,
               count: Math.max(0, c.count + (add ? 1 : -1)),

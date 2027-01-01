@@ -38,7 +38,12 @@ export function HeroBlock({
   const [notice, setNotice] = useState<string | null>(null);
   const [altText, setAltText] = useState(alt ?? '');
   const action = useAction();
-  useEffect(() => setAltText(alt ?? ''), [alt]);
+  // As in CopyBlock: a newer saved text replaces only an untouched box.
+  const [baseAlt, setBaseAlt] = useState(alt);
+  if (alt !== baseAlt) {
+    setBaseAlt(alt);
+    if (altText.trim() === (baseAlt ?? '').trim()) setAltText(alt ?? '');
+  }
 
   // Does the server have an image? (404 means the shipped art shows.)
   useEffect(() => {

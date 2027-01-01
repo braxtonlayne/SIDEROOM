@@ -227,7 +227,7 @@ describe('Activity: history and defaults (LNG-USET-035)', () => {
       }),
     );
     openSettings('activity');
-    await user.click(await screen.findByRole('switch', { name: /Pause watch history/ }));
+    await user.click(await screen.findByRole('switch', { name: /^Pause watch history/ }));
     await waitFor(() => expect(body).toEqual({ paused: true }));
   });
 
