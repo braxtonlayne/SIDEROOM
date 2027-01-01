@@ -508,7 +508,6 @@ jobs:
         # Re-run of the failed steps only (run 52128310342): the sweeps and the finished steps are left out.
         include:
           - { part: retry-g1, spec: tests/p116-r2-shots.spec.ts, only: '', grep: '@g1 @retry' }
-          - { part: retry-g2, spec: tests/p116-r2-shots.spec.ts, only: '', grep: '@g2 @retry' }
           - { part: retry-g3, spec: tests/p116-r2-shots.spec.ts, only: '', grep: '@g3 @retry' }
     env:
       CI: "true"

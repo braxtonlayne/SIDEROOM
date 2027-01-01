@@ -398,7 +398,7 @@ test('@g1 2A muted by a moderator', async ({ browser }) => {
   );
 });
 
-test('@g1 @retry 2A joined on another device', async ({ browser }) => {
+test('@g1 2A joined on another device', async ({ browser }) => {
   const { s, m } = await callServer(browser);
   await variants(
     browser,
@@ -775,7 +775,7 @@ test('@g1 @retry 2E publish menu item and auto-publish switch', async ({ browser
   });
 });
 
-test('@g1 @retry 2E pin in a DM', async ({ browser }) => {
+test('@g1 2E pin in a DM', async ({ browser }) => {
   const m = await member(browser);
   const uid = await withApi(browser, m.storage, myId);
   const dm = await asOwner(browser, async (api) => {
@@ -800,7 +800,7 @@ test('@g1 @retry 2E pin in a DM', async ({ browser }) => {
 // ===============================================================================================================
 // 2F activity sharing
 
-test('@g1 2F activity notice (new account) [mock: playback, library]', async ({ browser }) => {
+test('@g1 @retry 2F activity notice (new account) [mock: playback, library]', async ({ browser }) => {
   const w = await world(browser);
   const fresh = await newAccount(browser, 'fresh');
   await variants(
@@ -879,7 +879,7 @@ test('@g2 2G community wizard', async ({ browser }) => {
   });
 });
 
-test('@g2 @retry 2G composer menu without a GIF button, channel lock', async ({ browser }) => {
+test('@g2 2G composer menu without a GIF button, channel lock', async ({ browser }) => {
   const { guildId, channelId } = await server(browser);
   const locked = await newChannel(browser, 'locked-text');
   const lockedVoice = await newChannel(browser, 'locked-voice', 2);
@@ -1063,7 +1063,7 @@ for (const [label, inv] of [
   ['closed', invoice('cancelled')],
   ['paid', invoice('confirmed', { received_sats: 15000, confirmed_sats: 15000 })],
 ] as const) {
-  test(`@g2 @retry 2I invoice ${label} [mock: donations]`, async ({ browser }) => {
+  test(`@g2 2I invoice ${label} [mock: donations]`, async ({ browser }) => {
     await ownerTest(browser, `2I-${label}`, async ({ page, goto, shot }) => {
       await mock(page, '**/api/v1/donations/config', DONATION_CONFIG);
       await mock(page, /\/api\/v1\/donations\/me$/, {
@@ -1332,7 +1332,8 @@ test('@g3 @retry 2L change email with the re-auth dialog [mock: re-auth refusal]
     await change.locator('input[type="password"]').fill('Not-A-Real-Passw0rd-1!');
     await shot('2L-change-email', change);
     await change.locator('button[type="submit"]').click();
-    await shot('2L-reauth', dialog(page, 'Confirm it is you'));
+    // A refused password is shown under the field.
+    await shot('2L-refused', change.getByText('Confirm it is you'));
   });
 });
 
@@ -1384,7 +1385,7 @@ test('@g3 @retry 2M convert step rows and partial result', async ({ browser }) =
     await page.getByRole('button', { name: /^Upload \d+ videos?$/ }).click();
     await shot('2M-convert-rows', page.getByRole('button', { name: 'Convert in this browser' }));
     await page.getByRole('button', { name: 'Convert in this browser' }).click();
-    const cont = page.getByRole('button', { name: 'Continue', exact: true });
+    const cont = page.getByRole('button', { name: /^Continue with/ });
     await expect(cont).toBeVisible({ timeout: 120_000 });
     await expect(page.getByText('Failed').first()).toBeVisible();
     await shot('2M-convert-partial', cont);
@@ -1515,7 +1516,7 @@ test('@g3 2O leaderboards, help, library footer', async ({ browser }) => {
 // ===============================================================================================================
 // Row 295: screens the round 1 sweep missed
 
-test('@g3 @retry 295 unsuspend dialog', async ({ browser }) => {
+test('@g3 295 unsuspend dialog', async ({ browser }) => {
   await asOwner(browser, async (api) => {
     const r = await apiPost<{ application: { id: string } }>(api, '/applications', {
       name: `Suspended ${randomBytes(3).toString('hex')}`,
