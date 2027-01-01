@@ -99,7 +99,9 @@ describe('Delete all my messages with a passkey (AUTH-5)', () => {
     let proven = false;
     let posts = 0;
     server.use(
-      http.get(PATH, () => HttpResponse.json({ count: 1, reactions: 0, poll_votes: 0, last: null })),
+      http.get(PATH, () =>
+        HttpResponse.json({ count: 1, reactions: 0, poll_votes: 0, last: null }),
+      ),
       http.post(PATH, () => {
         posts += 1;
         return proven

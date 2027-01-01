@@ -63,8 +63,7 @@ export default {
   'library.pages.history.pause': 'Pause sharing',
   'library.pages.history.pauseHint':
     'Pausing stops sharing what you read with friends and in the Friends and People you know rankings. Your own progress is still saved.',
-  'library.pages.history.pausedNote':
-    'Sharing is paused. Your own progress is still saved.',
+  'library.pages.history.pausedNote': 'Sharing is paused. Your own progress is still saved.',
   'library.pages.history.pauseError': 'Could not change the setting.',
   'library.pages.history.today': 'Today',
   'library.pages.history.yesterday': 'Yesterday',

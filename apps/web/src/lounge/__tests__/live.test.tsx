@@ -103,7 +103,13 @@ describe('buildLiveSnapshot', () => {
         channels: {
           c1: { ...base.channels.c1!, permission_overwrites: denied },
           c2: base.channels.c2!,
-          c3: { id: 'c3', type: 2, guild_id: 'g1', name: 'back room', permission_overwrites: denied },
+          c3: {
+            id: 'c3',
+            type: 2,
+            guild_id: 'g1',
+            name: 'back room',
+            permission_overwrites: denied,
+          },
         },
         channelIdsByGuild: { g1: ['c1', 'c2', 'c3'] },
       }),

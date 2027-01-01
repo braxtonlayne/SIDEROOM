@@ -215,6 +215,8 @@ export interface DmChannel {
   lastMessageAt: string;
   unread: boolean;
   mentionCount: number;
+  /** Last message the viewer has read; drives the "NEW" divider. */
+  lastReadMessageId?: Snowflake | null;
 }
 
 export interface VoiceMember {

@@ -299,6 +299,7 @@ export function toDmChannel(c: S.Channel, rs: S.ReadState | undefined): DmChanne
     lastMessageAt: snowflakeTime(c.last_message_id),
     unread: isUnread(c, rs),
     mentionCount: rs?.mention_count ?? 0,
+    lastReadMessageId: rs?.last_message_id ?? null,
   };
 }
 

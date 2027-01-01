@@ -84,9 +84,7 @@ describe('a thread owner without Manage Threads', () => {
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Thread settings' }));
     const dialog = await screen.findByRole('dialog', { name: 'Thread settings' });
     expect(within(dialog).queryByRole('switch', { name: /Lock thread/ })).not.toBeInTheDocument();
-    expect(
-      within(dialog).queryByRole('button', { name: 'Delete thread' }),
-    ).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Delete thread' })).not.toBeInTheDocument();
     const name = within(dialog).getByRole('textbox', { name: 'Thread name' });
     await userEvent.clear(name);
     await userEvent.type(name, 'Trip');

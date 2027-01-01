@@ -449,7 +449,9 @@ const OVERLAYS: Overlay[] = [
     id: 'gif-picker',
     // No button without a GIF provider (D-1055).
     absent: async (p) =>
-      (await wrap(p).getByRole('button', { name: /^Open GIF picker$/ }).count()) === 0,
+      (await wrap(p)
+        .getByRole('button', { name: /^Open GIF picker$/ })
+        .count()) === 0,
     open: (p, s) => hit(wrap(p).getByRole('button', { name: /^Open GIF picker$/ }), s),
   },
   {

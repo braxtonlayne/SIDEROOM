@@ -31,8 +31,8 @@ impl Feature for BridgeModule {
         FeatureMeta {
             name: "Discord bridge".into(),
             description: "Mirrors the channels you map to a Discord server you choose, with members' names, \
-                          avatars and messages, and shows Discord users' messages here. Members can opt out \
-                          per channel. Switching it off removes the webhooks from Discord and the mappings \
+                          avatars and messages, and shows Discord users' messages here. Members \
+                          cannot opt out. Switching it off removes the webhooks from Discord and the mappings \
                           here. Only the server owner can switch it on or off."
                 .into(),
             section: "Integrations, more".into(),

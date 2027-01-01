@@ -62,9 +62,7 @@ function WatchLoader({
   const router = useRouter();
   const { ensureAdult } = useAgeGate();
   const s = playerSession();
-  const [reuse] = useState(
-    () => s.matches(titleId, episodeId ?? null, { variantId }) && !trailer,
-  );
+  const [reuse] = useState(() => s.matches(titleId, episodeId ?? null, { variantId }) && !trailer);
   const [resumeAt, setResumeAt] = useState<number | null>(null);
 
   const query = useQuery({

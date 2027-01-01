@@ -1349,8 +1349,31 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.lng-inbox-mark,
+.lng-inbox-markall {
+  flex: none;
+  min-block-size: 28px;
+  padding: 4px 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ui-text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.lng-inbox-mark:hover,
+.lng-inbox-markall:hover {
+  background: var(--ui-bg-hover);
+}
 .lng-inbox-markall {
   margin-block-start: 8px;
+}
+@media (max-width: 720px) {
+  .lng-inbox-mark,
+  .lng-inbox-markall {
+    min-block-size: 44px;
+  }
 }
 
 /* LNG-MSGUI-018 Cinema / Library rich cards */

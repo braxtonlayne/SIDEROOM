@@ -79,8 +79,11 @@ export function ChannelView({ guildId, channelId, onBack, onShowMembers }: Chann
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editing, setEditing] = useState<Message | null>(null);
   const [dragging, setDragging] = useState(false);
-  // The NEW divider is anchored to where the viewer left off when they opened the channel.
-  const [openedLastRead] = useState(channel?.lastReadMessageId ?? null);
+  // The NEW divider is anchored to where the viewer left off when they opened the channel or DM. Opened by its
+  // address, the page is drawn before the channel is known: the mark is taken once, when it is.
+  const here = channel ?? dm;
+  const [openedLastRead, setOpenedLastRead] = useState<string | null | undefined>(undefined);
+  if (openedLastRead === undefined && here) setOpenedLastRead(here.lastReadMessageId ?? null);
   // Read state is acked by MessageList, once the newest message is actually on screen (Q128).
 
   if (!channel && !dm && pendingRequest)
@@ -227,7 +230,7 @@ export function ChannelView({ guildId, channelId, onBack, onShowMembers }: Chann
             guildId={isDm ? undefined : guildId}
             title={title}
             isDm={isDm}
-            lastReadId={openedLastRead}
+            lastReadId={openedLastRead ?? null}
             onReply={(m) => {
               setEditing(null);
               setReplyTo(m);

@@ -802,7 +802,11 @@ export const useStore = create<StoreState>()((set, get) => {
         if (read?.last_message_id && cmpId(read.last_message_id, newest) >= 0) {
           if (!read.mention_count) continue;
         }
-        readStates[channelId] = { channel_id: channelId, last_message_id: newest, mention_count: 0 };
+        readStates[channelId] = {
+          channel_id: channelId,
+          last_message_id: newest,
+          mention_count: 0,
+        };
         marks.push({ channel_id: channelId, message_id: newest });
       }
       if (!marks.length) return;
